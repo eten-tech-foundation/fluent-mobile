@@ -10,6 +10,16 @@ import {
 import { kvStorage } from './storage';
 import { mockPreferenceStore } from '../test/mocks/preferenceStore';
 
+const mockWarn = jest.fn();
+
+jest.mock('../utils/logger', () => ({
+  logger: {
+    create: () => ({
+      warn: (...args: unknown[]) => mockWarn(...args),
+    }),
+  },
+}));
+
 jest.mock('./storage', () => ({
   kvStorage: {
     getItemSync: jest.fn(),
@@ -142,6 +152,24 @@ describe('userPreferences', () => {
     mockPreferenceStore({ pref_ui_version: 'next' });
     expect(getUiVersion()).toBe('next');
     expect(mockSetItemSync).not.toHaveBeenCalled();
+  });
+
+  it('reports Next when rewriting a stored UI version fails', () => {
+    const store = mockPreferenceStore({ pref_ui_version: 'legacy' });
+    const failure = new Error('SQLITE_FULL');
+    mockSetItemSync.mockImplementation(() => {
+      throw failure;
+    });
+
+    expect(getUiVersion()).toBe('next');
+    expect(store.pref_ui_version).toBe('legacy');
+    expect(mockWarn).toHaveBeenCalledTimes(1);
+    expect(mockWarn).toHaveBeenCalledWith(
+      'Failed to rewrite saved UI version',
+      {
+        error: failure,
+      },
+    );
   });
 
   it('notifies key-specific subscribers when a value changes', () => {
