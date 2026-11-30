@@ -198,4 +198,36 @@ describe('RangeReviewEntry', () => {
     await fireEvent.press(screen.getByLabelText('Play the comment'));
     expect(screen.getByLabelText('Pause the comment')).toBeTruthy();
   });
+
+  it('keeps saved comments out of reach while a comment records', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    await act(() => jest.advanceTimersByTime(1000));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+
+    // Move the range on, then record a second comment from the stack.
+    await fireEvent(
+      screen.getByLabelText(/^Range 0:01 to 0:08 of/),
+      'accessibilityAction',
+      { nativeEvent: { actionName: 'increment' } },
+    );
+    await fireEvent.press(screen.getByTestId('gallery-review-text'));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    await fireEvent.press(
+      screen.getByTestId('gallery-review-pill-comment-1-select'),
+    );
+    expect(screen.queryByLabelText('Play the comment')).toBeNull();
+    await act(() => jest.advanceTimersByTime(1000));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+
+    // Saved on its own range, not the comment that was tapped.
+    // (Each comment is labeled on its marker and on its pill.)
+    expect(
+      screen.getAllByLabelText("Naomi's comment, 0:02 to 0:09"),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByLabelText("Naomi's comment, 0:01 to 0:08"),
+    ).toHaveLength(2);
+  });
 });

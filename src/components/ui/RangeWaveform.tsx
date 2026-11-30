@@ -127,6 +127,9 @@ export function markerLanes(
   return lanes;
 }
 
+/** Stable, so the memoized bars don't redraw for a fresh empty list. */
+const NO_COMMENTS: readonly RangeComment[] = [];
+
 const barHeight = (level: number) =>
   Math.round(BAR_MIN + clamp(level, 0, 1) * (BAR_MAX - BAR_MIN));
 
@@ -142,7 +145,7 @@ export function RangeWaveform({
   onRangeChange,
   mode = 'idle',
   playhead,
-  comments = [],
+  comments = NO_COMMENTS,
   selectedId = null,
   onSelectComment,
   onPlay,
@@ -175,6 +178,9 @@ export function RangeWaveform({
   // While resizing, or held at 3s or 30s, the window draws heavier.
   const [adjusting, setAdjusting] = useState(false);
   const [atLimit, setAtLimit] = useState(false);
+  // Gesture updates can arrive faster than React re-renders, so the tick
+  // reads a ref; the state only draws the chip and the heavier window.
+  const atLimitRef = useRef(false);
   const length = range.end - range.start;
   const center = frameWidth / 2;
   const windowWidth = length * PX_PER_SECOND;
@@ -202,18 +208,22 @@ export function RangeWaveform({
     const limited =
       resizing &&
       (nextLength <= MIN_RANGE + 1e-6 || nextLength >= MAX_RANGE - 1e-6);
-    if (limited && !atLimit) haptics.tick();
+    if (limited && !atLimitRef.current) haptics.tick();
+    atLimitRef.current = limited;
     setAtLimit(limited);
     onRangeChange(next);
   };
+  /** `x` is where the finger came down, not where the drag activated. */
   const panStart = (x: number) => {
-    const windowRight = windowLeft + windowWidth;
+    const toStart = Math.abs(x - windowLeft);
+    const toEnd = Math.abs(x - (windowLeft + windowWidth));
+    // A short window has both edges in reach; take the nearer one.
     const kind =
-      Math.abs(x - windowRight) <= EDGE_GRAB
+      Math.min(toStart, toEnd) > EDGE_GRAB
+        ? 'scroll'
+        : toEnd < toStart
         ? 'end'
-        : Math.abs(x - windowLeft) <= EDGE_GRAB
-        ? 'start'
-        : 'scroll';
+        : 'start';
     drag.current = { kind, from: range };
     if (kind !== 'scroll') setAdjusting(true);
   };
@@ -222,18 +232,21 @@ export function RangeWaveform({
     if (!d || pinchFrom.current) return;
     // Scrolling drags the waveform, so the range moves the other way.
     const dt = dx / PX_PER_SECOND;
+    // The window stays centered, so an edge moves half as far as its length
+    // changes; doubling keeps the edge, and the time under it, on the finger.
+    const edge = (2 * dx) / PX_PER_SECOND;
     if (d.kind === 'scroll') {
       report(clampRange(d.from.start - dt, d.from.end - dt, duration), false);
     } else if (d.kind === 'start') {
       const start = clamp(
-        d.from.start + dt,
+        d.from.start + edge,
         Math.max(0, d.from.end - MAX_RANGE),
         d.from.end - MIN_RANGE,
       );
       report({ start, end: d.from.end }, true);
     } else {
       const end = clamp(
-        d.from.end + dt,
+        d.from.end + edge,
         d.from.start + MIN_RANGE,
         Math.min(duration, d.from.start + MAX_RANGE),
       );
@@ -243,6 +256,7 @@ export function RangeWaveform({
   const gestureEnd = () => {
     drag.current = null;
     pinchFrom.current = null;
+    atLimitRef.current = false;
     setAdjusting(false);
     setAtLimit(false);
   };
@@ -266,7 +280,7 @@ export function RangeWaveform({
     .activeOffsetX([-6, 6])
     .failOffsetY([-12, 12])
     .onStart(e => {
-      scheduleOnRN(panStart, e.x);
+      scheduleOnRN(panStart, e.x - e.translationX);
     })
     .onUpdate(e => {
       scheduleOnRN(panUpdate, e.translationX);
@@ -518,7 +532,7 @@ const Bars = memo(function Bars({
   left,
   top,
   played = false,
-  comments = [],
+  comments = NO_COMMENTS,
   style,
 }: BarsProps) {
   const styles = useThemedStyles(t => ({

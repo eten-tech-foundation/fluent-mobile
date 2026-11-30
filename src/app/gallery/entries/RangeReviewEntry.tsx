@@ -343,7 +343,9 @@ function Review() {
     setLive([]);
     setMode('recording');
   };
+  // While a comment records, its range is locked: nothing else can move it.
   const select = (id: string) => {
+    if (recording) return;
     stopPlayback();
     const picked = comments.find(c => c.id === id);
     if (picked && selectedId !== id) {
@@ -352,6 +354,7 @@ function Review() {
     setSelectedId(s => (s === id ? null : id));
   };
   const playComment = (id: string) => {
+    if (recording) return;
     if (playingId === id) {
       setPlayingId(null);
       return;
@@ -512,8 +515,8 @@ function Review() {
                     <CommentPill
                       levels={c.levels}
                       selected={c.id === selectedId}
-                      onPress={() => select(c.id)}
-                      onPlay={() => playComment(c.id)}
+                      onPress={recording ? undefined : () => select(c.id)}
+                      onPlay={recording ? undefined : () => playComment(c.id)}
                       playing={c.id === playingId}
                       accessibilityLabel={label(c)}
                       testID={`gallery-review-pill-${c.id}`}

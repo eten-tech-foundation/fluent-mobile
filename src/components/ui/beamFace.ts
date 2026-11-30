@@ -23,7 +23,10 @@ export interface BeamFace {
   wrapperScale: number;
   /** Circle or rounded square body. */
   isCircle: boolean;
-  /** Open (filled half moon) or closed (a curve) mouth. */
+  /**
+   * Beam's name for it: true draws the mouth as a stroked smile line, false
+   * as a filled half moon. (Figma's faces confirm the mapping.)
+   */
   isMouthOpen: boolean;
   eyeSpread: number;
   mouthSpread: number;

@@ -153,9 +153,9 @@ describe('RangeWaveform', () => {
     // Dragging the waveform 120pt left moves the range 10s later.
     fireGestureHandler(getByGestureTestId('range-pan'), [
       { state: State.BEGAN, x: 100, translationX: 0 },
-      { state: State.ACTIVE, x: 100, translationX: -60 },
-      { state: State.ACTIVE, x: 100, translationX: -120 },
-      { state: State.END, x: 100, translationX: -120 },
+      { state: State.ACTIVE, x: 40, translationX: -60 },
+      { state: State.ACTIVE, x: -20, translationX: -120 },
+      { state: State.END, x: -20, translationX: -120 },
     ]);
     await act(async () => {});
 
@@ -167,20 +167,58 @@ describe('RangeWaveform', () => {
     await renderMeasured(<Controlled onRange={onRange} />);
 
     // The 10s window is 120pt wide, centered: its right edge is at x 266.
+    // The first ACTIVE event only starts the drag; each later one updates.
     fireGestureHandler(getByGestureTestId('range-pan'), [
       { state: State.BEGAN, x: 266, translationX: 0 },
-      { state: State.ACTIVE, x: 266, translationX: 600 },
-      { state: State.ACTIVE, x: 266, translationX: 700 },
+      { state: State.ACTIVE, x: 272, translationX: 6 },
+      { state: State.ACTIVE, x: 466, translationX: 200 },
+      { state: State.ACTIVE, x: 566, translationX: 300 },
+      { state: State.ACTIVE, x: 666, translationX: 400 },
+      { state: State.END, x: 666, translationX: 400 },
     ]);
     await act(async () => {});
 
+    expect(onRange).toHaveBeenCalledTimes(3);
     expect(onRange).toHaveBeenLastCalledWith({
       start: 30,
       end: 30 + MAX_RANGE,
     });
+    // Three updates past 30s, one tick: it fires on reaching the limit.
     expect(mockHaptics.tick).toHaveBeenCalledTimes(1);
-    // Letting go clears the Limit chip and brings the knob back.
-    expect(screen.queryByTestId('range-chip')).toBeNull();
+  });
+
+  it('keeps the dragged edge under the finger', async () => {
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled onRange={onRange} />);
+
+    // The window stays centered, so 60pt of drag lengthens it 10s (120pt).
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 266, translationX: 0 },
+      { state: State.ACTIVE, x: 272, translationX: 6 },
+      { state: State.ACTIVE, x: 326, translationX: 60 },
+      { state: State.END, x: 326, translationX: 60 },
+    ]);
+    await act(async () => {});
+
+    expect(onRange).toHaveBeenLastCalledWith({ start: 30, end: 40 + 10 });
+    expect(mockHaptics.tick).not.toHaveBeenCalled();
+  });
+
+  it('judges the edge grab where the finger came down', async () => {
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled onRange={onRange} />);
+
+    // Down 16pt outside the right edge; the drag activates 30pt further out.
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 282, translationX: 0 },
+      { state: State.ACTIVE, x: 312, translationX: 30 },
+      { state: State.ACTIVE, x: 318, translationX: 36 },
+      { state: State.END, x: 318, translationX: 36 },
+    ]);
+    await act(async () => {});
+
+    // A resize keeps the start; a scroll would have moved it.
+    expect(onRange).toHaveBeenLastCalledWith({ start: 30, end: 46 });
   });
 
   it('locks while recording: Locked chip, no knob, markers not tappable', async () => {

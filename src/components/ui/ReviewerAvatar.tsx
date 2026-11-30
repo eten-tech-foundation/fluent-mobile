@@ -141,16 +141,16 @@ export function ReviewerAvatar({
           >
             {face.isMouthOpen ? (
               <Path
-                d={`M13,${19 + face.mouthSpread} a1,0.75 0 0,0 10,0`}
-                fill={theme.avatar.ink}
-              />
-            ) : (
-              <Path
                 d={`M15 ${19 + face.mouthSpread}c2 1 4 1 6 0`}
                 stroke={theme.avatar.ink}
                 strokeWidth={MOUTH_STROKE}
                 strokeLinecap="round"
                 fill="none"
+              />
+            ) : (
+              <Path
+                d={`M13,${19 + face.mouthSpread} a1,0.75 0 0,0 10,0`}
+                fill={theme.avatar.ink}
               />
             )}
             <Rect
