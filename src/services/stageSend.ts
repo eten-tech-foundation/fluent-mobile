@@ -49,7 +49,13 @@ export async function readStageSend(params: {
   draftingUnit: DraftingUnit;
 }): Promise<StageSendCheck | null> {
   const { chapterAssignmentId, userId, draftingUnit } = params;
-  const chapter = await getChapterAssignmentById(chapterAssignmentId);
+  let chapter;
+  try {
+    chapter = await getChapterAssignmentById(chapterAssignmentId);
+  } catch (error) {
+    log.warn('Stage send check could not read the chapter', { error });
+    return null;
+  }
   if (!chapter) return null;
   const { bibleId, bookId, chapterNumber, projectId, projectUnitId } = chapter;
   const pericopeSetId =

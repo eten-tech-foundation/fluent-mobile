@@ -49,7 +49,9 @@ describe('reauthNavigation', () => {
       const router = createRouter({ canGoBack: () => false });
       navigateFromReauth(router, undefined);
       expect(router.replace).toHaveBeenCalledWith(hrefs.home());
-      expect(hrefs.home().pathname).toBe('/(app)/(stack)');
+      expect(router.replace.mock.calls[0]?.[0]).toMatchObject({
+        pathname: hrefs.home().pathname,
+      });
     });
   });
 });

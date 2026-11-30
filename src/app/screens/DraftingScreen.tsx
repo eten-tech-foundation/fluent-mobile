@@ -222,9 +222,13 @@ export default function DraftingScreen() {
   }, [chapterId]);
 
   const handleChapterClaimed = useCallback(() => {
-    void loadChapterAssignment().then(assignment => {
-      setChapterData(assignment);
-    });
+    void loadChapterAssignment()
+      .then(assignment => {
+        setChapterData(assignment);
+      })
+      .catch(error => {
+        log.error('Error reloading chapter assignment', { error });
+      });
   }, [loadChapterAssignment]);
 
   useEffect(() => {
@@ -260,7 +264,14 @@ export default function DraftingScreen() {
           isoProjectIdRef.current = assignment.projectId;
           const pulled = await ensureSourceLanguageIso(
             assignment.projectId,
-            async () => (await loadChapterAssignment())?.sourceLanguageCode,
+            async () => {
+              try {
+                return (await loadChapterAssignment())?.sourceLanguageCode;
+              } catch (error) {
+                log.error('Error rereading source language', { error });
+                return undefined;
+              }
+            },
           );
           if (ignore) return;
           if (pulled) {
