@@ -1,0 +1,219 @@
+import 'react-native-gesture-handler/jestSetup';
+import React, { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { State } from 'react-native-gesture-handler';
+import {
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
+import {
+  MAX_RANGE,
+  MIN_RANGE,
+  RangeWaveform,
+  clampRange,
+  formatTime,
+  markerLanes,
+  type RangeComment,
+  type RangeWaveformMode,
+  type ReviewRange,
+} from './RangeWaveform';
+import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
+import { UiVersionOverride } from '../../theme/useTheme';
+
+jest.mock('../../services/storage', () => ({
+  kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
+}));
+
+const mockHaptics = { press: jest.fn(), tick: jest.fn() };
+jest.mock('../../hooks/useHaptics', () => ({
+  useHaptics: () => mockHaptics,
+}));
+
+const DURATION = 120;
+const LEVELS = Array.from({ length: DURATION * 2 }, (_, i) => (i % 7) / 7);
+const COMMENTS: RangeComment[] = [
+  { id: 'a', author: 'Naomi', start: 10, end: 20 },
+  { id: 'b', author: 'Joseph', start: 15, end: 25 },
+];
+
+function Controlled({
+  mode = 'idle',
+  playhead,
+  comments = [],
+  onPlay,
+  onRange,
+  initial = { start: 30, end: 40 },
+}: {
+  mode?: RangeWaveformMode;
+  playhead?: number;
+  comments?: RangeComment[];
+  onPlay?: () => void;
+  onRange?: (r: ReviewRange) => void;
+  initial?: ReviewRange;
+}) {
+  const [range, setRange] = useState(initial);
+  const [selected, setSelected] = useState<string | null>(null);
+  return (
+    <UiVersionOverride value="next">
+      <RangeWaveform
+        levels={LEVELS}
+        duration={DURATION}
+        range={range}
+        onRangeChange={r => {
+          onRange?.(r);
+          setRange(r);
+        }}
+        mode={mode}
+        playhead={playhead}
+        comments={comments}
+        selectedId={selected}
+        onSelectComment={setSelected}
+        onPlay={onPlay}
+        testID="range"
+      />
+    </UiVersionOverride>
+  );
+}
+
+async function renderMeasured(node: React.ReactElement) {
+  await render(node);
+  await fireEvent(screen.getByTestId('range'), 'layout', {
+    nativeEvent: { layout: { width: 412, height: 166, x: 0, y: 0 } },
+  });
+}
+
+describe('range helpers', () => {
+  it('formats seconds as m:ss', () => {
+    expect(formatTime(0)).toBe('0:00');
+    expect(formatTime(41.9)).toBe('0:41');
+    expect(formatTime(339)).toBe('5:39');
+  });
+
+  it('keeps a range 3 to 30 seconds long and inside the take', () => {
+    expect(clampRange(10, 11, 120)).toEqual({ start: 10, end: 10 + MIN_RANGE });
+    expect(clampRange(10, 60, 120)).toEqual({ start: 10, end: 10 + MAX_RANGE });
+    expect(clampRange(-5, 5, 120)).toEqual({ start: 0, end: 10 });
+    expect(clampRange(115, 125, 120)).toEqual({ start: 110, end: 120 });
+  });
+
+  it('stacks overlapping markers in lanes and raises the selected one', () => {
+    expect([...markerLanes(COMMENTS)]).toEqual([
+      ['a', 0],
+      ['b', 1],
+    ]);
+    // Selected rises to lane 1, so the other drops to lane 0.
+    expect(markerLanes(COMMENTS, 'a').get('a')).toBe(1);
+    expect(markerLanes(COMMENTS, 'a').get('b')).toBe(0);
+    // A lone selected marker still rises.
+    expect(markerLanes([COMMENTS[0]], 'a').get('a')).toBe(1);
+  });
+});
+
+describe('RangeWaveform', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPreferenceStore();
+  });
+
+  it('shows the window and play knob when idle, and plays on the knob', async () => {
+    const onPlay = jest.fn();
+    await renderMeasured(<Controlled onPlay={onPlay} />);
+
+    expect(screen.getByTestId('range-window')).toBeTruthy();
+    expect(screen.queryByTestId('range-chip')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Play the range'));
+    expect(onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves and resizes the range with TalkBack actions, within limits', async () => {
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled onRange={onRange} />);
+    const range = screen.getByLabelText('Range 0:30 to 0:40 of 2:00');
+    expect(range.props.accessibilityRole).toBe('adjustable');
+
+    await fireEvent(range, 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    expect(onRange).toHaveBeenLastCalledWith({ start: 31, end: 41 });
+
+    await fireEvent(
+      screen.getByLabelText('Range 0:31 to 0:41 of 2:00'),
+      'accessibilityAction',
+      {
+        nativeEvent: { actionName: 'shorter' },
+      },
+    );
+    expect(onRange).toHaveBeenLastCalledWith({ start: 31, end: 40 });
+  });
+
+  it('scrolls the range when the waveform is dragged', async () => {
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled onRange={onRange} />);
+
+    // Dragging the waveform 120pt left moves the range 10s later.
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 100, translationX: 0 },
+      { state: State.ACTIVE, x: 100, translationX: -60 },
+      { state: State.ACTIVE, x: 100, translationX: -120 },
+      { state: State.END, x: 100, translationX: -120 },
+    ]);
+    await act(async () => {});
+
+    expect(onRange).toHaveBeenLastCalledWith({ start: 40, end: 50 });
+  });
+
+  it("resizes from the window's edge and ticks once at the limit", async () => {
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled onRange={onRange} />);
+
+    // The 10s window is 120pt wide, centered: its right edge is at x 266.
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 266, translationX: 0 },
+      { state: State.ACTIVE, x: 266, translationX: 600 },
+      { state: State.ACTIVE, x: 266, translationX: 700 },
+    ]);
+    await act(async () => {});
+
+    expect(onRange).toHaveBeenLastCalledWith({
+      start: 30,
+      end: 30 + MAX_RANGE,
+    });
+    expect(mockHaptics.tick).toHaveBeenCalledTimes(1);
+    // Letting go clears the Limit chip and brings the knob back.
+    expect(screen.queryByTestId('range-chip')).toBeNull();
+  });
+
+  it('locks while recording: Locked chip, no knob, markers not tappable', async () => {
+    await renderMeasured(
+      <Controlled mode="recording" comments={COMMENTS} onPlay={jest.fn()} />,
+    );
+
+    expect(screen.getByText('0:30 – 0:40')).toBeTruthy();
+    expect(screen.queryByLabelText('Play the range')).toBeNull();
+    const marker = screen.getByLabelText("Naomi's comment, 0:10 to 0:20");
+    expect(marker.props.accessibilityRole).toBeUndefined();
+    const range = screen.getByLabelText('Range 0:30 to 0:40 of 2:00');
+    expect(range.props.accessibilityActions).toEqual([]);
+  });
+
+  it('swaps the window for a playhead and a Time chip while playing', async () => {
+    await renderMeasured(<Controlled mode="playing" playhead={33.4} />);
+
+    expect(screen.getByTestId('range-playhead')).toBeTruthy();
+    expect(screen.queryByTestId('range-window')).toBeNull();
+    expect(screen.getByText('0:33')).toBeTruthy();
+  });
+
+  it('selects a comment from its marker', async () => {
+    await renderMeasured(<Controlled comments={COMMENTS} />);
+    const marker = screen.getByLabelText("Joseph's comment, 0:15 to 0:25");
+    expect(marker.props.accessibilityState).toMatchObject({ selected: false });
+
+    await fireEvent.press(marker);
+
+    expect(
+      screen.getByLabelText("Joseph's comment, 0:15 to 0:25").props
+        .accessibilityState,
+    ).toMatchObject({ selected: true });
+  });
+});

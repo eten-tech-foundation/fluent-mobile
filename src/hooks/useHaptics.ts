@@ -19,6 +19,17 @@ function perform(type: Haptics.AndroidHaptics): void {
 
 const noop = () => undefined;
 
+/** Ticks closer together than this blur into a buzz (guide: ≥ 50 ms). */
+export const TICK_THROTTLE_MS = 50;
+let lastTick = 0;
+
+function tick(): void {
+  const now = Date.now();
+  if (now - lastTick < TICK_THROTTLE_MS) return;
+  lastTick = now;
+  perform(Haptics.AndroidHaptics.Segment_Tick);
+}
+
 /** Drag_Start needs API 34 and Gesture_End API 30; older phones get the nearest one. */
 const atLeast = (api: number) =>
   typeof Platform.Version === 'number' && Platform.Version >= api;
@@ -42,6 +53,10 @@ export function useHaptics() {
                 : Haptics.AndroidHaptics.Toggle_Off,
             )
         : noop,
+      /** A step or a limit, like a range reaching its shortest or longest. */
+      tick: isNext ? tick : noop,
+      /** A commit, like passing the review to the next reviewer. */
+      confirm: isNext ? () => perform(Haptics.AndroidHaptics.Confirm) : noop,
       dragStart: isNext
         ? () =>
             perform(

@@ -1,0 +1,111 @@
+import React from 'react';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable } from 'react-native-gesture-handler';
+import { useThemedStyles } from '../../theme/useTheme';
+import { ReviewerAvatar } from './ReviewerAvatar';
+
+/** Figma Range marker: a 28pt avatar on a 28pt row. */
+export const MARKER_HEIGHT = 28;
+/** Overlapping ranges stack in lanes 32pt apart. */
+export const MARKER_LANE = 32;
+/** Taps reach the 48pt touch target above and below the 28pt row. */
+const TOUCH_SLOP = (48 - MARKER_HEIGHT) / 2;
+/** The end tick's height. */
+const END_TICK = 12;
+
+export interface RangeMarkerProps {
+  /** Who left the comment; their face sits at the range's start. */
+  author: string;
+  /** The range's width on the waveform. */
+  width: number;
+  /** fg/primary line and a Selected ring on the avatar. */
+  selected?: boolean;
+  onPress?: () => void;
+  /** e.g. "Naomi's comment, 0:36 to 0:46". */
+  accessibilityLabel: string;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+/**
+ * Figma Range marker (2764:967): a saved comment's range above the
+ * waveform. The author's face (Ring Gap) at the start, a span line to the
+ * end and an end tick, fg/secondary, or fg/primary when selected.
+ */
+export function RangeMarker({
+  author,
+  width,
+  selected = false,
+  onPress,
+  accessibilityLabel,
+  style,
+  testID,
+}: RangeMarkerProps) {
+  const styles = useThemedStyles(t => ({
+    marker: {
+      height: MARKER_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    // The face overlaps the span by half its width, as in Figma.
+    avatar: { marginRight: -MARKER_HEIGHT / 2, zIndex: 1 },
+    span: { flex: 1, height: MARKER_HEIGHT, justifyContent: 'center' },
+    line: {
+      height: t.stroke[2],
+      borderRadius: t.radius.full,
+      backgroundColor: t.roles.fgSecondary,
+    },
+    end: {
+      position: 'absolute',
+      right: 0,
+      top: (MARKER_HEIGHT - END_TICK) / 2,
+      width: t.stroke[2],
+      height: END_TICK,
+      borderRadius: t.radius.full,
+      backgroundColor: t.roles.fgSecondary,
+    },
+    selectedInk: { backgroundColor: t.roles.fgPrimary },
+  }));
+  const body = (
+    <>
+      <ReviewerAvatar
+        name={author}
+        size={MARKER_HEIGHT}
+        ring={selected ? 'selected' : 'gap'}
+        style={styles.avatar}
+      />
+      <View style={styles.span}>
+        <View style={[styles.line, selected && styles.selectedInk]} />
+        <View style={[styles.end, selected && styles.selectedInk]} />
+      </View>
+    </>
+  );
+  // At least the 28pt row; tiny ranges still have a face to tap.
+  const size = { width: Math.max(width, MARKER_HEIGHT) };
+  if (!onPress) {
+    return (
+      <View
+        accessible
+        accessibilityLabel={accessibilityLabel}
+        style={[styles.marker, size, style]}
+        testID={testID}
+      >
+        {body}
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={{ top: TOUCH_SLOP, bottom: TOUCH_SLOP }}
+      android_disableSound
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected }}
+      style={[styles.marker, size, style]}
+      testID={testID}
+    >
+      {body}
+    </Pressable>
+  );
+}

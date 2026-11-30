@@ -4,9 +4,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { galleryEntries, gallerySections } from '.';
 import { IconsEntry } from './IconsEntry';
 import { NoteEntry } from './NoteEntry';
+import { RangeReviewEntry } from './RangeReviewEntry';
 import { TakeFanEntry } from './TakeFanEntry';
 import { WaveformEntry } from './WaveformEntry';
 import * as icons from '../../../components/ui/icons';
+import { HOLD_TO_PASS_MS } from '../../../components/ui/PassButton';
 import { UNDO_MS } from '../../../hooks/usePendingDelete';
 import { mockPreferenceStore } from '../../../test/mocks/preferenceStore';
 import { UiVersionOverride } from '../../../theme/useTheme';
@@ -47,8 +49,9 @@ describe('galleryEntries', () => {
   });
 
   it('lets only the all-mode entries follow the Mode switcher', () => {
-    // Waveform, Word, Note, Take fan and Passage notices scope their own
-    // Canvas or Accent parts; every other entry is pinned to Hardware.
+    // Waveform, Word, Note, Take fan, Range Review, Reviewer avatar and
+    // Passage notices scope their own Canvas or Accent parts; every other
+    // entry is pinned to Hardware.
     expect(galleryEntries.filter(e => !e.pin).map(e => e.id)).toEqual([
       'type',
       'icons',
@@ -56,6 +59,8 @@ describe('galleryEntries', () => {
       'word',
       'note',
       'take-fan',
+      'range-review',
+      'reviewer-avatar',
       'passage-notices',
     ]);
     for (const e of galleryEntries.filter(e => e.pin)) {
@@ -141,5 +146,56 @@ describe('NoteEntry', () => {
     expect(screen.getByLabelText('Note 2 of 3')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Close the note'));
     expect(screen.getByText('Open the note again')).toBeTruthy();
+  });
+});
+
+describe('RangeReviewEntry', () => {
+  beforeEach(() => {
+    mockPreferenceStore();
+    jest.useFakeTimers();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  const measure = () =>
+    fireEvent(screen.getByTestId('gallery-review-range'), 'layout', {
+      nativeEvent: { layout: { width: 390, height: 166, x: 0, y: 0 } },
+    });
+
+  it('records a comment on the range, then passes to the next reviewer', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    expect(
+      screen.getByLabelText('Recording a comment on 0:01 – 0:08'),
+    ).toBeTruthy();
+    await act(() => jest.advanceTimersByTime(1500));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    expect(screen.getByLabelText("Naomi's comment, 0:01 to 0:08")).toBeTruthy();
+
+    await fireEvent(screen.getByTestId('gallery-review-pass'), 'pressIn');
+    await act(() => jest.advanceTimersByTime(HOLD_TO_PASS_MS + 50));
+    expect(screen.getByLabelText("Joseph's turn")).toBeTruthy();
+    await act(() => jest.advanceTimersByTime(2000));
+
+    // A clean start for Joseph; Naomi's comment waits behind her face.
+    expect(screen.queryByLabelText("Naomi's comment, 0:01 to 0:08")).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Naomi, 1 comment'));
+    expect(screen.getByLabelText("Naomi's comment, 0:01 to 0:08")).toBeTruthy();
+  });
+
+  it('swaps the text for the comment stack, where a comment plays', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    await act(() => jest.advanceTimersByTime(1000));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+
+    await fireEvent.press(screen.getByTestId('gallery-review-text'));
+    await fireEvent.press(
+      screen.getByTestId('gallery-review-pill-comment-1-select'),
+    );
+    await fireEvent.press(screen.getByLabelText('Play the comment'));
+    expect(screen.getByLabelText('Pause the comment')).toBeTruthy();
   });
 });

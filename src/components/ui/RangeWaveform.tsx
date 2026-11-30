@@ -1,0 +1,560 @@
+import React, { memo, useRef, useState } from 'react';
+import {
+  type AccessibilityActionEvent,
+  type LayoutChangeEvent,
+  type StyleProp,
+  View,
+  type ViewStyle,
+} from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { scheduleOnRN } from 'react-native-worklets';
+import { useHaptics } from '../../hooks/useHaptics';
+import { useThemedStyles } from '../../theme/useTheme';
+import { PlayFill } from './icons';
+import { PLAYHEAD_HEAD, Playhead } from './Playhead';
+import { RangeBand } from './RangeBand';
+import { RANGE_CHIP_HEIGHT, RangeChip } from './RangeChip';
+import { MARKER_HEIGHT, MARKER_LANE, RangeMarker } from './RangeMarker';
+import { RANGE_HEIGHT, RangeWindow } from './RangeWindow';
+import { BUTTON_SIZE, RoundButton } from './RoundButton';
+
+/** Figma Range window: 12pt of waveform per second of the take. */
+export const PX_PER_SECOND = 12;
+/** A Wave bar (2 wide) every space/4, so two bars per second. */
+const BAR_WIDTH = 2;
+const BAR_SLOT = 6;
+export const BARS_PER_SECOND = PX_PER_SECOND / BAR_SLOT;
+/** Figma Range window: a range is 3 to 30 seconds. */
+export const MIN_RANGE = 3;
+export const MAX_RANGE = 30;
+/** Wave bar heights 4 to 52 in the 68pt row. */
+const BAR_MIN = 4;
+const BAR_MAX = 52;
+/** Lanes kept above the waveform even with fewer markers (Figma: two). */
+const MIN_LANES = 2;
+/** Figma Range zone: the top lane sits 12pt down; lane 0 ends 2pt above the wave. */
+const TOP_ROOM = 12;
+const MARKER_TO_WAVE = 2;
+/** A finger this close to the window's edge resizes instead of scrolling. */
+const EDGE_GRAB = 20;
+/** Bars this far outside the frame still mount, so a drag never shows a gap. */
+const WINDOW_MARGIN = 160;
+/** Before the frame is measured. */
+const UNMEASURED_WIDTH = 480;
+/** One TalkBack swipe moves or resizes the range by a second. */
+const A11Y_STEP = 1;
+/** The bg/default ring that sets the play knob off the window (Figma: 3pt). */
+const KNOB_RING = 3;
+
+export interface ReviewRange {
+  /** Seconds into the take. */
+  start: number;
+  end: number;
+}
+
+export interface RangeComment extends ReviewRange {
+  id: string;
+  /** Who left it; their face sits on its marker. */
+  author: string;
+}
+
+export type RangeWaveformMode = 'idle' | 'playing' | 'recording';
+
+export interface RangeWaveformProps {
+  /** The take's levels, 0–1, two per second (`BARS_PER_SECOND`). */
+  levels: readonly number[];
+  /** The take's length in seconds. */
+  duration: number;
+  range: ReviewRange;
+  onRangeChange: (range: ReviewRange) => void;
+  /**
+   * Idle: scroll to move the range, pinch or drag an edge to resize it.
+   * Playing: a playhead takes the window's place, with a Time chip.
+   * Recording: the window locks in accent/comment with a Locked chip, and
+   * the waveform outside it dims.
+   */
+  mode?: RangeWaveformMode;
+  /** Seconds into the take, while playing. */
+  playhead?: number;
+  /** Saved comments: a band behind the waveform and a marker above it. */
+  comments?: readonly RangeComment[];
+  selectedId?: string | null;
+  onSelectComment?: (id: string) => void;
+  /** The play knob under the window. Hidden while playing or recording. */
+  onPlay?: () => void;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}
+
+/** "0:41" from seconds. */
+export function formatTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, v));
+
+/** Keep a range 3–30s long and inside the take. */
+export function clampRange(
+  start: number,
+  end: number,
+  duration: number,
+): ReviewRange {
+  const length = clamp(end - start, Math.min(MIN_RANGE, duration), MAX_RANGE);
+  const s = clamp(start, 0, Math.max(0, duration - length));
+  return { start: s, end: s + length };
+}
+
+/**
+ * Overlapping ranges stack in lanes, lane 0 nearest the waveform. The
+ * selected one rises to lane 1 or above, as in Figma's Range marker.
+ */
+export function markerLanes(
+  comments: readonly RangeComment[],
+  selectedId?: string | null,
+): Map<string, number> {
+  const lanes = new Map<string, number>();
+  const ends: number[] = [];
+  const sorted = [...comments].sort((a, b) => a.start - b.start);
+  for (const c of sorted) {
+    let lane = c.id === selectedId ? 1 : 0;
+    while (lane < ends.length && ends[lane] > c.start) lane++;
+    while (ends.length <= lane) ends.push(-1);
+    ends[lane] = c.end;
+    lanes.set(c.id, lane);
+  }
+  return lanes;
+}
+
+const barHeight = (level: number) =>
+  Math.round(BAR_MIN + clamp(level, 0, 1) * (BAR_MAX - BAR_MIN));
+
+/**
+ * Review's range zone (Figma Range Review, RR 01–21): the official take's
+ * waveform scrolling under a fixed Range window, with saved comments as
+ * bands and markers, the play knob and the range chip.
+ */
+export function RangeWaveform({
+  levels,
+  duration,
+  range,
+  onRangeChange,
+  mode = 'idle',
+  playhead,
+  comments = [],
+  selectedId = null,
+  onSelectComment,
+  onPlay,
+  style,
+  testID,
+}: RangeWaveformProps) {
+  const haptics = useHaptics();
+  const styles = useThemedStyles(t => ({
+    root: { overflow: 'hidden' },
+    layer: { position: 'absolute', top: 0, left: 0 },
+    clip: { position: 'absolute', overflow: 'hidden', height: RANGE_HEIGHT },
+    // Figma dims the waveform outside a recording range to 30%; the nearest
+    // Foundations stop is opacity/32.
+    dim: { opacity: t.opacity[32] },
+    knob: {
+      position: 'absolute',
+      borderRadius: t.radius.full,
+      borderWidth: KNOB_RING,
+      borderColor: t.roles.bgDefault,
+    },
+    chipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  }));
+
+  const [frameWidth, setFrameWidth] = useState(0);
+  const onLayout = (e: LayoutChangeEvent) => {
+    const next = Math.round(e.nativeEvent.layout.width);
+    setFrameWidth(prev => (prev === next ? prev : next));
+  };
+
+  // While resizing, or held at 3s or 30s, the window draws heavier.
+  const [adjusting, setAdjusting] = useState(false);
+  const [atLimit, setAtLimit] = useState(false);
+  const length = range.end - range.start;
+  const center = frameWidth / 2;
+  const windowWidth = length * PX_PER_SECOND;
+  const windowLeft = center - windowWidth / 2;
+  const stripX = windowLeft - range.start * PX_PER_SECOND;
+  const at = (seconds: number) => stripX + seconds * PX_PER_SECOND;
+
+  const lanes = markerLanes(comments, selectedId);
+  const laneCount = Math.max(MIN_LANES, ...[...lanes.values()].map(l => l + 1));
+  const waveTop =
+    TOP_ROOM + MARKER_HEIGHT + MARKER_TO_WAVE + (laneCount - 1) * MARKER_LANE;
+  const knobSize = BUTTON_SIZE + KNOB_RING * 2;
+  const height = waveTop + RANGE_HEIGHT + knobSize / 2;
+
+  // Gestures report to JS, like Waveform's scrub: the range is the parent's.
+  const drag = useRef<{
+    kind: 'scroll' | 'start' | 'end';
+    from: ReviewRange;
+  } | null>(null);
+  const pinchFrom = useRef<ReviewRange | null>(null);
+  const editable = mode === 'idle';
+
+  const report = (next: ReviewRange, resizing: boolean) => {
+    const nextLength = next.end - next.start;
+    const limited =
+      resizing &&
+      (nextLength <= MIN_RANGE + 1e-6 || nextLength >= MAX_RANGE - 1e-6);
+    if (limited && !atLimit) haptics.tick();
+    setAtLimit(limited);
+    onRangeChange(next);
+  };
+  const panStart = (x: number) => {
+    const windowRight = windowLeft + windowWidth;
+    const kind =
+      Math.abs(x - windowRight) <= EDGE_GRAB
+        ? 'end'
+        : Math.abs(x - windowLeft) <= EDGE_GRAB
+        ? 'start'
+        : 'scroll';
+    drag.current = { kind, from: range };
+    if (kind !== 'scroll') setAdjusting(true);
+  };
+  const panUpdate = (dx: number) => {
+    const d = drag.current;
+    if (!d || pinchFrom.current) return;
+    // Scrolling drags the waveform, so the range moves the other way.
+    const dt = dx / PX_PER_SECOND;
+    if (d.kind === 'scroll') {
+      report(clampRange(d.from.start - dt, d.from.end - dt, duration), false);
+    } else if (d.kind === 'start') {
+      const start = clamp(
+        d.from.start + dt,
+        Math.max(0, d.from.end - MAX_RANGE),
+        d.from.end - MIN_RANGE,
+      );
+      report({ start, end: d.from.end }, true);
+    } else {
+      const end = clamp(
+        d.from.end + dt,
+        d.from.start + MIN_RANGE,
+        Math.min(duration, d.from.start + MAX_RANGE),
+      );
+      report({ start: d.from.start, end }, true);
+    }
+  };
+  const gestureEnd = () => {
+    drag.current = null;
+    pinchFrom.current = null;
+    setAdjusting(false);
+    setAtLimit(false);
+  };
+  const pinchStart = () => {
+    pinchFrom.current = range;
+    setAdjusting(true);
+  };
+  const pinchUpdate = (scale: number) => {
+    const from = pinchFrom.current;
+    if (!from) return;
+    const mid = (from.start + from.end) / 2;
+    const half =
+      clamp((from.end - from.start) * scale, MIN_RANGE, MAX_RANGE) / 2;
+    report(clampRange(mid - half, mid + half, duration), true);
+  };
+
+  const pan = Gesture.Pan()
+    .withTestId(`${testID ?? 'range-waveform'}-pan`)
+    .enabled(editable)
+    .maxPointers(1)
+    .activeOffsetX([-6, 6])
+    .failOffsetY([-12, 12])
+    .onStart(e => {
+      scheduleOnRN(panStart, e.x);
+    })
+    .onUpdate(e => {
+      scheduleOnRN(panUpdate, e.translationX);
+    })
+    .onFinalize(() => {
+      scheduleOnRN(gestureEnd);
+    });
+  const pinch = Gesture.Pinch()
+    .withTestId(`${testID ?? 'range-waveform'}-pinch`)
+    .enabled(editable)
+    .onStart(() => {
+      scheduleOnRN(pinchStart);
+    })
+    .onUpdate(e => {
+      scheduleOnRN(pinchUpdate, e.scale);
+    })
+    .onFinalize(() => {
+      scheduleOnRN(gestureEnd);
+    });
+
+  const onAccessibilityAction = (e: AccessibilityActionEvent) => {
+    const { start, end } = range;
+    const step = {
+      increment: [A11Y_STEP, A11Y_STEP],
+      decrement: [-A11Y_STEP, -A11Y_STEP],
+      longer: [0, A11Y_STEP],
+      shorter: [0, -A11Y_STEP],
+    }[e.nativeEvent.actionName];
+    if (step)
+      onRangeChange(clampRange(start + step[0], end + step[1], duration));
+  };
+
+  // Mount only bars near the frame; a five-minute take has 600 of them.
+  const viewWidth = frameWidth || UNMEASURED_WIDTH;
+  const first = Math.max(
+    0,
+    Math.floor(((-stripX - WINDOW_MARGIN) / PX_PER_SECOND) * BARS_PER_SECOND),
+  );
+  const last = Math.min(
+    levels.length,
+    Math.ceil(
+      ((viewWidth - stripX + WINDOW_MARGIN) / PX_PER_SECOND) * BARS_PER_SECOND,
+    ),
+  );
+
+  const playing = mode === 'playing' && playhead !== undefined;
+  const recording = mode === 'recording';
+  // While playing, the bars light up to the playhead, not across the window.
+  const litTo = playing ? clamp(playhead, range.start, range.end) : range.end;
+  const litWidth = (litTo - range.start) * PX_PER_SECOND;
+  const chip = recording
+    ? {
+        kind: 'locked' as const,
+        text: `${formatTime(range.start)} – ${formatTime(range.end)}`,
+      }
+    : playing
+    ? { kind: 'time' as const, text: formatTime(playhead) }
+    : atLimit
+    ? { kind: 'limit' as const, text: `${Math.round(length)}s` }
+    : null;
+  const id = (part: string) => (testID ? `${testID}-${part}` : undefined);
+
+  return (
+    <GestureDetector gesture={Gesture.Simultaneous(pan, pinch)}>
+      <View
+        onLayout={onLayout}
+        style={[styles.root, { height }, style]}
+        testID={testID}
+      >
+        <View
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel={`Range ${formatTime(range.start)} to ${formatTime(
+            range.end,
+          )} of ${formatTime(duration)}`}
+          accessibilityHint={
+            editable ? 'Swipe up or down to move the range' : undefined
+          }
+          accessibilityActions={
+            editable
+              ? [
+                  { name: 'increment' },
+                  { name: 'decrement' },
+                  { name: 'longer', label: 'Make the range longer' },
+                  { name: 'shorter', label: 'Make the range shorter' },
+                ]
+              : []
+          }
+          onAccessibilityAction={onAccessibilityAction}
+          style={[
+            styles.layer,
+            { top: waveTop, width: viewWidth, height: RANGE_HEIGHT },
+          ]}
+          testID={id('range')}
+        />
+        {frameWidth > 0 ? (
+          <>
+            {comments.map(c => (
+              <RangeBand
+                key={`band-${c.id}`}
+                width={(c.end - c.start) * PX_PER_SECOND}
+                selected={c.id === selectedId}
+                style={[styles.layer, { top: waveTop, left: at(c.start) }]}
+              />
+            ))}
+            <Bars
+              levels={levels}
+              first={first}
+              last={last}
+              left={stripX}
+              top={waveTop}
+              comments={comments}
+              style={recording ? styles.dim : undefined}
+            />
+            {litWidth > 0 ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.clip,
+                  { top: waveTop, left: windowLeft, width: litWidth },
+                ]}
+              >
+                <Bars
+                  levels={levels}
+                  first={first}
+                  last={last}
+                  left={stripX - windowLeft}
+                  top={0}
+                  played
+                />
+              </View>
+            ) : null}
+            {comments.map(c => (
+              <RangeMarker
+                key={`marker-${c.id}`}
+                author={c.author}
+                width={(c.end - c.start) * PX_PER_SECOND}
+                selected={c.id === selectedId}
+                onPress={
+                  onSelectComment && editable
+                    ? () => onSelectComment(c.id)
+                    : undefined
+                }
+                accessibilityLabel={`${c.author}'s comment, ${formatTime(
+                  c.start,
+                )} to ${formatTime(c.end)}`}
+                style={[
+                  styles.layer,
+                  {
+                    left: at(c.start),
+                    top:
+                      waveTop -
+                      MARKER_TO_WAVE -
+                      MARKER_HEIGHT -
+                      (lanes.get(c.id) ?? 0) * MARKER_LANE,
+                  },
+                ]}
+                testID={id(`marker-${c.id}`)}
+              />
+            ))}
+            {playing ? (
+              <Playhead
+                style={[
+                  styles.layer,
+                  {
+                    top: waveTop - PLAYHEAD_HEAD / 2,
+                    left: at(playhead) - PLAYHEAD_HEAD / 2,
+                  },
+                ]}
+                testID={id('playhead')}
+              />
+            ) : (
+              <RangeWindow
+                width={windowWidth}
+                state={
+                  recording
+                    ? 'recording'
+                    : adjusting || atLimit
+                    ? 'adjusting'
+                    : 'idle'
+                }
+                style={[styles.layer, { top: waveTop, left: windowLeft }]}
+                testID={id('window')}
+              />
+            )}
+            {chip ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.chipRow,
+                  { top: waveTop + RANGE_HEIGHT - RANGE_CHIP_HEIGHT / 2 },
+                ]}
+              >
+                <RangeChip
+                  kind={chip.kind}
+                  text={chip.text}
+                  testID={id('chip')}
+                />
+              </View>
+            ) : editable && onPlay ? (
+              <View
+                style={[
+                  styles.knob,
+                  {
+                    top: waveTop + RANGE_HEIGHT - knobSize / 2,
+                    left: center - knobSize / 2,
+                  },
+                ]}
+              >
+                <RoundButton
+                  variant="flat"
+                  selected
+                  announceSelected={false}
+                  icon={PlayFill}
+                  accessibilityLabel="Play the range"
+                  onPress={onPlay}
+                  testID={id('play')}
+                />
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </View>
+    </GestureDetector>
+  );
+}
+
+interface BarsProps {
+  levels: readonly number[];
+  first: number;
+  last: number;
+  /** Where bar 0 would sit. */
+  left: number;
+  top: number;
+  /**
+   * Off: Wave bar Unplayed (fg/inactive), or Marked (fg/secondary) inside a
+   * saved comment. On: Played (fg/primary), for the bars inside the window.
+   */
+  played?: boolean;
+  comments?: readonly RangeComment[];
+  style?: StyleProp<ViewStyle>;
+}
+
+/** Figma Wave bar (2409:505), one per half second of the take. */
+const Bars = memo(function Bars({
+  levels,
+  first,
+  last,
+  left,
+  top,
+  played = false,
+  comments = [],
+  style,
+}: BarsProps) {
+  const styles = useThemedStyles(t => ({
+    fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+    bar: {
+      position: 'absolute',
+      width: BAR_WIDTH,
+      borderRadius: t.radius.full,
+      backgroundColor: t.roles.fgInactive,
+    },
+    marked: { backgroundColor: t.roles.fgSecondary },
+    played: { backgroundColor: t.roles.fgPrimary },
+  }));
+  const bars = [];
+  for (let i = first; i < last; i++) {
+    const h = barHeight(levels[i] ?? 0);
+    const t = i / BARS_PER_SECOND;
+    const marked = !played && comments.some(c => t >= c.start && t < c.end);
+    bars.push(
+      <View
+        key={i}
+        style={[
+          styles.bar,
+          played ? styles.played : marked ? styles.marked : null,
+          {
+            left: left + i * BAR_SLOT,
+            top: top + (RANGE_HEIGHT - h) / 2,
+            height: h,
+          },
+        ]}
+      />,
+    );
+  }
+  return (
+    <View pointerEvents="none" style={[styles.fill, style]}>
+      {bars}
+    </View>
+  );
+});

@@ -5,7 +5,7 @@ import { RoundButton, type RoundButtonIconProps } from './RoundButton';
 import { legacyTheme, resolveTheme } from '../../theme';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { UiVersionPreferenceProvider } from '../../theme/UiVersionPreferenceProvider';
-import { ColorModeScope } from '../../theme/useTheme';
+import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: {
@@ -169,5 +169,53 @@ describe('RoundButton', () => {
     });
 
     expect(screen.getByTestId('b-raised')).toHaveAnimatedStyle({ opacity: 0 });
+  });
+
+  it('turns surface/inverse with a fg/on-inverse icon when selected', async () => {
+    await render(
+      <UiVersionOverride value="next">
+        <ColorModeScope value="accent">
+          <RoundButton
+            variant="flat"
+            icon={ColorIcon}
+            accessibilityLabel="Show the text"
+            onPress={jest.fn()}
+            selected
+            testID="b"
+          />
+        </ColorModeScope>
+      </UiVersionOverride>,
+    );
+    const accent = resolveTheme('next', 'accent').roles;
+
+    expect(
+      StyleSheet.flatten(screen.getByTestId('b-raised').props.style)
+        .backgroundColor,
+    ).toBe(accent.surfaceInverse);
+    expect(screen.getByTestId('round-icon')).toHaveTextContent(
+      accent.fgOnInverse,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Show the text' }).props
+        .accessibilityState,
+    ).toMatchObject({ selected: true });
+  });
+
+  it("doesn't announce Selected when it only marks the main action", async () => {
+    await render(
+      <RoundButton
+        variant="flat"
+        icon={ColorIcon}
+        accessibilityLabel="Play the range"
+        onPress={jest.fn()}
+        selected
+        announceSelected={false}
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: 'Play the range' }).props
+        .accessibilityState,
+    ).toEqual({ disabled: false });
   });
 });
