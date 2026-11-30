@@ -27,9 +27,9 @@ export const BARS_PER_SECOND = PX_PER_SECOND / BAR_SLOT;
 /** Figma Range window: a range is 3 to 30 seconds. */
 export const MIN_RANGE = 3;
 export const MAX_RANGE = 30;
-/** Wave bar heights 4 to 52 in the 68pt row. */
-const BAR_MIN = 4;
-const BAR_MAX = 52;
+/** Wave bar heights 6 to 88 in the 104pt row (Figma: 4 to 52 in 68). */
+const BAR_MIN = 6;
+const BAR_MAX = 88;
 /** Lanes kept above the waveform even with fewer markers (Figma: two). */
 const MIN_LANES = 2;
 /** Figma Range zone: the top lane sits 12pt down; lane 0 ends 2pt above the wave. */

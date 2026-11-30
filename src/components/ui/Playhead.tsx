@@ -3,8 +3,8 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useThemedStyles } from '../../theme/useTheme';
 import { RANGE_HEIGHT } from './RangeWindow';
 
-/** Figma Playhead's head. */
-export const PLAYHEAD_HEAD = 10;
+/** The playhead's head: 14, sized up with the range zone (Figma: 10). */
+export const PLAYHEAD_HEAD = 14;
 
 export interface PlayheadProps {
   style?: StyleProp<ViewStyle>;
@@ -13,7 +13,7 @@ export interface PlayheadProps {
 
 /**
  * Figma Playhead (2764:942): where playback is, in place of the Range window
- * while the take plays. A stroke/2 fg/primary line with a 10pt head.
+ * while the take plays. A stroke/2 fg/primary line with a 14pt head.
  */
 export function Playhead({ style, testID }: PlayheadProps) {
   const styles = useThemedStyles(t => ({

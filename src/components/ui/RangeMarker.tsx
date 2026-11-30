@@ -5,15 +5,17 @@ import { useHaptics } from '../../hooks/useHaptics';
 import { useThemedStyles } from '../../theme/useTheme';
 import { ReviewerAvatar } from './ReviewerAvatar';
 
-/** Figma Range marker: a 28pt avatar on a 28pt row. */
-export const MARKER_HEIGHT = 28;
-/** Overlapping ranges stack in lanes 32pt apart. */
-export const MARKER_LANE = 32;
+/**
+ * A 36pt face on a 36pt row, with lanes 44pt apart for overlapping ranges.
+ * Figma draws 28 and 32; sized up with the range zone.
+ */
+export const MARKER_HEIGHT = 36;
+export const MARKER_LANE = 44;
 /** The 48pt touch target. */
 const TOUCH_TARGET = 48;
 const TOUCH_SLOP = (TOUCH_TARGET - MARKER_HEIGHT) / 2;
 /** The end tick's height. */
-const END_TICK = 12;
+const END_TICK = 16;
 
 export interface RangeMarkerProps {
   /** Who left the comment; their face sits at the range's start. */
@@ -83,7 +85,7 @@ export function RangeMarker({
       </View>
     </>
   );
-  // At least the 28pt row; tiny ranges still have a face to tap.
+  // At least the face's width; tiny ranges still have a face to tap.
   const size = { width: Math.max(width, MARKER_HEIGHT) };
   // A short range's marker reaches 48pt wide too.
   const sideSlop = Math.max(0, (TOUCH_TARGET - size.width) / 2);

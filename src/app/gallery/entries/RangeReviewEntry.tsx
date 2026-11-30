@@ -53,8 +53,11 @@ const SCRIPT = `17 When it was evening he came with the twelve. 18 As they sat a
 const REVIEWERS = ['Naomi', 'Joseph', 'Grace', 'Amani'];
 /** How long the next reviewer's face fills the screen (RR 13). */
 const HANDOVER_MS = 1400;
-/** Figma Review: the source-text pane is 292 tall, the gutter 76 wide. */
-const PANE_HEIGHT = 292;
+/**
+ * The source-text pane: 232 tall, about five lines. Figma's is 292; it gives
+ * up the room the larger range zone takes. The gutter is 76 wide.
+ */
+const PANE_HEIGHT = 232;
 const GUTTER = 76;
 const GUTTER_AVATAR = 28;
 /** Where the range's first line rests in the pane: the third line down. */

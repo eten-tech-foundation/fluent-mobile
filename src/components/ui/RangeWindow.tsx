@@ -2,8 +2,11 @@ import React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useThemedStyles } from '../../theme/useTheme';
 
-/** Figma Range window and Range band: 68 tall, like the waveform row. */
-export const RANGE_HEIGHT = 68;
+/**
+ * The waveform row, Range window and Range band: 104 tall. Figma draws 68;
+ * Larger than Figma (Joe, 2026-11-30): the range zone grows and the text pane gives up the room.
+ */
+export const RANGE_HEIGHT = 104;
 /**
  * Adjusting and Recording draw a 3pt stroke. Foundations stops at
  * stroke/2, so it's local geometry (Figma Range window, 2764:828).
