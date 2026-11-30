@@ -79,13 +79,19 @@ function makeAudio(over: Partial<ReviewAudio> = {}): ReviewAudio {
   } as ReviewAudio;
 }
 
-type Props = { audio: ReviewAudio; userId: number | null; open: boolean };
+type Props = {
+  audio: ReviewAudio;
+  userId: number | null;
+  open: boolean;
+  onMakeOfficial?: (id: string) => void;
+};
 function setup(initial: Partial<Props> = {}) {
   return renderHook((props: Props) => useTakeReview(props), {
     initialProps: {
       audio: initial.audio ?? makeAudio(),
       userId: initial.userId === undefined ? 7 : initial.userId,
       open: initial.open ?? true,
+      onMakeOfficial: initial.onMakeOfficial,
     },
   });
 }
@@ -122,6 +128,23 @@ describe('useTakeReview', () => {
         ],
       },
     ]);
+  });
+
+  it("offers make official only on this account's takes that are not official", async () => {
+    const onMakeOfficial = jest.fn();
+    const { result } = await setup({ onMakeOfficial });
+
+    expect(find(result, 'mine-1').onMakeOfficial).toEqual(expect.any(Function));
+    expect(find(result, 'theirs-1').onMakeOfficial).toBeUndefined();
+    expect(find(result, 'theirs-2').onMakeOfficial).toBeUndefined();
+
+    find(result, 'mine-1').onMakeOfficial?.();
+    expect(onMakeOfficial).toHaveBeenCalledWith('mine-1');
+  });
+
+  it('does not offer make official unless the passage does', async () => {
+    const { result } = await setup();
+    expect(find(result, 'mine-1').onMakeOfficial).toBeUndefined();
   });
 
   it("plays the tapped row, including another owner's take", async () => {

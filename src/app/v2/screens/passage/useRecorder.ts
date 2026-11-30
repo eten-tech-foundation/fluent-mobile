@@ -1157,7 +1157,19 @@ export function useRecorder({
     /** Stops review before leaving for another screen, e.g. Book. */
     releaseReview,
     discardCapture: verseAudio.discardCapture,
-    /** Everyone's takes on this verse or passage, for review only. */
+    /**
+     * Makes one of this account's takes official. Only while someone else's
+     * take is official, and only from Everyone's takes, where that take is
+     * on screen. The card's check stays off so it is not taken over unseen.
+     */
+    makeOfficial:
+      othersOfficial && !session.stageLocked
+        ? async (id: string) => {
+            const target = verseAudio.takes.find(t => t.id === id);
+            if (target) await chooseTake(target);
+          }
+        : undefined,
+    /** Everyone's takes on this verse or passage. */
     review: {
       allTakes: verseAudio.allTakes,
       hasMultipleRecorders: verseAudio.hasMultipleRecorders,

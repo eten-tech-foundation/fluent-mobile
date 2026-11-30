@@ -266,6 +266,7 @@ export function Sheet({
     audio: recorder.review,
     userId,
     open: reviewOpen,
+    onMakeOfficial: recorder.makeOfficial,
   });
   // A sheet left up would sit over a screen pushed on top.
   useEffect(() => {

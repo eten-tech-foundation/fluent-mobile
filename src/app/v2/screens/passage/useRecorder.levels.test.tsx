@@ -9,15 +9,29 @@ type Take = {
   takeNumber: number;
   granularity: string;
   isSelected: boolean;
+  isCanonical?: boolean;
+  recordedByUserId?: number;
+  startChapter?: number;
+  startVerse?: number;
+  endChapter?: number;
+  endVerse?: number;
   durationMs: number;
   syncStatus: string;
   createdAt: string;
 };
 
+const mockSelectTake = jest.fn(async (_id: string) => true);
+const mockSetCanonical = jest.fn(
+  async (_id: string, _options?: unknown) => undefined,
+);
+const mockBlockReplacement = jest.fn(async (_id: string) => false);
+
 const mockSession = {
   state: 'idle',
   captureActive: false,
   takes: [] as Take[],
+  allTakes: null as Take[] | null,
+  stageLocked: false,
   deleteTake: jest.fn(async (_id: string) => undefined),
   db: 0,
   meter: null as null | (() => number),
@@ -40,7 +54,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
       durationMs: 0,
       stitchPositionMs: 0,
       selectedTake: mockSession.takes.find(t => t.isSelected) ?? null,
-      allTakes: mockSession.takes,
+      get allTakes() {
+        return mockSession.allTakes ?? mockSession.takes;
+      },
       canRecordNewTake: true,
       pausePlayback: jest.fn(async () => undefined),
       discardCapture: jest.fn(async () => undefined),
@@ -48,8 +64,10 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
       playStitched: jest.fn(async () => undefined),
       seek: jest.fn(async () => undefined),
       seekStitched: jest.fn(async () => undefined),
-      selectTake: jest.fn(async () => undefined),
-      setCanonical: jest.fn(async () => undefined),
+      selectTake: (id: string) => mockSelectTake(id),
+      setCanonical: (id: string, options?: { overlapChecked?: boolean }) =>
+        mockSetCanonical(id, options),
+      blockUnsupportedReplacement: (id: string) => mockBlockReplacement(id),
       pause: jest.fn(async () => undefined),
       resume: jest.fn(async () => undefined),
       stop: jest.fn(async () => undefined),
@@ -63,7 +81,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
     },
     syncingMessage: null,
     isTaken: false,
-    stageLocked: false,
+    get stageLocked() {
+      return mockSession.stageLocked;
+    },
     drafterCaptureBlocked: false,
     captureDisabled: false,
     pericopeUnavailable: false,
@@ -131,6 +151,11 @@ describe('useRecorder take envelopes', () => {
     mockSession.state = 'idle';
     mockSession.captureActive = false;
     mockSession.takes = [];
+    mockSession.allTakes = null;
+    mockSession.stageLocked = false;
+    mockSelectTake.mockClear();
+    mockSetCanonical.mockClear();
+    mockBlockReplacement.mockClear();
     mockSession.db = 0;
     mockSession.meter = null;
     mockSession.deleteTake.mockClear();
@@ -295,5 +320,91 @@ describe('useRecorder take envelopes', () => {
     await rerender({ passage });
 
     expect(Math.max(...result.current.footer.take.levels)).toBe(1);
+  });
+
+  it("makes this account's take official from review when someone else's is", async () => {
+    const own: Take = {
+      ...take('mine', 1),
+      isSelected: false,
+      isCanonical: false,
+      recordedByUserId: 7,
+      startChapter: 2,
+      startVerse: 1,
+      endChapter: 2,
+      endVerse: 1,
+    };
+    const theirs: Take = {
+      ...take('theirs', 1),
+      isCanonical: true,
+      recordedByUserId: 9,
+      startChapter: 2,
+      startVerse: 1,
+      endChapter: 2,
+      endVerse: 1,
+    };
+    mockSession.takes = [own];
+    mockSession.allTakes = [own, theirs];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.footer.take.onToggleOfficial).toBeUndefined();
+    await act(async () => {
+      await result.current.makeOfficial?.('theirs');
+    });
+    expect(mockSetCanonical).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.makeOfficial?.('mine');
+    });
+    expect(mockSelectTake).toHaveBeenCalledWith('mine');
+    expect(mockSetCanonical).toHaveBeenCalledWith('mine', {
+      overlapChecked: true,
+    });
+  });
+
+  it('keeps the card check when no other account has the official take', async () => {
+    mockSession.takes = [take('mine', 1)];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.makeOfficial).toBeUndefined();
+    expect(result.current.footer.take.onToggleOfficial).toEqual(
+      expect.any(Function),
+    );
+  });
+
+  it('does not offer make official while the stage is locked', async () => {
+    mockSession.stageLocked = true;
+    mockSession.takes = [
+      {
+        ...take('mine', 1),
+        recordedByUserId: 7,
+        startChapter: 2,
+        startVerse: 1,
+        endChapter: 2,
+        endVerse: 1,
+      },
+    ];
+    mockSession.allTakes = [
+      {
+        ...take('theirs', 1),
+        isCanonical: true,
+        recordedByUserId: 9,
+        startChapter: 2,
+        startVerse: 1,
+        endChapter: 2,
+        endVerse: 1,
+      },
+    ];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.makeOfficial).toBeUndefined();
   });
 });
