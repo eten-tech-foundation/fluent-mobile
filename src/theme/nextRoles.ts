@@ -1,7 +1,7 @@
 import { nextPrimitives } from './nextPrimitives';
 import { DEFAULT_COLOR_MODE, type ColorMode } from './uiVersionTypes';
 
-const { bone, blue, red, white, black, opacity } = nextPrimitives;
+const { bone, blue, red, yellow, white, black, opacity } = nextPrimitives;
 
 function withAlpha(hex: string, alpha: number): string {
   const normalized = hex.replace('#', '');
@@ -40,6 +40,8 @@ export type NextColorRoles = {
   shadowDish: string;
   accentPrimary: string;
   accentRecord: string;
+  /** Review comments: the range a comment is recording, its card and chip. */
+  accentComment: string;
 };
 
 export const nextColorRoles = {
@@ -65,6 +67,7 @@ export const nextColorRoles = {
     shadowDish: withAlpha(black, opacity[8]),
     accentPrimary: blue[700],
     accentRecord: red[500],
+    accentComment: yellow[400],
   },
   hardware: {
     bgDefault: bone[50],
@@ -88,6 +91,7 @@ export const nextColorRoles = {
     shadowDish: withAlpha(black, opacity[8]),
     accentPrimary: blue[700],
     accentRecord: red[600],
+    accentComment: yellow[400],
   },
   accent: {
     bgDefault: blue[700],
@@ -111,6 +115,7 @@ export const nextColorRoles = {
     shadowDish: withAlpha(black, opacity[8]),
     accentPrimary: bone[100],
     accentRecord: red[300],
+    accentComment: yellow[400],
   },
 } as const satisfies Record<NextColorRoleMode, NextColorRoles>;
 

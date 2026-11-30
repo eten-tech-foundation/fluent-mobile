@@ -45,12 +45,28 @@ export const legacyTheme = {
       nextPrimitives.blue[500],
     ],
   },
+  /**
+   * Reviewer avatar faces (Figma Avatar, 2763:979): the palette the face and
+   * its background are picked from, and the ink for eyes and mouth. Same in
+   * every mode and in Legacy, so a person looks the same everywhere.
+   */
+  avatar: {
+    palette: [
+      nextPrimitives.yellow[400],
+      nextPrimitives.yellow[200],
+      nextPrimitives.green[300],
+      nextPrimitives.green[100],
+      nextPrimitives.bone[50],
+    ],
+    ink: nextPrimitives.bone[950],
+  },
   motion: {
     pressMs: 80,
     releaseMs: 180,
     easeStandard: { x1: 0.2, y1: 0, x2: 0, y2: 1 },
   },
-  opacity: { disabled: 0.4 },
+  /** Figma `opacity/disabled` and the `opacity/*` stops components bind to. */
+  opacity: { disabled: 0.4, 8: 0.08, 16: 0.16, 32: 0.32 },
   controlSizes: { icon20: 20, icon24: 24, icon32: 32 },
   /** Figma `stroke/1` (rims on screen buttons), `stroke/2` (hardware bevels). */
   stroke: { 1: 1, 2: 2 },

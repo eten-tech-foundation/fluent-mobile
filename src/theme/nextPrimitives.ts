@@ -45,6 +45,15 @@ export const nextPrimitives = {
     900: '#570407',
     950: '#290102',
   },
+  /** Reviewer avatar palette (Figma `color/yellow/*`, `color/green/*`). */
+  yellow: {
+    200: '#FFE38A',
+    400: '#FFC21A',
+  },
+  green: {
+    100: '#CFF5DA',
+    300: '#7FE3A0',
+  },
   /** Opacity stops from Foundations (percent of black/white as noted in Figma). */
   opacity: {
     0: 0,

@@ -1,3 +1,4 @@
+import { nextPrimitives } from './nextPrimitives';
 import { colors } from './tokens';
 import type { NextColorRoles } from './nextRoles';
 
@@ -27,4 +28,6 @@ export const legacyRoles: NextColorRoles = {
   shadowDish: 'rgba(0, 0, 0, 0.08)',
   accentPrimary: colors.primary,
   accentRecord: colors.recordAccent,
+  // No Legacy screen shows review comments, so it keeps Foundations' yellow.
+  accentComment: nextPrimitives.yellow[400],
 };
