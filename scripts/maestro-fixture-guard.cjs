@@ -682,6 +682,28 @@ function evaluateChapterPreflight({
     const project = assertProjectAllowed(projectId, allowlist, denylist);
     if (!project.ok) return { ...project, flows: mutating };
   }
+  const sendFlows = (flows || []).filter(flow => {
+    const tags = parseFlowTags(flow.yaml);
+    return (
+      flowSelected(tags, include, exclude) &&
+      tags.includes('mutating') &&
+      String(flow.yaml).includes('MAESTRO_FIXTURE_SEND_PROJECT_ID')
+    );
+  });
+  if (sendFlows.length > 0) {
+    const sendProject = assertProjectAllowed(
+      fixtureEnv && fixtureEnv.MAESTRO_FIXTURE_SEND_PROJECT_ID,
+      allowlist,
+      denylist,
+    );
+    if (!sendProject.ok) {
+      return {
+        ...sendProject,
+        reason: `send fixture ${sendProject.reason}`,
+        flows: sendFlows.map(flow => flow.path),
+      };
+    }
+  }
   if (pfoDownloadFlows.length > 0) {
     const admitted = evaluatePfoDownloadAdmission({
       flows: pfoDownloadFlows,

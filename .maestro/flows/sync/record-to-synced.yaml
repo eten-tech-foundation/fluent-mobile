@@ -1,7 +1,8 @@
 # Record a take, open Sync, wait until the upload path settles.
-# Next auto-starts the upload after eject, so Sync Now is often already gone
-# ("Online · all synced"). If it is still offered, tap it. Do not skip-green
-# by dropping the settled asserts.
+# Next auto-starts the upload after eject. Sync Now is optional because it
+# may already be gone. passage-key-play stays mounted in record mode while
+# disabled, so the take is the fan chip plus Play enabled. Settled means
+# the Sync title "Online · all synced".
 # Mutating: requires MAESTRO_FIXTURE_CHAPTER_ID on an allowlisted project.
 # fixture-blocked keeps default lanes from running this without that fixture.
 # Next map: drafting-tab-record / record-start → passage-record +
@@ -31,15 +32,27 @@ tags:
     visible:
       id: 'passage-key-record'
     timeout: 15000
+- assertVisible:
+    id: 'passage-key-record'
+    enabled: true
 - tapOn:
     id: 'passage-key-record'
-- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: 'Pause recording'
+    timeout: 15000
+- assertVisible:
+    id: 'passage-key-eject'
+    enabled: true
 - tapOn:
     id: 'passage-key-eject'
+# Verse takes are passage-fan-N. A whole-passage take is passage-fan-pN.
 - extendedWaitUntil:
     visible:
-      id: 'passage-key-play|passage-fan-[0-9]+'
+      id: 'passage-fan-p?[0-9]+'
     timeout: 30000
+- assertVisible:
+    id: 'passage-key-play'
+    enabled: true
 - runFlow: ../../shared/nav/goto-home.yaml
 - runFlow: ../../shared/nav/goto-sync.yaml
 - runFlow:
@@ -58,6 +71,9 @@ tags:
     notVisible:
       id: 'sync-action-controls-syncing'
     timeout: 180000
+- extendedWaitUntil:
+    visible: '^Online · all synced$'
+    timeout: 180000
 - assertNotVisible:
     id: 'sync-action-sync-now'
 - assertNotVisible:
@@ -66,3 +82,21 @@ tags:
     id: 'sync-retry-error'
 - assertVisible:
     id: 'sync-screen'
+# The fan lives in the open record player. Reopen the same fixture chapter.
+- runFlow: ../../shared/nav/open-my-work-chapter.yaml
+- assertVisible:
+    id: 'passage-header'
+- tapOn:
+    id: 'passage-record'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-player'
+    timeout: 15000
+# After upload the chip can stay disabled: the file is no longer local.
+# The card is the take that survived the sync.
+- assertVisible:
+    id: 'passage-fan-p?[0-9]+'
+- assertVisible:
+    id: 'passage-take-card'
+- assertVisible:
+    text: 'Take [0-9]+'

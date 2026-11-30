@@ -53,13 +53,42 @@ MAESTRO_FIXTURE_CONFIRM=1 \
   node "${ROOT}/scripts/maestro-ownership-fixtures.mjs" seed --yes
 
 STATE_FILE="${ROOT}/.maestro/fixtures/ownership-claim.state.json"
-if [[ -f "${STATE_FILE}" ]]; then
-  CLAIM_FROM_STATE="$(node -e "const s=require('${STATE_FILE}'); process.stdout.write(s.roles?.claim||'')")"
-  if [[ -n "${CLAIM_FROM_STATE}" ]]; then
-    export MAESTRO_FIXTURE_CLAIM_LABEL="${CLAIM_FROM_STATE}"
-    echo "Using seeded claim label: ${MAESTRO_FIXTURE_CLAIM_LABEL}"
-  fi
+if [[ ! -f "${STATE_FILE}" ]]; then
+  echo "error: ownership seed did not write ${STATE_FILE}" >&2
+  exit 1
 fi
+# Seed is the source of the claim label and every role's chapter id.
+# A stale id in .env.maestro must not outlive the chapter the seed just wrote.
+STATE_EXPORTS="$(mktemp)"
+node - "${STATE_FILE}" >"${STATE_EXPORTS}" <<'NODE'
+const fs = require('fs');
+const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const ids = state.chapterIds || {};
+const pairs = [
+  ['MAESTRO_FIXTURE_CLAIM_LABEL', state.roles && state.roles.claim],
+  ['MAESTRO_FIXTURE_MINE_CHAPTER_ID', ids.mine],
+  ['MAESTRO_FIXTURE_OTHER_CHAPTER_ID', ids.other],
+  ['MAESTRO_FIXTURE_UNASSIGNED_CHAPTER_ID', ids.unassigned],
+  ['MAESTRO_FIXTURE_CLAIM_CHAPTER_ID', ids.claim],
+  ['MAESTRO_FIXTURE_CONFLICT_CHAPTER_ID', ids.conflict],
+  ['MAESTRO_FIXTURE_OPEN_PEER_CHECK_CHAPTER_ID', ids.openPeerCheck],
+];
+const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
+for (const [key, value] of pairs) {
+  const text = String(value ?? '').trim();
+  const idKey = key.endsWith('_CHAPTER_ID');
+  if (idKey ? !/^[1-9][0-9]*$/.test(text) : text.length === 0) {
+    console.error('error: ownership seed state is missing ' + key);
+    process.exit(1);
+  }
+  process.stdout.write('export ' + key + '=' + quote(text) + '\n');
+}
+NODE
+# shellcheck source=/dev/null
+source "${STATE_EXPORTS}"
+rm -f "${STATE_EXPORTS}"
+echo "Using seeded claim label: ${MAESTRO_FIXTURE_CLAIM_LABEL}"
+echo "Using seeded claim chapter: ${MAESTRO_FIXTURE_CLAIM_CHAPTER_ID}"
 
 echo "Verifying ownership fixtures against API…"
 node "${ROOT}/scripts/maestro-ownership-fixtures.mjs" verify
@@ -80,7 +109,8 @@ suite_status=$?
 echo "Running ownership-status-existing-session last…"
 bash "${ROOT}/scripts/maestro-test.sh" \
   --config .maestro/config.yaml \
-  .maestro/flows/ownership/ownership-status-existing-session.yaml
+  .maestro/flows/ownership/ownership-status-existing-session.yaml \
+  "$@"
 status_flow=$?
 set -e
 

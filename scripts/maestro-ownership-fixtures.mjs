@@ -892,6 +892,14 @@ async function seed() {
       conflict: conflictLabel,
       openPeerCheck: openPeerCheckLabel,
     },
+    chapterIds: {
+      mine: mine.id,
+      other: other.id,
+      unassigned: unassigned.id,
+      claim: claim.id,
+      conflict: conflict.id,
+      openPeerCheck: openPeerCheck.id,
+    },
   };
   writeFileSync(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`);
 
@@ -925,11 +933,15 @@ async function verify() {
   const warnings = [];
 
   let claimLabel = optionalEnv('MAESTRO_FIXTURE_CLAIM_LABEL');
+  let seededIds = {};
   if (existsSync(STATE_PATH)) {
     try {
       const state = JSON.parse(readFileSync(STATE_PATH, 'utf8'));
       if (state?.roles?.claim) {
         claimLabel = state.roles.claim;
+      }
+      if (state?.chapterIds && typeof state.chapterIds === 'object') {
+        seededIds = state.chapterIds;
       }
     } catch {
       // ignore
@@ -954,6 +966,29 @@ async function verify() {
         `role ${role}: no assignment labeled "${label}" in project ${ctx.projectId}`,
       );
       continue;
+    }
+
+    if (
+      seededIds[role] != null &&
+      Number(seededIds[role]) !== Number(row.id)
+    ) {
+      errors.push(
+        `role ${role} ("${label}"): id=${row.id}, seeded chapter id=${seededIds[role]}`,
+      );
+    }
+    const chapterEnv = {
+      mine: 'MAESTRO_FIXTURE_MINE_CHAPTER_ID',
+      other: 'MAESTRO_FIXTURE_OTHER_CHAPTER_ID',
+      unassigned: 'MAESTRO_FIXTURE_UNASSIGNED_CHAPTER_ID',
+      claim: 'MAESTRO_FIXTURE_CLAIM_CHAPTER_ID',
+      conflict: 'MAESTRO_FIXTURE_CONFLICT_CHAPTER_ID',
+      openPeerCheck: 'MAESTRO_FIXTURE_OPEN_PEER_CHECK_CHAPTER_ID',
+    }[role];
+    const envChapterId = chapterEnv ? optionalEnv(chapterEnv) : '';
+    if (envChapterId && Number(envChapterId) !== Number(row.id)) {
+      errors.push(
+        `role ${role} ("${label}"): id=${row.id}, ${chapterEnv}=${envChapterId}`,
+      );
     }
 
     if (

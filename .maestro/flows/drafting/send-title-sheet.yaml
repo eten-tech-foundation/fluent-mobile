@@ -1,22 +1,24 @@
-# Send / later-stage on Next: title sheet rows passage-send /
-# passage-send-queued / passage-send-sent. Never taps passage-classic.
-# clearState drops local takes, and server audio is not copied into
-# recordings, so this session records every verse of a disposable
-# 3-verse chapter (MAESTRO_FIXTURE_SEND_*) before the title sheet.
-# Psalms stays the suite default. If Send is still absent, the assert
-# fails visibly — do not skip-green.
+# Send on a disposable 3-verse chapter (MAESTRO_FIXTURE_SEND_*).
+# Records every verse, waits until Sync says the upload settled, then
+# taps the enabled Send row and confirms. passage-send-sent from an
+# earlier run does not satisfy the final assert.
+# Mutating: MAESTRO_FIXTURE_SEND_PROJECT_ID must be allowlisted.
 appId: com.eten.fluent
 tags:
   - drafting
+  - mutating
   - fixture-blocked
 ---
 - evalScript: >-
     ${output.sendChapterId = (typeof MAESTRO_FIXTURE_SEND_CHAPTER_ID === 'undefined' || MAESTRO_FIXTURE_SEND_CHAPTER_ID === null) ? '' : String(MAESTRO_FIXTURE_SEND_CHAPTER_ID).trim()}
 - evalScript: >-
+    ${output.sendProjectId = (typeof MAESTRO_FIXTURE_SEND_PROJECT_ID === 'undefined' || MAESTRO_FIXTURE_SEND_PROJECT_ID === null) ? '' : String(MAESTRO_FIXTURE_SEND_PROJECT_ID).trim()}
+- evalScript: >-
     ${output.sendProjectName = (typeof MAESTRO_FIXTURE_SEND_PROJECT_NAME === 'undefined' || MAESTRO_FIXTURE_SEND_PROJECT_NAME === null) ? '' : String(MAESTRO_FIXTURE_SEND_PROJECT_NAME).trim()}
 - evalScript: >-
     ${output.sendLabel = (typeof MAESTRO_FIXTURE_SEND_LABEL === 'undefined' || MAESTRO_FIXTURE_SEND_LABEL === null) ? '' : String(MAESTRO_FIXTURE_SEND_LABEL).trim()}
 - assertTrue: ${/^[1-9][0-9]*$/.test(output.sendChapterId)}
+- assertTrue: ${/^[1-9][0-9]*$/.test(output.sendProjectId)}
 - assertTrue: ${output.sendProjectName.length > 0 && output.sendLabel.length > 0}
 - runFlow: ../../helpers/launch-android-mic-allow.yaml
 - runFlow: ../../helpers/boot-past-dev-launcher.yaml
@@ -43,6 +45,9 @@ tags:
     visible:
       id: 'passage-key-record'
     timeout: 15000
+- assertVisible:
+    id: 'passage-key-record'
+    enabled: true
 # Two verses, then advance. Next verse is a Listen key, so leave Record
 # mode, step, and come back. The third verse is the last in this chapter.
 - repeat:
@@ -50,13 +55,18 @@ tags:
     commands:
       - tapOn:
           id: 'passage-key-record'
-      - waitForAnimationToEnd
+      - extendedWaitUntil:
+          visible: 'Pause recording'
+          timeout: 15000
       - tapOn:
           id: 'passage-key-eject'
       - extendedWaitUntil:
           visible:
-            id: 'passage-key-play|passage-fan-[0-9]+'
+            id: 'passage-fan-p?[0-9]+'
           timeout: 30000
+      - assertVisible:
+          id: 'passage-key-play'
+          enabled: true
       - tapOn:
           text: '^Record mode$'
       - extendedWaitUntil:
@@ -73,13 +83,18 @@ tags:
           timeout: 15000
 - tapOn:
     id: 'passage-key-record'
-- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: 'Pause recording'
+    timeout: 15000
 - tapOn:
     id: 'passage-key-eject'
 - extendedWaitUntil:
     visible:
-      id: 'passage-key-play|passage-fan-[0-9]+'
+      id: 'passage-fan-p?[0-9]+'
     timeout: 30000
+- assertVisible:
+    id: 'passage-key-play'
+    enabled: true
 - back
 - runFlow:
     when:
@@ -90,6 +105,35 @@ tags:
           notVisible:
             id: 'passage-player'
           timeout: 10000
+- runFlow: ../../shared/nav/goto-home.yaml
+- runFlow: ../../shared/nav/goto-sync.yaml
+- runFlow:
+    when:
+      visible:
+        id: 'sync-action-sync-now'
+    commands:
+      - tapOn:
+          id: 'sync-action-sync-now'
+      - extendedWaitUntil:
+          visible:
+            id: 'sync-action-controls-syncing'
+          timeout: 5000
+          optional: true
+- extendedWaitUntil:
+    notVisible:
+      id: 'sync-action-controls-syncing'
+    timeout: 180000
+- extendedWaitUntil:
+    visible: '^Online · all synced$'
+    timeout: 180000
+- runFlow:
+    file: ../../shared/nav/open-fixture-chapter.yaml
+    env:
+      MAESTRO_FIXTURE_PROJECT_NAME: ${MAESTRO_FIXTURE_SEND_PROJECT_NAME}
+      MAESTRO_FIXTURE_CHAPTER_LABEL: ${MAESTRO_FIXTURE_SEND_LABEL}
+      MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${MAESTRO_FIXTURE_SEND_CHAPTER_ID}
+- assertVisible:
+    id: 'passage-header'
 - tapOn:
     id: 'passage-title'
 - extendedWaitUntil:
@@ -97,9 +141,25 @@ tags:
       id: 'passage-title-sheet'
     timeout: 15000
 - assertVisible:
-    id: 'passage-send|passage-send-queued|passage-send-sent'
-- back
+    id: 'passage-send'
+    enabled: true
+- tapOn:
+    id: 'passage-send'
 - extendedWaitUntil:
     visible:
-      id: 'passage-header'
+      id: 'passage-confirm'
     timeout: 15000
+- tapOn:
+    id: 'passage-confirm-confirm'
+- extendedWaitUntil:
+    notVisible:
+      id: 'passage-confirm'
+    timeout: 60000
+- tapOn:
+    id: 'passage-title'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-title-sheet'
+    timeout: 15000
+- assertVisible:
+    id: 'passage-send-queued|passage-send-sent'

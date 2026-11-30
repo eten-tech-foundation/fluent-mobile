@@ -1,8 +1,6 @@
-# Others' takes on Next Passage. Legacy mine/all take-view-toggle →
-# Next Review (passage-open-review in the title sheet), offered only when
-# the passage has takes from more than one recorder (hasMultipleRecorders),
-# the same condition the Legacy toggle used. The fixture-pinned hard check is
-# take-view-existing-session.yaml.
+# Opens a chapter and its title sheet. All-owner Review is not optional
+# here: take-view-existing-session.yaml is the hard check, and it fails
+# when the chapter has only one recorder.
 appId: com.eten.fluent
 tags:
   - smoke
@@ -26,24 +24,6 @@ tags:
     visible:
       id: 'passage-title-sheet'
     timeout: 10000
-- runFlow:
-    when:
-      visible:
-        id: 'passage-open-review'
-    commands:
-      - tapOn:
-          id: 'passage-open-review'
-      - extendedWaitUntil:
-          visible:
-            id: 'passage-review'
-          timeout: 10000
-      - assertVisible:
-          id: 'passage-review-owner-.*'
-      - back
-      - extendedWaitUntil:
-          notVisible:
-            id: 'passage-review'
-          timeout: 10000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
 - assertVisible:
     id: 'passage-header'

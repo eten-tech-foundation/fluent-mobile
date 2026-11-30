@@ -1,10 +1,15 @@
-# Online first-recording auto-claim on disposable CLAIM fixture (#607 / #574).
+# Online first-recording auto-claim on the seeded CLAIM chapter (#607 / #574).
+# The runner exports MAESTRO_FIXTURE_CLAIM_CHAPTER_ID from the seed state.
+# Unassigned is required before Record. Yours after the take is the claim.
 # Next map: record-start → passage-record / passage-key-record; stop →
 # passage-key-eject; chapter-ownership-mine → book-chapter meta "Yours".
+# Mutating: the ownership project must be on the allowlist.
 appId: com.eten.fluent
 tags:
   - ownership
   - ownership-claim
+  - mutating
+  - fixture-blocked
 ---
 - runFlow: ../../helpers/launch-android-mic-allow.yaml
 - runFlow: ../../helpers/boot-past-dev-launcher.yaml
@@ -14,13 +19,40 @@ tags:
       id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+- evalScript: >-
+    ${output.claimChapterId = (typeof MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === 'undefined' || MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === null) ? '' : String(MAESTRO_FIXTURE_CLAIM_CHAPTER_ID).trim()}
+- assertTrue: ${/^[1-9][0-9]*$/.test(output.claimChapterId)}
 - runFlow:
     file: ../../shared/nav/open-fixture-chapter.yaml
     env:
       MAESTRO_FIXTURE_CHAPTER_LABEL: ${MAESTRO_FIXTURE_CLAIM_LABEL}
-      MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${MAESTRO_FIXTURE_CLAIM_CHAPTER_ID}
+      MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${output.claimChapterId}
 - assertVisible:
     id: 'passage-header'
+- tapOn:
+    id: 'passage-back'
+- extendedWaitUntil:
+    visible:
+      id: 'book-header'
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: '^book-chapter-${output.claimChapterId}$'
+    direction: DOWN
+    timeout: 90000
+    visibilityPercentage: 50
+- assertVisible:
+    id: '^book-chapter-${output.claimChapterId}-meta$'
+    text: '(.* · )?Unassigned( · .*)?'
+- assertNotVisible:
+    id: '^book-chapter-${output.claimChapterId}-meta$'
+    text: '(.* · )?Yours( · .*)?'
+- tapOn:
+    id: '^book-passage-${output.claimChapterId}-.*'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-header'
+    timeout: 30000
 - assertNotVisible:
     id: 'passage-notices-taken'
 - runFlow: ../../shared/ensure/ensure-take-capacity.yaml
@@ -30,15 +62,23 @@ tags:
     visible:
       id: 'passage-key-record'
     timeout: 15000
+- assertVisible:
+    id: 'passage-key-record'
+    enabled: true
 - tapOn:
     id: 'passage-key-record'
-- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: 'Pause recording'
+    timeout: 15000
 - tapOn:
     id: 'passage-key-eject'
 - extendedWaitUntil:
     visible:
-      id: 'passage-key-play|passage-fan-[0-9]+'
+      id: 'passage-fan-p?[0-9]+'
     timeout: 30000
+- assertVisible:
+    id: 'passage-key-play'
+    enabled: true
 # Hardware Back closes the expanded player (Sheet.tsx); it does not leave Passage.
 - back
 - runFlow:
@@ -61,9 +101,6 @@ tags:
     visible:
       id: 'book-header'
     timeout: 30000
-- evalScript: >-
-    ${output.claimChapterId = (typeof MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === 'undefined' || MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === null) ? '' : String(MAESTRO_FIXTURE_CLAIM_CHAPTER_ID).trim()}
-- assertTrue: ${/^[1-9][0-9]*$/.test(output.claimChapterId)}
 - scrollUntilVisible:
     element:
       id: '^book-chapter-${output.claimChapterId}$'
