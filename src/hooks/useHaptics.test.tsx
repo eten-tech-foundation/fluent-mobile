@@ -2,7 +2,7 @@ import React from 'react';
 import { Platform } from 'react-native';
 import { renderHook as renderHookBase } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
-import { useHaptics } from './useHaptics';
+import { TICK_THROTTLE_MS, useHaptics } from './useHaptics';
 import { setMicActive } from '../audio/micActivity';
 import { UiVersionOverride } from '../theme/useTheme';
 import { UiVersionPreferenceProvider } from '../theme/UiVersionPreferenceProvider';
@@ -16,6 +16,8 @@ jest.mock('expo-haptics', () => ({
     Drag_Start: 'drag-start',
     Gesture_End: 'gesture-end',
     Long_Press: 'long-press',
+    Segment_Tick: 'segment-tick',
+    Confirm: 'confirm',
   },
   performAndroidHapticsAsync: jest.fn(() => Promise.resolve()),
 }));
@@ -128,5 +130,44 @@ describe('useHaptics', () => {
     const { result } = await renderHook(() => useHaptics());
     result.current.press();
     expect(perform).not.toHaveBeenCalled();
+  });
+
+  describe('tick and confirm', () => {
+    // tick() remembers its last time at module level; each test starts a
+    // throttle window past the one before.
+    let now = 1_000_000;
+    beforeEach(() => {
+      now += TICK_THROTTLE_MS * 10;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+
+    it('ticks, drops a tick inside the throttle window, then ticks again', async () => {
+      setUiVersion('next');
+      const { result } = await renderHook(() => useHaptics());
+      result.current.tick();
+      now += TICK_THROTTLE_MS - 1;
+      result.current.tick();
+      now += 1;
+      result.current.tick();
+      expect(perform.mock.calls.map(call => call[0])).toEqual([
+        'segment-tick',
+        'segment-tick',
+      ]);
+    });
+
+    it('confirms a commit in Next', async () => {
+      setUiVersion('next');
+      const { result } = await renderHook(() => useHaptics());
+      result.current.confirm();
+      expect(perform).toHaveBeenCalledWith('confirm');
+    });
+
+    it('is a no-op in Legacy', async () => {
+      setUiVersion('legacy');
+      const { result } = await renderHook(() => useHaptics());
+      result.current.tick();
+      result.current.confirm();
+      expect(perform).not.toHaveBeenCalled();
+    });
   });
 });

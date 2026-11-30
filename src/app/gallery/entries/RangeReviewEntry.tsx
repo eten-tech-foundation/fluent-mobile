@@ -50,7 +50,7 @@ const TICK_MS = 100;
 const SECONDS_PER_WORD = 1.75;
 const SCRIPT = `17 When it was evening he came with the twelve. 18 As they sat and were eating, Jesus said, “Most certainly I tell you, one of you will betray me—he who eats with me.” 19 They began to be sorrowful, and to ask him one by one, “Surely not I?” And another said, “Surely not I?” 20 He answered them, “It is one of the twelve, he who dips with me in the dish. 21 For the Son of Man goes, even as it is written about him, but woe to that man by whom the Son of Man is betrayed! It would be better for that man if he had not been born.”`;
 /** The reviewers around one phone, in turn order. */
-const REVIEWERS = ['Naomi', 'Joseph', 'Grace'];
+const REVIEWERS = ['Naomi', 'Joseph', 'Grace', 'Amani'];
 /** How long the next reviewer's face fills the screen (RR 13). */
 const HANDOVER_MS = 1400;
 /** Figma Review: the source-text pane is 292 tall, the gutter 76 wide. */
@@ -591,6 +591,8 @@ function Review() {
                             : r,
                         )
                       }
+                      hitSlop={(48 - CAPTION_AVATAR) / 2}
+                      android_disableSound
                       accessibilityRole="button"
                       accessibilityLabel={`${r}, ${count} ${
                         count === 1 ? 'comment' : 'comments'

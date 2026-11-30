@@ -122,7 +122,6 @@ export function PassButton({
       android_disableSound
       accessibilityRole="button"
       accessibilityLabel={`Pass to ${nextReviewer}`}
-      accessibilityHint="Hold to pass the review"
       accessibilityActions={[{ name: 'activate' }]}
       onAccessibilityAction={onAccessibilityAction}
       style={[styles.button, nudge && styles.nudge, style]}

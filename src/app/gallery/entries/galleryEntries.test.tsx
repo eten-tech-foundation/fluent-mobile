@@ -49,9 +49,9 @@ describe('galleryEntries', () => {
   });
 
   it('lets only the all-mode entries follow the Mode switcher', () => {
-    // Waveform, Word, Note, Take fan, Range Review, Reviewer avatar and
-    // Passage notices scope their own Canvas or Accent parts; every other
-    // entry is pinned to Hardware.
+    // Waveform, Word, Note, Take fan, Range Review and Passage notices scope
+    // their own Canvas or Accent parts; every other entry is pinned to
+    // Hardware.
     expect(galleryEntries.filter(e => !e.pin).map(e => e.id)).toEqual([
       'type',
       'icons',
@@ -60,7 +60,6 @@ describe('galleryEntries', () => {
       'note',
       'take-fan',
       'range-review',
-      'reviewer-avatar',
       'passage-notices',
     ]);
     for (const e of galleryEntries.filter(e => e.pin)) {

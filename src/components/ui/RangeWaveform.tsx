@@ -35,6 +35,9 @@ const MIN_LANES = 2;
 /** Figma Range zone: the top lane sits 12pt down; lane 0 ends 2pt above the wave. */
 const TOP_ROOM = 12;
 const MARKER_TO_WAVE = 2;
+/** A horizontal drag starts after 6pt; 12pt of vertical travel first lets the page scroll. */
+const PAN_SLOP = 6;
+const VERTICAL_FAIL = 12;
 /** A finger this close to the window's edge resizes instead of scrolling. */
 const EDGE_GRAB = 20;
 /** Bars this far outside the frame still mount, so a drag never shows a gap. */
@@ -277,8 +280,8 @@ export function RangeWaveform({
     .withTestId(`${testID ?? 'range-waveform'}-pan`)
     .enabled(editable)
     .maxPointers(1)
-    .activeOffsetX([-6, 6])
-    .failOffsetY([-12, 12])
+    .activeOffsetX([-PAN_SLOP, PAN_SLOP])
+    .failOffsetY([-VERTICAL_FAIL, VERTICAL_FAIL])
     .onStart(e => {
       scheduleOnRN(panStart, e.x - e.translationX);
     })

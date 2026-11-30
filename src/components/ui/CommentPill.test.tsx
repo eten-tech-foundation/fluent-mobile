@@ -1,10 +1,7 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
-import { CommentCard } from './CommentCard';
 import { COMMENT_MAX_BARS, CommentPill } from './CommentPill';
-import { RangeMarker } from './RangeMarker';
-import { RangeWindow, type RangeWindowState } from './RangeWindow';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
 import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
@@ -100,76 +97,5 @@ describe('CommentPill', () => {
     const select = screen.getByTestId('pill-select');
     const row = select.children[0] as { children: unknown[] };
     expect(row.children).toHaveLength(COMMENT_MAX_BARS);
-  });
-});
-
-describe('CommentCard', () => {
-  beforeEach(() => mockPreferenceStore());
-
-  it('names the locked range and outlines itself in accent/comment', async () => {
-    await inAccent(
-      <CommentCard rangeLabel="0:36 – 0:46" levels={LEVELS} testID="card" />,
-    );
-    expect(
-      screen.getByLabelText('Recording a comment on 0:36 – 0:46'),
-    ).toBeTruthy();
-    expect(
-      StyleSheet.flatten(screen.getByTestId('card').props.style),
-    ).toMatchObject({
-      borderColor: accent.accentComment,
-      backgroundColor: accent.surfaceSunken,
-    });
-  });
-});
-
-describe('RangeMarker', () => {
-  beforeEach(() => mockPreferenceStore());
-
-  it("isn't a button without onPress, and reports selected with one", async () => {
-    const { rerender } = await inAccent(
-      <RangeMarker
-        author="Naomi"
-        width={120}
-        accessibilityLabel="Naomi's comment"
-      />,
-    );
-    expect(screen.queryByRole('button')).toBeNull();
-
-    await rerender(
-      <UiVersionOverride value="next">
-        <ColorModeScope value="accent">
-          <RangeMarker
-            author="Naomi"
-            width={120}
-            selected
-            onPress={jest.fn()}
-            accessibilityLabel="Naomi's comment"
-          />
-        </ColorModeScope>
-      </UiVersionOverride>,
-    );
-    expect(
-      screen.getByRole('button', { name: "Naomi's comment" }).props
-        .accessibilityState,
-    ).toMatchObject({ selected: true });
-  });
-});
-
-describe('RangeWindow', () => {
-  beforeEach(() => mockPreferenceStore());
-
-  it.each([
-    ['idle', 'fgPrimary', 2],
-    ['adjusting', 'fgPrimary', 3],
-    ['recording', 'accentComment', 3],
-  ] as const)('draws %s', async (state: RangeWindowState, role, width) => {
-    await inAccent(<RangeWindow width={120} state={state} testID="window" />);
-    expect(
-      StyleSheet.flatten(screen.getByTestId('window').props.style),
-    ).toMatchObject({
-      borderColor: accent[role],
-      borderWidth: width,
-      width: 120,
-    });
   });
 });

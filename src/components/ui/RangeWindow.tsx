@@ -13,8 +13,8 @@ const HEAVY_STROKE = 3;
 export type RangeWindowState = 'idle' | 'adjusting' | 'recording';
 
 export interface RangeWindowProps {
-  /** The range's length on the waveform. Omit to fill the parent. */
-  width?: number;
+  /** The range's length on the waveform. */
+  width: number;
   /**
    * Idle: stroke/2 fg/primary. Adjusting: 3pt fg/primary, while resizing or
    * at a limit. Recording: 3pt accent/comment, locked until the comment saves.
@@ -41,7 +41,6 @@ export function RangeWindow({
       borderWidth: t.stroke[2],
       borderColor: t.roles.fgPrimary,
     },
-    fill: { flex: 1 },
     adjusting: { borderWidth: HEAVY_STROKE },
     recording: {
       borderWidth: HEAVY_STROKE,
@@ -55,7 +54,7 @@ export function RangeWindow({
         styles.window,
         state === 'adjusting' && styles.adjusting,
         state === 'recording' && styles.recording,
-        width === undefined ? styles.fill : { width },
+        { width },
         style,
       ]}
       testID={testID}

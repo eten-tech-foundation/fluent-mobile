@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { Pressable } from 'react-native-gesture-handler';
+import { useHaptics } from '../../hooks/useHaptics';
 import { useThemedStyles } from '../../theme/useTheme';
 import { ReviewerAvatar } from './ReviewerAvatar';
 
@@ -8,8 +9,9 @@ import { ReviewerAvatar } from './ReviewerAvatar';
 export const MARKER_HEIGHT = 28;
 /** Overlapping ranges stack in lanes 32pt apart. */
 export const MARKER_LANE = 32;
-/** Taps reach the 48pt touch target above and below the 28pt row. */
-const TOUCH_SLOP = (48 - MARKER_HEIGHT) / 2;
+/** The 48pt touch target. */
+const TOUCH_TARGET = 48;
+const TOUCH_SLOP = (TOUCH_TARGET - MARKER_HEIGHT) / 2;
 /** The end tick's height. */
 const END_TICK = 12;
 
@@ -41,6 +43,7 @@ export function RangeMarker({
   style,
   testID,
 }: RangeMarkerProps) {
+  const haptics = useHaptics();
   const styles = useThemedStyles(t => ({
     marker: {
       height: MARKER_HEIGHT,
@@ -82,6 +85,8 @@ export function RangeMarker({
   );
   // At least the 28pt row; tiny ranges still have a face to tap.
   const size = { width: Math.max(width, MARKER_HEIGHT) };
+  // A short range's marker reaches 48pt wide too.
+  const sideSlop = Math.max(0, (TOUCH_TARGET - size.width) / 2);
   if (!onPress) {
     return (
       <View
@@ -97,7 +102,13 @@ export function RangeMarker({
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={{ top: TOUCH_SLOP, bottom: TOUCH_SLOP }}
+      hitSlop={{
+        top: TOUCH_SLOP,
+        bottom: TOUCH_SLOP,
+        left: sideSlop,
+        right: sideSlop,
+      }}
+      onPressIn={() => haptics.press()}
       android_disableSound
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}

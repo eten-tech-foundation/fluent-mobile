@@ -7,8 +7,6 @@ import { RANGE_HEIGHT } from './RangeWindow';
 export const PLAYHEAD_HEAD = 10;
 
 export interface PlayheadProps {
-  /** The line's height, usually the waveform row's. */
-  height?: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -17,11 +15,7 @@ export interface PlayheadProps {
  * Figma Playhead (2764:942): where playback is, in place of the Range window
  * while the take plays. A stroke/2 fg/primary line with a 10pt head.
  */
-export function Playhead({
-  height = RANGE_HEIGHT,
-  style,
-  testID,
-}: PlayheadProps) {
+export function Playhead({ style, testID }: PlayheadProps) {
   const styles = useThemedStyles(t => ({
     root: { width: PLAYHEAD_HEAD, alignItems: 'center' },
     head: {
@@ -36,11 +30,11 @@ export function Playhead({
   return (
     <View
       pointerEvents="none"
-      style={[styles.root, { height: height + PLAYHEAD_HEAD / 2 }, style]}
+      style={[styles.root, { height: RANGE_HEIGHT + PLAYHEAD_HEAD / 2 }, style]}
       testID={testID}
     >
       <View style={styles.head} />
-      <View style={[styles.line, { height }]} />
+      <View style={[styles.line, { height: RANGE_HEIGHT }]} />
     </View>
   );
 }

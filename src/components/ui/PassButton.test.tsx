@@ -29,10 +29,11 @@ describe('PassButton', () => {
   });
   afterEach(() => jest.useRealTimers());
 
-  it('names who it passes to and how', async () => {
+  it('names who it passes to', async () => {
     await renderPass(jest.fn());
+    // No hint: TalkBack's double tap passes, so "hold" wouldn't apply.
     const button = screen.getByRole('button', { name: 'Pass to Grace' });
-    expect(button.props.accessibilityHint).toBe('Hold to pass the review');
+    expect(button.props.accessibilityHint).toBeUndefined();
   });
 
   it('passes once the hold completes, with press then confirm haptics', async () => {
