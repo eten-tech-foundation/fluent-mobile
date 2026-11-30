@@ -316,6 +316,28 @@ async function claimQueue(
       ]);
     });
 
+    it("does not label takes waiting on another account's pending claim", async () => {
+      // Shared device: user 2 queued a claim on the same chapter. It will not
+      // release user 1's takes, so they must not read "next sync".
+      await setBetaChapter(mockDb, {
+        status: 'not_started',
+        assignedUserId: 2,
+      });
+      await mockDb.execute(
+        `INSERT INTO chapter_claim_queue (
+           chapter_assignment_id, user_id, claimed_at, sync_status
+         ) VALUES (?, ?, ?, ?)`,
+        [500, 2, '2024-01-02', 'pending'],
+      );
+
+      const records = await getHeldRecordings(1);
+
+      expect(records).toHaveLength(3);
+      expect(records.every(record => record.reason === 'unassigned')).toBe(
+        true,
+      );
+    });
+
     it('keeps takes held while the chapter is drafted by someone else', async () => {
       await setBetaChapter(mockDb, { status: 'draft', assignedUserId: 2 });
 

@@ -486,6 +486,8 @@ export async function getHeldRecordings(
                AND ca.book_id = bt.book_id
                AND ca.chapter_number = bt.chapter_number
                AND q.sync_status = 'pending'
+               -- Only this account's claim releases its take (shared device).
+               AND q.user_id = COALESCE(r.recorded_by_user_id, ?)
            ) THEN 'waiting'
            WHEN ${drafterMismatchSql('r')} THEN 'unassigned'
            WHEN r.upload_error LIKE '${DENIED_HOLD_PREFIX}%' THEN 'denied'
@@ -500,7 +502,7 @@ export async function getHeldRecordings(
          AND COALESCE(r.recorded_by_user_id, ?) = ?
        ORDER BY p.name, bt.book_id, bt.chapter_number, bt.verse_number,
                 r.created_at`,
-      [userId, userId, userId, userId],
+      [userId, userId, userId, userId, userId],
     );
 
     const toNullableInt = (value: unknown): number | null => {
