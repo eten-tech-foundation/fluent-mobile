@@ -124,7 +124,13 @@ function PauseRed({ size }: NextIconProps) {
  * and counts then let you look back at earlier reviewers' comments.
  */
 export function RangeReviewEntry() {
-  return <Review />;
+  return (
+    // Review's styles are read inside its Accent scope; the keys scope
+    // themselves back to Hardware.
+    <ColorModeScope value="accent">
+      <Review />
+    </ColorModeScope>
+  );
 }
 
 function Review() {
@@ -433,147 +439,145 @@ function Review() {
 
   return (
     <View>
-      <ColorModeScope value="accent">
-        <BlueScreen>
-          <View style={styles.header}>
-            <Text style={styles.title} numberOfLines={1}>
-              Review · Take 4
-            </Text>
-            <RoundButton
-              variant="flat"
-              icon={TextAlignLeftBold}
-              selected={textOn}
-              accessibilityLabel="Show the text"
-              onPress={() => setTextOn(v => !v)}
-              testID="gallery-review-text"
-            />
-            <RoundButton
-              variant="flat"
-              icon={X}
-              accessibilityLabel="Close review"
-              onPress={reset}
-              testID="gallery-review-close"
-            />
-          </View>
-
-          <View style={styles.pane}>
-            {textOn ? (
-              <Animated.View style={scriptStyle}>
-                <View style={styles.words}>
-                  {WORDS.map((w, i) => (
-                    <View key={i} onLayout={measure(i)}>
-                      <Word word={w.text} variant={styleOf(w)} size="lead" />
-                    </View>
-                  ))}
-                </View>
-                {shown.map(c => (
-                  <ReviewerAvatar
-                    key={c.id}
-                    name={c.author}
-                    size={GUTTER_AVATAR}
-                    ring={c.id === selectedId ? 'selected' : 'gap'}
-                    style={[
-                      styles.gutter,
-                      {
-                        top:
-                          lineAt(c.start) +
-                          (theme.type.lead.lineHeight - GUTTER_AVATAR) / 2,
-                      },
-                    ]}
-                  />
-                ))}
-                {recording ? (
-                  <>
-                    <ReviewerAvatar
-                      name={reviewer}
-                      size={GUTTER_AVATAR}
-                      ring="recording"
-                      style={[styles.gutter, { top: lineAt(range.start) }]}
-                    />
-                    <CommentCard
-                      rangeLabel={rangeLabel}
-                      levels={live}
-                      style={[styles.floating, { top: lineAt(range.start) }]}
-                      testID="gallery-review-card"
-                    />
-                  </>
-                ) : null}
-              </Animated.View>
-            ) : (
-              <ScrollView contentContainerStyle={styles.stack}>
-                {shown.length === 0 && !recording ? (
-                  <Text style={styles.empty}>No comments yet</Text>
-                ) : null}
-                {shown.map(c => (
-                  <View key={c.id} style={styles.stackRow}>
-                    <ReviewerAvatar
-                      name={c.author}
-                      size={STACK_AVATAR}
-                      ring={c.id === playingId ? 'playback' : 'none'}
-                      playbackProgress={commentAt}
-                    />
-                    <CommentPill
-                      levels={c.levels}
-                      selected={c.id === selectedId}
-                      onPress={recording ? undefined : () => select(c.id)}
-                      onPlay={recording ? undefined : () => playComment(c.id)}
-                      playing={c.id === playingId}
-                      accessibilityLabel={label(c)}
-                      testID={`gallery-review-pill-${c.id}`}
-                    />
-                  </View>
-                ))}
-                {recording ? (
-                  <View style={styles.stackRow}>
-                    <ReviewerAvatar
-                      name={reviewer}
-                      size={STACK_AVATAR}
-                      ring="recording"
-                    />
-                    <CommentCard rangeLabel={rangeLabel} levels={live} />
-                  </View>
-                ) : null}
-              </ScrollView>
-            )}
-            <View pointerEvents="none" style={styles.fadeTop} />
-            <View pointerEvents="none" style={styles.fadeBottom} />
-            {handover ? (
-              <View style={styles.handover} testID="gallery-review-handover">
-                <View style={styles.halo} />
-                <ReviewerAvatar
-                  name={handover}
-                  size={HANDOVER_AVATAR}
-                  accessibilityLabel={`${handover}'s turn`}
-                />
-              </View>
-            ) : null}
-          </View>
-
-          <View style={styles.handle} />
-
-          <RangeWaveform
-            levels={LEVELS}
-            duration={DURATION}
-            range={range}
-            onRangeChange={r => {
-              setSelectedId(null);
-              setRange(r);
-            }}
-            mode={mode}
-            playhead={playhead}
-            comments={shown}
-            selectedId={selectedId}
-            onSelectComment={select}
-            onPlay={play}
-            testID="gallery-review-range"
+      <BlueScreen>
+        <View style={styles.header}>
+          <Text style={styles.title} numberOfLines={1}>
+            Review · Take 4
+          </Text>
+          <RoundButton
+            variant="flat"
+            icon={TextAlignLeftBold}
+            selected={textOn}
+            accessibilityLabel="Show the text"
+            onPress={() => setTextOn(v => !v)}
+            testID="gallery-review-text"
           />
+          <RoundButton
+            variant="flat"
+            icon={X}
+            accessibilityLabel="Close review"
+            onPress={reset}
+            testID="gallery-review-close"
+          />
+        </View>
 
-          <View style={styles.caption}>
-            {others.length > 0 ? (
-              <View style={styles.reviewers}>
-                {REVIEWERS.filter(
-                  r => r === reviewer || others.includes(r),
-                ).map(r => {
+        <View style={styles.pane}>
+          {textOn ? (
+            <Animated.View style={scriptStyle}>
+              <View style={styles.words}>
+                {WORDS.map((w, i) => (
+                  <View key={i} onLayout={measure(i)}>
+                    <Word word={w.text} variant={styleOf(w)} size="lead" />
+                  </View>
+                ))}
+              </View>
+              {shown.map(c => (
+                <ReviewerAvatar
+                  key={c.id}
+                  name={c.author}
+                  size={GUTTER_AVATAR}
+                  ring={c.id === selectedId ? 'selected' : 'gap'}
+                  style={[
+                    styles.gutter,
+                    {
+                      top:
+                        lineAt(c.start) +
+                        (theme.type.lead.lineHeight - GUTTER_AVATAR) / 2,
+                    },
+                  ]}
+                />
+              ))}
+              {recording ? (
+                <>
+                  <ReviewerAvatar
+                    name={reviewer}
+                    size={GUTTER_AVATAR}
+                    ring="recording"
+                    style={[styles.gutter, { top: lineAt(range.start) }]}
+                  />
+                  <CommentCard
+                    rangeLabel={rangeLabel}
+                    levels={live}
+                    style={[styles.floating, { top: lineAt(range.start) }]}
+                    testID="gallery-review-card"
+                  />
+                </>
+              ) : null}
+            </Animated.View>
+          ) : (
+            <ScrollView contentContainerStyle={styles.stack}>
+              {shown.length === 0 && !recording ? (
+                <Text style={styles.empty}>No comments yet</Text>
+              ) : null}
+              {shown.map(c => (
+                <View key={c.id} style={styles.stackRow}>
+                  <ReviewerAvatar
+                    name={c.author}
+                    size={STACK_AVATAR}
+                    ring={c.id === playingId ? 'playback' : 'none'}
+                    playbackProgress={commentAt}
+                  />
+                  <CommentPill
+                    levels={c.levels}
+                    selected={c.id === selectedId}
+                    onPress={recording ? undefined : () => select(c.id)}
+                    onPlay={recording ? undefined : () => playComment(c.id)}
+                    playing={c.id === playingId}
+                    accessibilityLabel={label(c)}
+                    testID={`gallery-review-pill-${c.id}`}
+                  />
+                </View>
+              ))}
+              {recording ? (
+                <View style={styles.stackRow}>
+                  <ReviewerAvatar
+                    name={reviewer}
+                    size={STACK_AVATAR}
+                    ring="recording"
+                  />
+                  <CommentCard rangeLabel={rangeLabel} levels={live} />
+                </View>
+              ) : null}
+            </ScrollView>
+          )}
+          <View pointerEvents="none" style={styles.fadeTop} />
+          <View pointerEvents="none" style={styles.fadeBottom} />
+          {handover ? (
+            <View style={styles.handover} testID="gallery-review-handover">
+              <View style={styles.halo} />
+              <ReviewerAvatar
+                name={handover}
+                size={HANDOVER_AVATAR}
+                accessibilityLabel={`${handover}'s turn`}
+              />
+            </View>
+          ) : null}
+        </View>
+
+        <View style={styles.handle} />
+
+        <RangeWaveform
+          levels={LEVELS}
+          duration={DURATION}
+          range={range}
+          onRangeChange={r => {
+            setSelectedId(null);
+            setRange(r);
+          }}
+          mode={mode}
+          playhead={playhead}
+          comments={shown}
+          selectedId={selectedId}
+          onSelectComment={select}
+          onPlay={play}
+          testID="gallery-review-range"
+        />
+
+        <View style={styles.caption}>
+          {others.length > 0 ? (
+            <View style={styles.reviewers}>
+              {REVIEWERS.filter(r => r === reviewer || others.includes(r)).map(
+                r => {
                   const count = comments.filter(c => c.author === r).length;
                   const active =
                     viewing === r || (viewing === 'mine' && r === reviewer);
@@ -614,35 +618,33 @@ function Review() {
                       ) : null}
                     </Pressable>
                   );
-                })}
-              </View>
-            ) : (
-              <>
-                <ReviewerAvatar
-                  name={reviewer}
-                  size={CAPTION_AVATAR}
-                  accessibilityLabel={`${reviewer} is reviewing`}
-                />
-                <Text style={styles.time}>
-                  {timeLabel}
-                  <Text style={styles.total}>{` / ${formatTime(
-                    DURATION,
-                  )}`}</Text>
-                </Text>
-                <View style={styles.spacer} />
-              </>
-            )}
-            {!recording && !handover ? (
-              <PassButton
-                nextReviewer={next}
-                nudge={nudge}
-                onPass={pass}
-                testID="gallery-review-pass"
+                },
+              )}
+            </View>
+          ) : (
+            <>
+              <ReviewerAvatar
+                name={reviewer}
+                size={CAPTION_AVATAR}
+                accessibilityLabel={`${reviewer} is reviewing`}
               />
-            ) : null}
-          </View>
-        </BlueScreen>
-      </ColorModeScope>
+              <Text style={styles.time}>
+                {timeLabel}
+                <Text style={styles.total}>{` / ${formatTime(DURATION)}`}</Text>
+              </Text>
+              <View style={styles.spacer} />
+            </>
+          )}
+          {!recording && !handover ? (
+            <PassButton
+              nextReviewer={next}
+              nudge={nudge}
+              onPass={pass}
+              testID="gallery-review-pass"
+            />
+          ) : null}
+        </View>
+      </BlueScreen>
       <ColorModeScope value="hardware">
         <HardwarePanel
           recordMode
