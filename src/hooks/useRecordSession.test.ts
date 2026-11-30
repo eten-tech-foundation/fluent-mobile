@@ -120,10 +120,10 @@ describe('useRecordSession pericope resolution', () => {
   });
 
   it('ignores a pericope lookup that resolves after leaving pericope mode', async () => {
-    let finish = (_result: typeof pericope | null) => undefined;
+    let finish: (result: typeof pericope | null) => void = () => undefined;
     mockPericope.mockReturnValue(
-      new Promise(resolve => {
-        finish = resolve;
+      new Promise<typeof pericope | null>(resolve => {
+        finish = result => resolve(result);
       }),
     );
     const { result, rerender } = await renderSession();
