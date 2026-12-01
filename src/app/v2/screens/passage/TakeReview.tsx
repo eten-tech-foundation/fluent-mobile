@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Text, View, type LayoutChangeEvent } from 'react-native';
+import { Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { BottomSheet } from '../../../../components/ui/BottomSheet';
 import { PauseFill, PlayFill } from '../../../../components/ui/icons';
 import { RoundButton } from '../../../../components/ui/RoundButton';
 import { Waveform } from '../../../../components/ui/Waveform';
 import {
   TAKE_REVIEW_EMPTY,
+  TAKE_REVIEW_MAKE_OFFICIAL,
   TAKE_REVIEW_MISSING,
   TAKE_REVIEW_OFFICIAL,
   TAKE_REVIEW_PLAY_FAILED,
@@ -20,8 +21,8 @@ const BAR_STEP = 6;
 
 /**
  * Everyone's takes on the verse or passage Record is on, by who recorded
- * them: play, pause and scrub each one. Nothing here picks, deletes or makes
- * a take official.
+ * them: play, pause and scrub each one. A take of this account can be made
+ * official here when someone else's already is. Nothing here picks or deletes.
  */
 export function TakeReview({
   visible,
@@ -106,6 +107,15 @@ function ReviewRow({ take, owner }: { take: ReviewTake; owner: string }) {
         </View>
         {take.official ? (
           <Text style={styles.official}>{TAKE_REVIEW_OFFICIAL}</Text>
+        ) : take.onMakeOfficial ? (
+          <Pressable
+            onPress={take.onMakeOfficial}
+            accessibilityRole="button"
+            accessibilityLabel={`Make ${take.label} official`}
+            testID={`passage-review-official-${take.id}`}
+          >
+            <Text style={styles.official}>{TAKE_REVIEW_MAKE_OFFICIAL}</Text>
+          </Pressable>
         ) : null}
         {take.failed && !take.missing ? (
           <Text style={styles.missing} accessibilityLiveRegion="polite">
