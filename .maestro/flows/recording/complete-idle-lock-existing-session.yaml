@@ -81,13 +81,13 @@ tags:
     visible:
       id: 'book-header'
     timeout: 30000
-# passage-book opens the gallery on the Next-up chapter (later in the book).
-# The Complete fixture sits above — scroll toward the start of book-list first.
+# This Complete fixture is the last chapter row (Mark 16). The gallery opens
+# earlier in the book, so scroll toward the end of book-list.
 - scrollUntilVisible:
     element:
       id: '^book-chapter-${output.fixtureChapterId}$'
-    direction: UP
-    timeout: 45000
+    direction: DOWN
+    timeout: 60000
     visibilityPercentage: 50
     speed: 80
 # Guard actual selected chapter and stage, not only an env declaration.
