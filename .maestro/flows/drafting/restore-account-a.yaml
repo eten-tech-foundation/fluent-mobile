@@ -1,0 +1,10 @@
+# Return the device session to Account A after an observer run.
+appId: com.eten.fluent
+---
+- runFlow: ../../shared/nav/open-drawer.yaml
+- tapOn: ${MAESTRO_EMAIL}
+- extendedWaitUntil:
+    visible:
+      id: 'home-header'
+    timeout: 180000
+- runFlow: ../../shared/ensure/ensure-no-modal.yaml
