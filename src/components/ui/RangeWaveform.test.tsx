@@ -1,6 +1,7 @@
 import 'react-native-gesture-handler/jestSetup';
 import React, { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 import { State } from 'react-native-gesture-handler';
 import {
   fireGestureHandler,
@@ -12,6 +13,7 @@ import {
   RangeWaveform,
   clampRange,
   formatTime,
+  laneCount,
   markerLanes,
   type RangeComment,
   type RangeWaveformMode,
@@ -43,6 +45,7 @@ function Controlled({
   onPlay,
   onRange,
   initial = { start: 30, end: 40 },
+  scale,
 }: {
   mode?: RangeWaveformMode;
   playhead?: number;
@@ -50,6 +53,7 @@ function Controlled({
   onPlay?: () => void;
   onRange?: (r: ReviewRange) => void;
   initial?: ReviewRange;
+  scale?: number;
 }) {
   const [range, setRange] = useState(initial);
   const [selected, setSelected] = useState<string | null>(null);
@@ -69,6 +73,7 @@ function Controlled({
         selectedId={selected}
         onSelectComment={setSelected}
         onPlay={onPlay}
+        scale={scale}
         testID="range"
       />
     </UiVersionOverride>
@@ -107,6 +112,15 @@ describe('range helpers', () => {
     // A lone selected marker still rises.
     expect(markerLanes([COMMENTS[0]], 'a').get('a')).toBe(1);
   });
+
+  it('shows one lane until there is a marker, then two, then as many as stack', () => {
+    expect(laneCount(markerLanes([]))).toBe(1);
+    // Two, so selecting it can rise without the waveform moving.
+    expect(laneCount(markerLanes([COMMENTS[0]]))).toBe(2);
+    expect(laneCount(markerLanes([COMMENTS[0]], 'a'))).toBe(2);
+    const third = { id: 'c', author: 'Grace', start: 18, end: 22 };
+    expect(laneCount(markerLanes([...COMMENTS, third]))).toBe(3);
+  });
 });
 
 describe('RangeWaveform', () => {
@@ -123,6 +137,83 @@ describe('RangeWaveform', () => {
     expect(screen.queryByTestId('range-chip')).toBeNull();
     await fireEvent.press(screen.getByLabelText('Play the range'));
     expect(onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('zooms the zone in, wider and taller', async () => {
+    await renderMeasured(<Controlled comments={COMMENTS} scale={1.5} />);
+
+    // The 10s window: Figma's 120 × 68 becomes 180 × 102.
+    expect(
+      StyleSheet.flatten(screen.getByTestId('range-window').props.style),
+    ).toMatchObject({ width: 180, height: 102 });
+    // Faces grow from 28 to 42; the marker spans its 10s at 180.
+    expect(
+      StyleSheet.flatten(screen.getByTestId('range-marker-a').props.style),
+    ).toMatchObject({ width: 180, height: 42 });
+  });
+
+  it('drops the second lane until there is a marker, at any zoom', async () => {
+    const zone = () =>
+      StyleSheet.flatten(screen.getByTestId('range').props.style).height;
+    await renderMeasured(<Controlled scale={1.5} />);
+    const empty = zone();
+    await renderMeasured(<Controlled comments={[COMMENTS[0]]} scale={1.5} />);
+    // A 32pt lane, at 1.5×.
+    expect(zone() - empty).toBe(48);
+  });
+
+  it("zooms a long range only as far as the frame, and won't grow it past", async () => {
+    const onRange = jest.fn();
+    await renderMeasured(
+      <Controlled
+        scale={1.5}
+        initial={{ start: 30, end: 55 }}
+        onRange={onRange}
+      />,
+    );
+
+    // 25s won't fit at 1.5×; it zooms to fill 412 less 24 a side.
+    const window = StyleSheet.flatten(
+      screen.getByTestId('range-window').props.style,
+    );
+    expect(window.width).toBeCloseTo(364);
+    expect(window.height).toBe(102);
+    await fireEvent(
+      screen.getByLabelText('Range 0:30 to 0:55 of 2:00'),
+      'accessibilityAction',
+      { nativeEvent: { actionName: 'longer' } },
+    );
+    const [grown] = onRange.mock.calls[onRange.mock.calls.length - 1];
+    expect(grown.end - grown.start).toBeCloseTo(25);
+  });
+
+  it('stops a zoomed drag or pinch at the longest range that fits', async () => {
+    // At 1.5× a second is 18pt, so 364pt of frame fits 20.2s, not 30.
+    const longest = (412 - 48) / 12 / 1.5;
+    const onRange = jest.fn();
+    await renderMeasured(<Controlled scale={1.5} onRange={onRange} />);
+    // The 10s window is 180pt wide, centered: its right edge is at x 296.
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 296, translationX: 0 },
+      { state: State.ACTIVE, x: 302, translationX: 6 },
+      { state: State.ACTIVE, x: 696, translationX: 400 },
+      { state: State.END, x: 696, translationX: 400 },
+    ]);
+    await act(async () => {});
+    const [dragged] = onRange.mock.calls[onRange.mock.calls.length - 1];
+    expect(dragged.end - dragged.start).toBeCloseTo(longest);
+    expect(mockHaptics.tick).toHaveBeenCalledTimes(1);
+
+    await renderMeasured(<Controlled scale={1.5} onRange={onRange} />);
+    fireGestureHandler(getByGestureTestId('range-pinch'), [
+      { state: State.BEGAN, scale: 1 },
+      { state: State.ACTIVE, scale: 1 },
+      { state: State.ACTIVE, scale: 3 },
+      { state: State.END, scale: 3 },
+    ]);
+    await act(async () => {});
+    const [pinched] = onRange.mock.calls[onRange.mock.calls.length - 1];
+    expect(pinched.end - pinched.start).toBeCloseTo(longest);
   });
 
   it('moves and resizes the range with TalkBack actions, within limits', async () => {

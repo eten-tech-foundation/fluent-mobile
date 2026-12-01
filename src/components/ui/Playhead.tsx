@@ -3,38 +3,49 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useThemedStyles } from '../../theme/useTheme';
 import { RANGE_HEIGHT } from './RangeWindow';
 
-/** The playhead's head: 14, sized up with the range zone (Figma: 10). */
-export const PLAYHEAD_HEAD = 14;
+/** Figma Playhead's head. */
+export const PLAYHEAD_HEAD = 10;
 
 export interface PlayheadProps {
+  /** The waveform row's height; Figma's 68 unless the zone is sized up. */
+  height?: number;
+  /** The head's size; Figma's 10 unless the zone is sized up. */
+  head?: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
 
 /**
  * Figma Playhead (2764:942): where playback is, in place of the Range window
- * while the take plays. A stroke/2 fg/primary line with a 14pt head.
+ * while the take plays. A stroke/2 fg/primary line with a 10pt head.
  */
-export function Playhead({ style, testID }: PlayheadProps) {
+export function Playhead({
+  height = RANGE_HEIGHT,
+  head = PLAYHEAD_HEAD,
+  style,
+  testID,
+}: PlayheadProps) {
   const styles = useThemedStyles(t => ({
-    root: { width: PLAYHEAD_HEAD, alignItems: 'center' },
+    root: { alignItems: 'center' },
     head: {
-      width: PLAYHEAD_HEAD,
-      height: PLAYHEAD_HEAD,
       borderRadius: t.radius.full,
       backgroundColor: t.roles.fgPrimary,
-      marginBottom: -PLAYHEAD_HEAD / 2,
     },
     line: { width: t.stroke[2], backgroundColor: t.roles.fgPrimary },
   }));
   return (
     <View
       pointerEvents="none"
-      style={[styles.root, { height: RANGE_HEIGHT + PLAYHEAD_HEAD / 2 }, style]}
+      style={[styles.root, { width: head, height: height + head / 2 }, style]}
       testID={testID}
     >
-      <View style={styles.head} />
-      <View style={[styles.line, { height: RANGE_HEIGHT }]} />
+      <View
+        style={[
+          styles.head,
+          { width: head, height: head, marginBottom: -head / 2 },
+        ]}
+      />
+      <View style={[styles.line, { height }]} />
     </View>
   );
 }

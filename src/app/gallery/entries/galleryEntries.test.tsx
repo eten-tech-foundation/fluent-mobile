@@ -1,5 +1,12 @@
 import React from 'react';
+import 'react-native-gesture-handler/jestSetup';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Dimensions, StyleSheet, type TextStyle } from 'react-native';
+import { State } from 'react-native-gesture-handler';
+import {
+  fireGestureHandler,
+  getByGestureTestId,
+} from 'react-native-gesture-handler/jest-utils';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { galleryEntries, gallerySections } from '.';
 import { IconsEntry } from './IconsEntry';
@@ -11,6 +18,7 @@ import * as icons from '../../../components/ui/icons';
 import { HOLD_TO_PASS_MS } from '../../../components/ui/PassButton';
 import { UNDO_MS } from '../../../hooks/usePendingDelete';
 import { mockPreferenceStore } from '../../../test/mocks/preferenceStore';
+import { resolveTheme } from '../../../theme';
 import { UiVersionOverride } from '../../../theme/useTheme';
 
 jest.mock('../../../assets/icons/trash-open.svg', () => {
@@ -180,6 +188,155 @@ describe('RangeReviewEntry', () => {
     // A clean start for Joseph; Naomi's comment waits behind her face.
     expect(screen.queryByLabelText("Naomi's comment, 0:01 to 0:08")).toBeNull();
     await fireEvent.press(screen.getByLabelText('Naomi, 1 comment'));
+    expect(screen.getByLabelText("Naomi's comment, 0:01 to 0:08")).toBeTruthy();
+  });
+
+  it('gives the text pane the spare lane until the first comment lands', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    const pane = () =>
+      StyleSheet.flatten(screen.getByTestId('gallery-review-pane').props.style)
+        .height;
+    // Figma's 292 plus the 32pt lane the empty zone doesn't need.
+    expect(pane()).toBe(324);
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    await act(() => jest.advanceTimersByTime(1000));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    expect(pane()).toBe(292);
+  });
+
+  it('trades the text pane for a zoomed-in waveform with the handle', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    const handle = () => screen.getByLabelText('Waveform zoom');
+    expect(handle().props.accessibilityValue).toEqual({ text: '100%' });
+
+    // 64pt up is half the zone's growing height: 1.5×.
+    fireGestureHandler(getByGestureTestId('gallery-review-handle-drag'), [
+      { state: State.BEGAN, translationY: 0 },
+      { state: State.ACTIVE, translationY: 0 },
+      { state: State.ACTIVE, translationY: -64 },
+      { state: State.END, translationY: -64 },
+    ]);
+    // The gesture reports through queueMicrotask, which fake timers hold.
+    await act(() => jest.runAllTicks());
+    expect(handle().props.accessibilityValue).toEqual({ text: '150%' });
+    // The pane gives up the 64pt (and gets the empty zone's lane, 32 at
+    // 1.5×), and the 7s window grows from 68 to 102 tall.
+    const flat = (id: string) =>
+      StyleSheet.flatten(screen.getByTestId(id).props.style);
+    expect(flat('gallery-review-pane').height).toBe(292 - 64 + 48);
+    expect(flat('gallery-review-range-window').height).toBe(102);
+
+    // It stops at 1.75× going up, and at Figma's size going down.
+    await fireEvent(handle(), 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    await fireEvent(handle(), 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    expect(handle().props.accessibilityValue).toEqual({ text: '175%' });
+    fireGestureHandler(getByGestureTestId('gallery-review-handle-drag'), [
+      { state: State.BEGAN, translationY: 0 },
+      { state: State.ACTIVE, translationY: 0 },
+      { state: State.ACTIVE, translationY: 400 },
+      { state: State.END, translationY: 400 },
+    ]);
+    await act(() => jest.runAllTicks());
+    expect(handle().props.accessibilityValue).toEqual({ text: '100%' });
+  });
+
+  describe('at a set system text size', () => {
+    const initial = Dimensions.get('window');
+    const setFontScale = async (fontScale: number) => {
+      await act(() => {
+        const window = { ...initial, fontScale };
+        Dimensions.set({ window, screen: window });
+      });
+    };
+    afterEach(() => setFontScale(initial.fontScale));
+
+    // Lead is 32/40 and readingMax 1.3: at 2× the line is 40 × 1.3 = 52pt,
+    // which Android reaches from a lineHeight of 26 scaled by 2.
+    const expectCapped = () => {
+      const word = screen.getByText('evening');
+      expect(word.props.maxFontSizeMultiplier).toBe(1.3);
+      expect(
+        StyleSheet.flatten(word.props.style as TextStyle).lineHeight,
+      ).toBeCloseTo(26);
+    };
+
+    it("caps the script at the player's 1.3×, timed or not", async () => {
+      await setFontScale(2);
+      await renderNext(<RangeReviewEntry />);
+      expectCapped();
+      await fireEvent.press(screen.getByTestId('gallery-review-timed'));
+      expectCapped();
+    });
+
+    it("sits a comment's gutter face on its capped line", async () => {
+      await setFontScale(2);
+      await renderNext(<RangeReviewEntry />);
+      await measure();
+      await fireEvent.press(screen.getByTestId('gallery-review-record'));
+      await act(() => jest.advanceTimersByTime(1000));
+      await fireEvent.press(screen.getByTestId('gallery-review-record'));
+      // Lines aren't laid out here, so the face's top is its centring on
+      // the first line: (40 × 1.3 − 28) / 2.
+      const [face] = screen.getAllByTestId(/^gallery-review-gutter-/, {
+        includeHiddenElements: true,
+      });
+      expect(StyleSheet.flatten(face.props.style).top).toBeCloseTo(12);
+    });
+
+    it('swaps in the Telugu verses at Telugu Lead line height, credited', async () => {
+      await setFontScale(1);
+      await renderNext(<RangeReviewEntry />);
+      expect(screen.queryByText('సాయంకాలం')).toBeNull();
+      await fireEvent.press(screen.getByTestId('gallery-review-telugu'));
+      const word = screen.getByText('సాయంకాలం');
+      expect(StyleSheet.flatten(word.props.style as TextStyle).lineHeight).toBe(
+        48,
+      );
+      expect(screen.getByText(/Indian Revised Version \(IRV\)/)).toBeTruthy();
+      expect(screen.queryByText('evening')).toBeNull();
+    });
+  });
+
+  it('marks each Telugu word as playing for its whole, longer time', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    await fireEvent.press(screen.getByTestId('gallery-review-telugu'));
+    await fireEvent.press(screen.getByTestId('gallery-review-play'));
+    const { roles } = resolveTheme('next', 'accent');
+    const color = () =>
+      StyleSheet.flatten(screen.getByText('సాయంకాలం').props.style as TextStyle)
+        .color;
+    // The first word starts at 0:01 and lasts about 2.7s, longer than an
+    // English word's 1.75s. Playing, it's dark on the white fill; read, white.
+    // Playback ticks every 100ms, one timer per render.
+    const play = async (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        await act(() => jest.advanceTimersByTime(100));
+      }
+    };
+    await play(2200);
+    expect(color()).toBe(roles.fgOnAccent);
+    await play(800);
+    expect(color()).toBe(roles.fgPrimary);
+  });
+
+  it('shows the script plain and unfollowed with word timing off', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    await fireEvent.press(screen.getByTestId('gallery-review-timed'));
+    expect(screen.getByTestId('gallery-review-script')).toBeTruthy();
+
+    // A comment records on the waveform and in the stack, not in the text.
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
+    expect(screen.queryByTestId('gallery-review-card')).toBeNull();
+    await act(() => jest.advanceTimersByTime(1000));
+    await fireEvent.press(screen.getByTestId('gallery-review-record'));
     expect(screen.getByLabelText("Naomi's comment, 0:01 to 0:08")).toBeTruthy();
   });
 

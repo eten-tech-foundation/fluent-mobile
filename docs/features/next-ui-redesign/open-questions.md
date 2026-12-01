@@ -176,7 +176,14 @@ translator hears them all last.
   notifications ("your turn").
 - **Q22 · Who are the reviewers?** *(product)*. Peer checker, community
   reviewers, Observers (#452), or anyone present? Do seats need accounts, or
-  just a name for the round? Meanwhile an Observer's chapter, from Home or the
+  just a name for the round? This also decides what a reviewer's face comes
+  from. `ReviewerAvatar` builds it from the name today, so two people with
+  the same name share a face, and a renamed person gets a new one. With
+  accounts it should come from the user ID; with names only, the design may
+  need another way to tell two people with the same name apart. A face's
+  color comes from the turn order instead, so up to six reviewers in a round
+  never share one; a person's color can change from one round to the next.
+  Meanwhile an Observer's chapter, from Home or the
   book page, opens the Next read-only Observer view (`observer-draft`, #913),
   never the passage page.
 - **Q23 · How does this relate to the comment tickets?** *(product + design)*.
@@ -187,6 +194,25 @@ translator hears them all last.
 - **Q24 · What does the API store?** *(API)*. Nothing exists today: no
   comments, review rounds, reviewers, turn order or comment audio. Depends on
   Q21–Q23. Review also needs the official take to sync (#701).
+- **Q34 · Word timing for the official take** *(API + dev, then design)*.
+  Review wants the script to follow the take word by word: the words in the
+  selected range light up, the word playing is marked, and a comment's face
+  sits at the line its range starts on. Verse-level highlighting was
+  considered and isn't enough. Nothing provides word timing today. A take
+  stores only its length; takes recorded verse by verse add verse edges, and
+  `verseTimestamps` (Q32) are verse starts on source audio, not takes. The
+  pane shows the source text, but the take is in the target language, so
+  alignment tools can't time the source's words against it. Timing the
+  take's own words would need a transcript of the take, and even then
+  translated words reorder and merge, so they map onto the source's only
+  roughly. Verse edges are the finest timing that lines up across both.
+  Meanwhile the gallery's Range Review shows the best case, words timed at
+  an even pace (`jskager/feature/1036-range-review-components`).
+  **For API and dev:** is any timing finer than a verse possible for a take,
+  and at what cost?
+  **For design, once that's known:** what Review shows for a take without
+  it, whether no text, or the text with no highlight that the reviewer
+  scrolls on their own.
 
 ### Screens
 

@@ -58,8 +58,16 @@ export const nextBaseline = {
     status: ['#022468', '#043692', '#0B50D0', '#2A70F4', '#538EFB'],
   },
   avatar: {
-    palette: ['#FFC21A', '#FFE38A', '#7FE3A0', '#CFF5DA', '#EFEFE9'],
+    colors: [
+      { face: '#117C48', tint: '#A9C6AE' },
+      { face: '#E652A3', tint: '#F2BCD0' },
+      { face: '#8A4ADA', tint: '#C9B8E8' },
+      { face: '#EBD229', tint: '#EDE6B5' },
+      { face: '#F16A00', tint: '#F5C3A8' },
+      { face: '#538EFB', tint: '#B8CFF3' },
+    ] as readonly { readonly face: string; readonly tint: string }[],
     ink: '#121211',
+    inkOnDark: '#EFEFE9',
   },
   headerLayout: {
     minHeight: 56,

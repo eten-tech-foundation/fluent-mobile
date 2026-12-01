@@ -18,7 +18,7 @@ import { MARKER_HEIGHT, MARKER_LANE, RangeMarker } from './RangeMarker';
 import { RANGE_HEIGHT, RangeWindow } from './RangeWindow';
 import { BUTTON_SIZE, RoundButton } from './RoundButton';
 
-/** Figma Range window: 12pt of waveform per second of the take. */
+/** Figma Range window: 12pt of waveform per second of the take, at 1×. */
 export const PX_PER_SECOND = 12;
 /** A Wave bar (2 wide) every space/4, so two bars per second. */
 const BAR_WIDTH = 2;
@@ -27,14 +27,20 @@ export const BARS_PER_SECOND = PX_PER_SECOND / BAR_SLOT;
 /** Figma Range window: a range is 3 to 30 seconds. */
 export const MIN_RANGE = 3;
 export const MAX_RANGE = 30;
-/** Wave bar heights 6 to 88 in the 104pt row (Figma: 4 to 52 in 68). */
-const BAR_MIN = 6;
-const BAR_MAX = 88;
-/** Lanes kept above the waveform even with fewer markers (Figma: two). */
-const MIN_LANES = 2;
+/** Wave bar heights 4 to 52 in the 68pt row. */
+const BAR_MIN = 4;
+const BAR_MAX = 52;
+/** Figma's zone keeps two lanes above the waveform. */
+const FIGMA_LANES = 2;
 /** Figma Range zone: the top lane sits 12pt down; lane 0 ends 2pt above the wave. */
 const TOP_ROOM = 12;
 const MARKER_TO_WAVE = 2;
+/**
+ * The part of Figma's zone that grows with `scale`: the marker row, a second
+ * lane and the waveform row. At scale 1.5 the zone is half this taller.
+ */
+export const SCALED_ZONE_HEIGHT =
+  MARKER_HEIGHT + (FIGMA_LANES - 1) * MARKER_LANE + RANGE_HEIGHT;
 /** A horizontal drag starts after 6pt; 12pt of vertical travel first lets the page scroll. */
 const PAN_SLOP = 6;
 const VERTICAL_FAIL = 12;
@@ -48,6 +54,8 @@ const UNMEASURED_WIDTH = 480;
 const A11Y_STEP = 1;
 /** The bg/default ring that sets the play knob off the window (Figma: 3pt). */
 const KNOB_RING = 3;
+/** Zoomed in, the window stops this far inside the frame's edges. */
+const FIT_MARGIN = 24;
 
 export interface ReviewRange {
   /** Seconds into the take. */
@@ -85,6 +93,14 @@ export interface RangeWaveformProps {
   onSelectComment?: (id: string) => void;
   /** The play knob under the window. Hidden while playing or recording. */
   onPlay?: () => void;
+  /**
+   * Zooms the zone in from Figma's (1). Heights grow by it: the waveform
+   * row and its bars, the markers and their lanes, the playhead. Time
+   * widens by it too, but only while the range still fits the frame, and a
+   * zoomed-in range can't grow past the frame. The chip and play knob keep
+   * their size.
+   */
+  scale?: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -98,13 +114,14 @@ export function formatTime(seconds: number): string {
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
 
-/** Keep a range 3–30s long and inside the take. */
+/** Keep a range 3–30s long, or up to `longest`, and inside the take. */
 export function clampRange(
   start: number,
   end: number,
   duration: number,
+  longest = MAX_RANGE,
 ): ReviewRange {
-  const length = clamp(end - start, Math.min(MIN_RANGE, duration), MAX_RANGE);
+  const length = clamp(end - start, Math.min(MIN_RANGE, duration), longest);
   const s = clamp(start, 0, Math.max(0, duration - length));
   return { start: s, end: s + length };
 }
@@ -130,11 +147,23 @@ export function markerLanes(
   return lanes;
 }
 
+/**
+ * How many lanes the zone shows: one with no markers, Figma's two once there
+ * are any (a selected marker rises to lane 1, and the waveform shouldn't
+ * jump when it does), and more as ranges overlap.
+ */
+export function laneCount(lanes: ReadonlyMap<string, number>): number {
+  return Math.max(
+    lanes.size > 0 ? FIGMA_LANES : 1,
+    ...[...lanes.values()].map(l => l + 1),
+  );
+}
+
 /** Stable, so the memoized bars don't redraw for a fresh empty list. */
 const NO_COMMENTS: readonly RangeComment[] = [];
 
-const barHeight = (level: number) =>
-  Math.round(BAR_MIN + clamp(level, 0, 1) * (BAR_MAX - BAR_MIN));
+const barHeight = (level: number, max: number) =>
+  Math.round(BAR_MIN + clamp(level, 0, 1) * (max - BAR_MIN));
 
 /**
  * Review's range zone (Figma Range Review, RR 01–21): the official take's
@@ -152,6 +181,7 @@ export function RangeWaveform({
   selectedId = null,
   onSelectComment,
   onPlay,
+  scale = 1,
   style,
   testID,
 }: RangeWaveformProps) {
@@ -159,7 +189,7 @@ export function RangeWaveform({
   const styles = useThemedStyles(t => ({
     root: { overflow: 'hidden' },
     layer: { position: 'absolute', top: 0, left: 0 },
-    clip: { position: 'absolute', overflow: 'hidden', height: RANGE_HEIGHT },
+    clip: { position: 'absolute', overflow: 'hidden' },
     // Figma dims the waveform outside a recording range to 30%; the nearest
     // Foundations stop is opacity/32.
     dim: { opacity: t.opacity[32] },
@@ -185,18 +215,36 @@ export function RangeWaveform({
   // reads a ref; the state only draws the chip and the heavier window.
   const atLimitRef = useRef(false);
   const length = range.end - range.start;
-  const center = frameWidth / 2;
-  const windowWidth = length * PX_PER_SECOND;
-  const windowLeft = center - windowWidth / 2;
-  const stripX = windowLeft - range.start * PX_PER_SECOND;
-  const at = (seconds: number) => stripX + seconds * PX_PER_SECOND;
 
+  // Held through a drag or pinch, so the edge under the finger keeps its
+  // scale; a range that no longer fits zooms back out when it ends.
+  const [heldZoom, setHeldZoom] = useState<number | null>(null);
+  const fitSeconds =
+    frameWidth > 0 ? (frameWidth - 2 * FIT_MARGIN) / PX_PER_SECOND : Infinity;
+  const zoom = heldZoom ?? Math.min(scale, Math.max(1, fitSeconds / length));
+  const pxPerSecond = PX_PER_SECOND * zoom;
+  const longest =
+    zoom > 1 ? clamp(fitSeconds / zoom, MIN_RANGE, MAX_RANGE) : MAX_RANGE;
+
+  const center = frameWidth / 2;
+  const windowWidth = length * pxPerSecond;
+  const windowLeft = center - windowWidth / 2;
+  const stripX = windowLeft - range.start * pxPerSecond;
+  const at = (seconds: number) => stripX + seconds * pxPerSecond;
+
+  const rowHeight = Math.round(RANGE_HEIGHT * scale);
+  const barMax = Math.round(BAR_MAX * scale);
+  const markerSize = Math.round(MARKER_HEIGHT * scale);
+  const markerLane = Math.round(MARKER_LANE * scale);
+  const playheadHead = Math.round(PLAYHEAD_HEAD * scale);
   const lanes = markerLanes(comments, selectedId);
-  const laneCount = Math.max(MIN_LANES, ...[...lanes.values()].map(l => l + 1));
   const waveTop =
-    TOP_ROOM + MARKER_HEIGHT + MARKER_TO_WAVE + (laneCount - 1) * MARKER_LANE;
+    TOP_ROOM +
+    markerSize +
+    MARKER_TO_WAVE +
+    (laneCount(lanes) - 1) * markerLane;
   const knobSize = BUTTON_SIZE + KNOB_RING * 2;
-  const height = waveTop + RANGE_HEIGHT + knobSize / 2;
+  const height = waveTop + rowHeight + knobSize / 2;
 
   // Gestures report to JS, like Waveform's scrub: the range is the parent's.
   const drag = useRef<{
@@ -210,7 +258,7 @@ export function RangeWaveform({
     const nextLength = next.end - next.start;
     const limited =
       resizing &&
-      (nextLength <= MIN_RANGE + 1e-6 || nextLength >= MAX_RANGE - 1e-6);
+      (nextLength <= MIN_RANGE + 1e-6 || nextLength >= longest - 1e-6);
     if (limited && !atLimitRef.current) haptics.tick();
     atLimitRef.current = limited;
     setAtLimit(limited);
@@ -228,22 +276,23 @@ export function RangeWaveform({
         ? 'end'
         : 'start';
     drag.current = { kind, from: range };
+    setHeldZoom(zoom);
     if (kind !== 'scroll') setAdjusting(true);
   };
   const panUpdate = (dx: number) => {
     const d = drag.current;
     if (!d || pinchFrom.current) return;
     // Scrolling drags the waveform, so the range moves the other way.
-    const dt = dx / PX_PER_SECOND;
+    const dt = dx / pxPerSecond;
     // The window stays centered, so an edge moves half as far as its length
     // changes; doubling keeps the edge, and the time under it, on the finger.
-    const edge = (2 * dx) / PX_PER_SECOND;
+    const edge = (2 * dx) / pxPerSecond;
     if (d.kind === 'scroll') {
       report(clampRange(d.from.start - dt, d.from.end - dt, duration), false);
     } else if (d.kind === 'start') {
       const start = clamp(
         d.from.start + edge,
-        Math.max(0, d.from.end - MAX_RANGE),
+        Math.max(0, d.from.end - longest),
         d.from.end - MIN_RANGE,
       );
       report({ start, end: d.from.end }, true);
@@ -251,7 +300,7 @@ export function RangeWaveform({
       const end = clamp(
         d.from.end + edge,
         d.from.start + MIN_RANGE,
-        Math.min(duration, d.from.start + MAX_RANGE),
+        Math.min(duration, d.from.start + longest),
       );
       report({ start: d.from.start, end }, true);
     }
@@ -260,20 +309,22 @@ export function RangeWaveform({
     drag.current = null;
     pinchFrom.current = null;
     atLimitRef.current = false;
+    setHeldZoom(null);
     setAdjusting(false);
     setAtLimit(false);
   };
   const pinchStart = () => {
     pinchFrom.current = range;
+    setHeldZoom(zoom);
     setAdjusting(true);
   };
-  const pinchUpdate = (scale: number) => {
+  const pinchUpdate = (factor: number) => {
     const from = pinchFrom.current;
     if (!from) return;
     const mid = (from.start + from.end) / 2;
     const half =
-      clamp((from.end - from.start) * scale, MIN_RANGE, MAX_RANGE) / 2;
-    report(clampRange(mid - half, mid + half, duration), true);
+      clamp((from.end - from.start) * factor, MIN_RANGE, longest) / 2;
+    report(clampRange(mid - half, mid + half, duration, longest), true);
   };
 
   const pan = Gesture.Pan()
@@ -313,19 +364,21 @@ export function RangeWaveform({
       shorter: [0, -A11Y_STEP],
     }[e.nativeEvent.actionName];
     if (step)
-      onRangeChange(clampRange(start + step[0], end + step[1], duration));
+      onRangeChange(
+        clampRange(start + step[0], end + step[1], duration, longest),
+      );
   };
 
   // Mount only bars near the frame; a five-minute take has 600 of them.
   const viewWidth = frameWidth || UNMEASURED_WIDTH;
   const first = Math.max(
     0,
-    Math.floor(((-stripX - WINDOW_MARGIN) / PX_PER_SECOND) * BARS_PER_SECOND),
+    Math.floor(((-stripX - WINDOW_MARGIN) / pxPerSecond) * BARS_PER_SECOND),
   );
   const last = Math.min(
     levels.length,
     Math.ceil(
-      ((viewWidth - stripX + WINDOW_MARGIN) / PX_PER_SECOND) * BARS_PER_SECOND,
+      ((viewWidth - stripX + WINDOW_MARGIN) / pxPerSecond) * BARS_PER_SECOND,
     ),
   );
 
@@ -333,7 +386,7 @@ export function RangeWaveform({
   const recording = mode === 'recording';
   // While playing, the bars light up to the playhead, not across the window.
   const litTo = playing ? clamp(playhead, range.start, range.end) : range.end;
-  const litWidth = (litTo - range.start) * PX_PER_SECOND;
+  const litWidth = (litTo - range.start) * pxPerSecond;
   const chip = recording
     ? {
         kind: 'locked' as const,
@@ -375,7 +428,7 @@ export function RangeWaveform({
           onAccessibilityAction={onAccessibilityAction}
           style={[
             styles.layer,
-            { top: waveTop, width: viewWidth, height: RANGE_HEIGHT },
+            { top: waveTop, width: viewWidth, height: rowHeight },
           ]}
           testID={id('range')}
         />
@@ -384,7 +437,8 @@ export function RangeWaveform({
             {comments.map(c => (
               <RangeBand
                 key={`band-${c.id}`}
-                width={(c.end - c.start) * PX_PER_SECOND}
+                width={(c.end - c.start) * pxPerSecond}
+                height={rowHeight}
                 selected={c.id === selectedId}
                 style={[styles.layer, { top: waveTop, left: at(c.start) }]}
               />
@@ -395,6 +449,9 @@ export function RangeWaveform({
               last={last}
               left={stripX}
               top={waveTop}
+              zoom={zoom}
+              rowHeight={rowHeight}
+              barMax={barMax}
               comments={comments}
               style={recording ? styles.dim : undefined}
             />
@@ -403,7 +460,12 @@ export function RangeWaveform({
                 pointerEvents="none"
                 style={[
                   styles.clip,
-                  { top: waveTop, left: windowLeft, width: litWidth },
+                  {
+                    top: waveTop,
+                    left: windowLeft,
+                    width: litWidth,
+                    height: rowHeight,
+                  },
                 ]}
               >
                 <Bars
@@ -412,6 +474,9 @@ export function RangeWaveform({
                   last={last}
                   left={stripX - windowLeft}
                   top={0}
+                  zoom={zoom}
+                  rowHeight={rowHeight}
+                  barMax={barMax}
                   played
                 />
               </View>
@@ -420,7 +485,8 @@ export function RangeWaveform({
               <RangeMarker
                 key={`marker-${c.id}`}
                 author={c.author}
-                width={(c.end - c.start) * PX_PER_SECOND}
+                width={(c.end - c.start) * pxPerSecond}
+                size={markerSize}
                 selected={c.id === selectedId}
                 onPress={
                   onSelectComment && editable
@@ -437,8 +503,8 @@ export function RangeWaveform({
                     top:
                       waveTop -
                       MARKER_TO_WAVE -
-                      MARKER_HEIGHT -
-                      (lanes.get(c.id) ?? 0) * MARKER_LANE,
+                      markerSize -
+                      (lanes.get(c.id) ?? 0) * markerLane,
                   },
                 ]}
                 testID={id(`marker-${c.id}`)}
@@ -446,11 +512,13 @@ export function RangeWaveform({
             ))}
             {playing ? (
               <Playhead
+                height={rowHeight}
+                head={playheadHead}
                 style={[
                   styles.layer,
                   {
-                    top: waveTop - PLAYHEAD_HEAD / 2,
-                    left: at(playhead) - PLAYHEAD_HEAD / 2,
+                    top: waveTop - playheadHead / 2,
+                    left: at(playhead) - playheadHead / 2,
                   },
                 ]}
                 testID={id('playhead')}
@@ -458,6 +526,7 @@ export function RangeWaveform({
             ) : (
               <RangeWindow
                 width={windowWidth}
+                height={rowHeight}
                 state={
                   recording
                     ? 'recording'
@@ -474,7 +543,7 @@ export function RangeWaveform({
                 pointerEvents="none"
                 style={[
                   styles.chipRow,
-                  { top: waveTop + RANGE_HEIGHT - RANGE_CHIP_HEIGHT / 2 },
+                  { top: waveTop + rowHeight - RANGE_CHIP_HEIGHT / 2 },
                 ]}
               >
                 <RangeChip
@@ -488,7 +557,7 @@ export function RangeWaveform({
                 style={[
                   styles.knob,
                   {
-                    top: waveTop + RANGE_HEIGHT - knobSize / 2,
+                    top: waveTop + rowHeight - knobSize / 2,
                     left: center - knobSize / 2,
                   },
                 ]}
@@ -518,6 +587,11 @@ interface BarsProps {
   /** Where bar 0 would sit. */
   left: number;
   top: number;
+  /** Bars and the gaps between them widen with it. */
+  zoom: number;
+  rowHeight: number;
+  /** The tallest bar, at level 1. */
+  barMax: number;
   /**
    * Off: Wave bar Unplayed (fg/inactive), or Marked (fg/secondary) inside a
    * saved comment. On: Played (fg/primary), for the bars inside the window.
@@ -534,6 +608,9 @@ const Bars = memo(function Bars({
   last,
   left,
   top,
+  zoom,
+  rowHeight,
+  barMax,
   played = false,
   comments = NO_COMMENTS,
   style,
@@ -542,7 +619,6 @@ const Bars = memo(function Bars({
     fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
     bar: {
       position: 'absolute',
-      width: BAR_WIDTH,
       borderRadius: t.radius.full,
       backgroundColor: t.roles.fgInactive,
     },
@@ -551,7 +627,7 @@ const Bars = memo(function Bars({
   }));
   const bars = [];
   for (let i = first; i < last; i++) {
-    const h = barHeight(levels[i] ?? 0);
+    const h = barHeight(levels[i] ?? 0, barMax);
     const t = i / BARS_PER_SECOND;
     const marked = !played && comments.some(c => t >= c.start && t < c.end);
     bars.push(
@@ -561,8 +637,9 @@ const Bars = memo(function Bars({
           styles.bar,
           played ? styles.played : marked ? styles.marked : null,
           {
-            left: left + i * BAR_SLOT,
-            top: top + (RANGE_HEIGHT - h) / 2,
+            left: left + i * BAR_SLOT * zoom,
+            top: top + (rowHeight - h) / 2,
+            width: BAR_WIDTH * zoom,
             height: h,
           },
         ]}

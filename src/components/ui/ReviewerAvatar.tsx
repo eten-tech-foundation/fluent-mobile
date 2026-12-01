@@ -1,8 +1,8 @@
-import React, { useId } from 'react';
+import React, { createContext, useContext, useId } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Circle, ClipPath, Defs, G, Path, Rect } from 'react-native-svg';
 import { useTheme, useThemedStyles } from '../../theme/useTheme';
-import { BEAM_SIZE, beamFace } from './beamFace';
+import { BEAM_SIZE, beamFace, inkFor } from './beamFace';
 
 /** Figma Avatar's base size; rings scale with it. */
 const BASE_SIZE = 48;
@@ -24,8 +24,18 @@ export type ReviewerAvatarRing =
   | 'recording'
   | 'playback';
 
+/**
+ * The reviewers in a session, in turn order. Inside it, a reviewer's color
+ * comes from their turn, so up to six people never share one; outside it,
+ * or for anyone not in it, from their name.
+ */
+export const ReviewerTurnOrder = createContext<readonly string[]>([]);
+
 export interface ReviewerAvatarProps {
-  /** The face comes from the name, so it's the same on every phone. */
+  /**
+   * The face comes from the name, so it's the same on every phone; inside
+   * `ReviewerTurnOrder`, its color comes from the turn.
+   */
   name: string;
   /** Figma uses 28 (markers, text gutter), 32 (pass), 44–48 (caption), 132 (handover). */
   size?: number;
@@ -45,8 +55,8 @@ export interface ReviewerAvatarProps {
 }
 
 /**
- * Figma Avatar (2763:979): a generated face for a reviewer, picked from the
- * yellow, green and bone palette by their name.
+ * Figma Avatar (2763:979): a generated face for a reviewer, one category hue
+ * over its tint.
  */
 export function ReviewerAvatar({
   name,
@@ -68,7 +78,13 @@ export function ReviewerAvatar({
     playback: { position: 'absolute' },
   }));
 
-  const face = beamFace(name, theme.avatar.palette);
+  const turn = useContext(ReviewerTurnOrder).indexOf(name);
+  const face = beamFace(name, theme.avatar.colors, turn < 0 ? undefined : turn);
+  const ink = inkFor(
+    face.wrapperColor,
+    theme.avatar.ink,
+    theme.avatar.inkOnDark,
+  );
   const scale = size / BASE_SIZE;
   const gap = ring === 'none' || ring === 'playback' ? 0 : GAP_RING * scale;
   const outer =
@@ -130,9 +146,7 @@ export function ReviewerAvatar({
             fill={face.wrapperColor}
             transform={`translate(${face.wrapperTranslateX} ${
               face.wrapperTranslateY
-            }) rotate(${face.wrapperRotate} ${BEAM_SIZE / 2} ${
-              BEAM_SIZE / 2
-            }) scale(${face.wrapperScale})`}
+            }) rotate(${face.wrapperRotate} ${BEAM_SIZE / 2} ${BEAM_SIZE / 2})`}
           />
           <G
             transform={`translate(${face.faceTranslateX} ${
@@ -142,7 +156,7 @@ export function ReviewerAvatar({
             {face.isMouthOpen ? (
               <Path
                 d={`M15 ${19 + face.mouthSpread}c2 1 4 1 6 0`}
-                stroke={theme.avatar.ink}
+                stroke={ink}
                 strokeWidth={MOUTH_STROKE}
                 strokeLinecap="round"
                 fill="none"
@@ -150,7 +164,7 @@ export function ReviewerAvatar({
             ) : (
               <Path
                 d={`M13,${19 + face.mouthSpread} a1,0.75 0 0,0 10,0`}
-                fill={theme.avatar.ink}
+                fill={ink}
               />
             )}
             <Rect
@@ -159,7 +173,7 @@ export function ReviewerAvatar({
               width={EYE_WIDTH}
               height={EYE_HEIGHT}
               rx={EYE_WIDTH / 2}
-              fill={theme.avatar.ink}
+              fill={ink}
             />
             <Rect
               x={20.75 + face.eyeSpread - EYE_WIDTH / 2}
@@ -167,7 +181,7 @@ export function ReviewerAvatar({
               width={EYE_WIDTH}
               height={EYE_HEIGHT}
               rx={EYE_WIDTH / 2}
-              fill={theme.avatar.ink}
+              fill={ink}
             />
           </G>
         </G>

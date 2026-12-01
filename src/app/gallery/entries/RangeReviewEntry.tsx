@@ -4,14 +4,18 @@ import {
   ScrollView,
   Text,
   View,
+  useWindowDimensions,
+  type AccessibilityActionEvent,
   type LayoutChangeEvent,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { setMicActive } from '../../../audio/micActivity';
 import { CommentCard } from '../../../components/ui/CommentCard';
 import { CommentPill } from '../../../components/ui/CommentPill';
@@ -25,17 +29,25 @@ import {
   type NextIconProps,
 } from '../../../components/ui/icons';
 import { Key } from '../../../components/ui/Key';
+import { MARKER_LANE } from '../../../components/ui/RangeMarker';
 import { PassButton } from '../../../components/ui/PassButton';
 import {
   BARS_PER_SECOND,
   RangeWaveform,
+  SCALED_ZONE_HEIGHT,
   formatTime,
+  laneCount,
+  markerLanes,
   type RangeComment,
   type RangeWaveformMode,
   type ReviewRange,
 } from '../../../components/ui/RangeWaveform';
-import { ReviewerAvatar } from '../../../components/ui/ReviewerAvatar';
+import {
+  ReviewerAvatar,
+  ReviewerTurnOrder,
+} from '../../../components/ui/ReviewerAvatar';
 import { RoundButton } from '../../../components/ui/RoundButton';
+import { Switch } from '../../../components/ui/Switch';
 import { Word, type WordStyle } from '../../../components/ui/Word';
 import {
   ColorModeScope,
@@ -49,15 +61,20 @@ const TICK_MS = 100;
 /** Mark 14:17–21 (World English Bible), read at about this pace. */
 const SECONDS_PER_WORD = 1.75;
 const SCRIPT = `17 When it was evening he came with the twelve. 18 As they sat and were eating, Jesus said, “Most certainly I tell you, one of you will betray me—he who eats with me.” 19 They began to be sorrowful, and to ask him one by one, “Surely not I?” And another said, “Surely not I?” 20 He answered them, “It is one of the twelve, he who dips with me in the dish. 21 For the Son of Man goes, even as it is written about him, but woe to that man by whom the Son of Man is betrayed! It would be better for that man if he had not been born.”`;
+/**
+ * The same verses in Telugu, unchanged from the Indian Revised Version (IRV)
+ * Telugu, © 2017, 2019 Bridge Connectivity Solutions, CC BY-SA 4.0
+ * (https://ebible.org/tel2017).
+ */
+const SCRIPT_TELUGU = `17 సాయంకాలం యేసు తన పన్నెండు మంది శిష్యులతో అక్కడికి వచ్చాడు. 18 వారంతా బల్ల దగ్గర కూర్చుని భోజనం చేస్తుండగా యేసు, “మీతో కచ్చితంగా చెప్పేదేమంటే, నాతో కలిసి భోజనం చేస్తూ ఉన్న మీలో ఒకడు నన్ను అప్పగిస్తాడు” అన్నాడు. 19 వారికి దుఃఖం కలిగింది. ఒకరి తరవాత ఒకరు ఆయనతో, “నేను కాదు కదా!” అన్నారు. 20 ఆయన వారితో, “అతడు ఈ పన్నెండు మందిలో ఒకడు, నాతో కలసి పాత్రలో చెయ్యి ముంచేవాడే! 21 ఎందుకంటే మనుష్య కుమారుడి గురించి రాసి ఉన్నట్టే ఆయన చనిపోతాడు గాని, ఆయనను శత్రువులకు అప్పగించిన వాడికి శిక్ష తప్పదు. వాడు పుట్టకపోతే బాగుండేది” అన్నాడు.`;
+const TELUGU_CREDIT =
+  'Telugu: Indian Revised Version (IRV), © 2017, 2019 Bridge Connectivity Solutions, CC BY-SA 4.0.';
 /** The reviewers around one phone, in turn order. */
 const REVIEWERS = ['Naomi', 'Joseph', 'Grace', 'Amani'];
 /** How long the next reviewer's face fills the screen (RR 13). */
 const HANDOVER_MS = 1400;
-/**
- * The source-text pane: 232 tall, about five lines. Figma's is 292; it gives
- * up the room the larger range zone takes. The gutter is 76 wide.
- */
-const PANE_HEIGHT = 232;
+/** Figma Review: the source-text pane is 292 tall, the gutter 76 wide. */
+const PANE_HEIGHT = 292;
 const GUTTER = 76;
 const GUTTER_AVATAR = 28;
 /** Where the range's first line rests in the pane: the third line down. */
@@ -69,26 +86,45 @@ const STACK_AVATAR = 32;
 /** Figma Review caption row: 64 tall; comment counts are 20pt badges. */
 const CAPTION_HEIGHT = 64;
 const BADGE = 20;
-/** The pane handle (Figma: 40 × 4 at opacity/40). */
+/**
+ * The pane handle (Figma: 40 × 4 at opacity/40). Figma doesn't say what it
+ * does; here, dragging it up zooms the range zone in with the room the text
+ * pane gives up, and dragging it down zooms back out to Figma's.
+ */
 const HANDLE_W = 40;
 const HANDLE_H = 4;
+/** The most the pane gives up: the zone at 1.75×, about two lines of text. */
+const MAX_GROW = SCALED_ZONE_HEIGHT * 0.75;
+/** The handle's room is 36 tall; its touch target reaches 48. */
+const HANDLE_SLOP = 6;
+/** One TalkBack swipe on the handle. */
+const GROW_STEP = MAX_GROW / 4;
 
 interface ScriptWord {
   text: string;
-  /** Seconds into the take when it's read. */
+  /** Seconds into the take when it's read, and for how long. */
   at: number;
+  seconds: number;
   verse: boolean;
 }
 
-const WORDS: ScriptWord[] = (() => {
+function scriptWords(script: string, secondsPerWord: number): ScriptWord[] {
   let at = 1;
-  return SCRIPT.split(' ').map(text => {
+  return script.split(' ').map(text => {
     const verse = /^\d+$/.test(text);
-    const word = { text, at, verse };
-    if (!verse) at += SECONDS_PER_WORD;
+    const word = { text, at, seconds: secondsPerWord, verse };
+    if (!verse) at += secondsPerWord;
     return word;
   });
-})();
+}
+const spoken = (script: string) =>
+  script.split(' ').filter(w => !/^\d+$/.test(w)).length;
+const WORDS = scriptWords(SCRIPT, SECONDS_PER_WORD);
+/** Telugu says the verses in fewer words, so each takes longer. */
+const WORDS_TELUGU = scriptWords(
+  SCRIPT_TELUGU,
+  (SECONDS_PER_WORD * spoken(SCRIPT)) / spoken(SCRIPT_TELUGU),
+);
 const DURATION = Math.ceil(WORDS[WORDS.length - 1].at + 2);
 
 /** Syllable bursts with pauses between phrases, like speech. */
@@ -125,18 +161,58 @@ function PauseRed({ size }: NextIconProps) {
  * swaps the script for the comment stack, where a selected comment plays.
  * Hold the Pass button to hand the phone to the next reviewer; their faces
  * and counts then let you look back at earlier reviewers' comments.
+ *
+ * Word timing switches between the best case and a take with no timing,
+ * where the script is plain text the reviewer scrolls (open-questions Q34).
+ * Telugu swaps in the same verses at Telugu's taller line height.
  */
 export function RangeReviewEntry() {
+  const [timed, setTimed] = useState(true);
+  const [telugu, setTelugu] = useState(false);
+  const styles = useThemedStyles(t => ({
+    root: { gap: t.spacing.md },
+    row: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.md },
+    label: { ...t.type.body, color: t.roles.fgPrimary, flex: 1 },
+    note: { ...t.type.meta, color: t.roles.fgSecondary },
+  }));
   return (
-    // Review's styles are read inside its Accent scope; the keys scope
-    // themselves back to Hardware.
-    <ColorModeScope value="accent">
-      <Review />
-    </ColorModeScope>
+    <View style={styles.root}>
+      <View style={styles.row}>
+        <Text style={styles.label}>Word timing</Text>
+        <Switch
+          value={timed}
+          onValueChange={setTimed}
+          accessibilityLabel="Word timing"
+          testID="gallery-review-timed"
+        />
+      </View>
+      <Text style={styles.note}>
+        {timed
+          ? "Best case: words are timed at an even pace. Nothing times a take's words yet (open-questions Q34)."
+          : "No timing: the text doesn't follow the take. It's plain, and you scroll it yourself."}
+      </Text>
+      <View style={styles.row}>
+        <Text style={styles.label}>Telugu text</Text>
+        <Switch
+          value={telugu}
+          onValueChange={setTelugu}
+          accessibilityLabel="Telugu text"
+          testID="gallery-review-telugu"
+        />
+      </View>
+      {telugu ? <Text style={styles.note}>{TELUGU_CREDIT}</Text> : null}
+      {/* Review's styles are read inside its Accent scope; the keys scope
+          themselves back to Hardware. */}
+      <ColorModeScope value="accent">
+        <ReviewerTurnOrder.Provider value={REVIEWERS}>
+          <Review timed={timed} telugu={telugu} />
+        </ReviewerTurnOrder.Provider>
+      </ColorModeScope>
+    </View>
   );
 }
 
-function Review() {
+function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
   const theme = useTheme();
   const reduceMotion = useReducedMotion();
   const [turn, setTurn] = useState(0);
@@ -153,6 +229,18 @@ function Review() {
   const [nudge, setNudge] = useState(false);
   const [handover, setHandover] = useState<string | null>(null);
   const [lineY, setLineY] = useState<Record<number, number>>({});
+  /** How much room the pane has given the range zone. */
+  const [grow, setGrow] = useState(0);
+  // The player's cap: maxFontSizeMultiplier caps the glyphs, but Android
+  // scales lineHeight by the full font scale, so cap that by hand.
+  const { fontScale } = useWindowDimensions();
+  const cappedScale = Math.min(fontScale, theme.fontScale.readingMax);
+  const words = telugu ? WORDS_TELUGU : WORDS;
+  const lead = telugu
+    ? { ...theme.type.lead, ...theme.typeTelugu.lead }
+    : theme.type.lead;
+  const leadLine = lead.lineHeight * cappedScale;
+  const wordLine = { lineHeight: leadLine / fontScale };
 
   const reviewer = REVIEWERS[turn % REVIEWERS.length];
   const next = REVIEWERS[(turn + 1) % REVIEWERS.length];
@@ -177,13 +265,21 @@ function Review() {
       paddingHorizontal: t.spacing.xxl,
     },
     title: { ...t.type.overline, color: t.roles.fgPrimary, flex: 1 },
-    pane: { height: PANE_HEIGHT, overflow: 'hidden', marginTop: t.spacing.lg },
+    pane: { overflow: 'hidden', marginTop: t.spacing.lg },
     words: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       rowGap: t.spacing.xs,
       marginLeft: GUTTER,
       marginRight: t.spacing.xxl,
+    },
+    // With no timing there are no faces, so the gutter goes.
+    untimed: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      rowGap: t.spacing.xs,
+      paddingVertical: t.spacing.lg,
+      paddingHorizontal: t.spacing.xxl,
     },
     gutter: { position: 'absolute', left: t.spacing.xl },
     floating: { position: 'absolute', left: GUTTER - t.spacing.lg },
@@ -212,14 +308,13 @@ function Review() {
     },
     stackRow: { flexDirection: 'row', alignItems: 'center', gap: t.spacing.md },
     empty: { ...t.type.meta, color: t.roles.fgSecondary, marginLeft: GUTTER },
+    grab: { alignItems: 'center', paddingVertical: t.spacing.lg },
     handle: {
-      alignSelf: 'center',
       width: HANDLE_W,
       height: HANDLE_H,
       borderRadius: t.radius.full,
       backgroundColor: t.roles.fgSecondary,
       opacity: t.opacity.disabled,
-      marginVertical: t.spacing.lg,
     },
     caption: {
       flexDirection: 'row',
@@ -252,7 +347,7 @@ function Review() {
       top: 0,
       left: 0,
       right: 0,
-      height: PANE_HEIGHT,
+      bottom: 0,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -402,7 +497,7 @@ function Review() {
     const inRange = w.at >= range.start && w.at < range.end;
     if (recording && inRange) return 'recording';
     if (mode === 'playing' && inRange) {
-      if (w.at + SECONDS_PER_WORD <= playhead) return 'read';
+      if (w.at + w.seconds <= playhead) return 'read';
       if (w.at <= playhead) return 'current';
       return 'ahead';
     }
@@ -413,8 +508,8 @@ function Review() {
 
   // The line a time falls on, measured as the words lay out.
   const lineAt = (seconds: number) => {
-    const i = WORDS.findIndex(w => !w.verse && w.at >= seconds);
-    return lineY[i < 0 ? WORDS.length - 1 : i] ?? 0;
+    const i = words.findIndex(w => !w.verse && w.at >= seconds);
+    return lineY[i < 0 ? words.length - 1 : i] ?? 0;
   };
   const focus = mode === 'playing' ? playhead : range.start;
   const scroll = useSharedValue(0);
@@ -431,6 +526,36 @@ function Review() {
     const y = Math.round(e.nativeEvent.layout.y);
     setLineY(prev => (prev[i] === y ? prev : { ...prev, [i]: y }));
   };
+
+  const growFrom = useRef(0);
+  const resizeStart = () => {
+    growFrom.current = grow;
+  };
+  // Up is negative: the pane gives up what the finger travels.
+  const resizeUpdate = (dy: number) =>
+    setGrow(Math.min(MAX_GROW, Math.max(0, growFrom.current - dy)));
+  const resize = Gesture.Pan()
+    .withTestId('gallery-review-handle-drag')
+    .activeOffsetY([-HANDLE_SLOP, HANDLE_SLOP])
+    .hitSlop({ vertical: HANDLE_SLOP })
+    .onStart(() => {
+      scheduleOnRN(resizeStart);
+    })
+    .onUpdate(e => {
+      scheduleOnRN(resizeUpdate, e.translationY);
+    });
+  const onResizeAction = (e: AccessibilityActionEvent) => {
+    const step = { increment: GROW_STEP, decrement: -GROW_STEP }[
+      e.nativeEvent.actionName
+    ];
+    if (step) setGrow(g => Math.min(MAX_GROW, Math.max(0, g + step)));
+  };
+  const scale = 1 + grow / SCALED_ZONE_HEIGHT;
+  // The zone drops its second lane until there's a marker; the pane takes
+  // that room, so the waveform and the keys don't move when it comes back.
+  const spareLanes = Math.max(0, 2 - laneCount(markerLanes(shown, selectedId)));
+  const paneHeight =
+    PANE_HEIGHT - grow + spareLanes * Math.round(MARKER_LANE * scale);
 
   const timeLabel =
     mode === 'playing'
@@ -464,13 +589,40 @@ function Review() {
           />
         </View>
 
-        <View style={styles.pane}>
-          {textOn ? (
+        <View
+          style={[styles.pane, { height: paneHeight }]}
+          testID="gallery-review-pane"
+        >
+          {textOn && !timed ? (
+            <ScrollView
+              nestedScrollEnabled
+              contentContainerStyle={styles.untimed}
+              testID="gallery-review-script"
+            >
+              {words.map((w, i) => (
+                <Word
+                  key={`${telugu}-${i}`}
+                  word={w.text}
+                  variant={w.verse ? 'verse' : 'plain'}
+                  size="lead"
+                  textStyle={wordLine}
+                  maxFontSizeMultiplier={theme.fontScale.readingMax}
+                />
+              ))}
+            </ScrollView>
+          ) : textOn ? (
             <Animated.View style={scriptStyle}>
               <View style={styles.words}>
-                {WORDS.map((w, i) => (
-                  <View key={i} onLayout={measure(i)}>
-                    <Word word={w.text} variant={styleOf(w)} size="lead" />
+                {words.map((w, i) => (
+                  // A new script remounts, so every line is measured again.
+                  <View key={`${telugu}-${i}`} onLayout={measure(i)}>
+                    <Word
+                      word={w.text}
+                      variant={styleOf(w)}
+                      size="lead"
+                      textStyle={wordLine}
+                      maxFontSizeMultiplier={theme.fontScale.readingMax}
+                    />
                   </View>
                 ))}
               </View>
@@ -480,12 +632,11 @@ function Review() {
                   name={c.author}
                   size={GUTTER_AVATAR}
                   ring={c.id === selectedId ? 'selected' : 'gap'}
+                  testID={`gallery-review-gutter-${c.id}`}
                   style={[
                     styles.gutter,
                     {
-                      top:
-                        lineAt(c.start) +
-                        (theme.type.lead.lineHeight - GUTTER_AVATAR) / 2,
+                      top: lineAt(c.start) + (leadLine - GUTTER_AVATAR) / 2,
                     },
                   ]}
                 />
@@ -508,7 +659,10 @@ function Review() {
               ) : null}
             </Animated.View>
           ) : (
-            <ScrollView contentContainerStyle={styles.stack}>
+            <ScrollView
+              nestedScrollEnabled
+              contentContainerStyle={styles.stack}
+            >
               {shown.length === 0 && !recording ? (
                 <Text style={styles.empty}>No comments yet</Text>
               ) : null}
@@ -557,7 +711,23 @@ function Review() {
           ) : null}
         </View>
 
-        <View style={styles.handle} />
+        <GestureDetector gesture={resize}>
+          <View
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel="Waveform zoom"
+            accessibilityValue={{ text: `${Math.round(scale * 100)}%` }}
+            accessibilityActions={[
+              { name: 'increment' },
+              { name: 'decrement' },
+            ]}
+            onAccessibilityAction={onResizeAction}
+            style={styles.grab}
+            testID="gallery-review-handle"
+          >
+            <View style={styles.handle} />
+          </View>
+        </GestureDetector>
 
         <RangeWaveform
           levels={LEVELS}
@@ -573,6 +743,7 @@ function Review() {
           selectedId={selectedId}
           onSelectComment={select}
           onPlay={play}
+          scale={scale}
           testID="gallery-review-range"
         />
 

@@ -3,9 +3,9 @@ import { Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTheme, useThemedStyles } from '../../theme/useTheme';
 import { ArrowsHorizontal, LockSimpleFill } from './icons';
 
-/** 36 tall with an 18pt icon and type/body; Figma draws 28 and 14 with type/meta. */
-export const RANGE_CHIP_HEIGHT = 36;
-const ICON = 18;
+/** Figma Range chip: 28 tall with a 14pt icon. */
+export const RANGE_CHIP_HEIGHT = 28;
+const ICON = 14;
 
 export type RangeChipKind = 'time' | 'limit' | 'locked';
 
@@ -42,7 +42,7 @@ export function RangeChip({ kind, text, style, testID }: RangeChipProps) {
       backgroundColor: t.roles.bgDefault,
     },
     locked: { borderColor: t.roles.accentComment },
-    text: { ...t.type.body, color: t.roles.fgPrimary },
+    text: { ...t.type.meta, color: t.roles.fgPrimary },
   }));
   return (
     <View

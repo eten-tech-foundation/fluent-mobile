@@ -2,11 +2,8 @@ import React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useThemedStyles } from '../../theme/useTheme';
 
-/**
- * The waveform row, Range window and Range band: 104 tall. Figma draws 68;
- * Larger than Figma (Joe, 2026-11-30): the range zone grows and the text pane gives up the room.
- */
-export const RANGE_HEIGHT = 104;
+/** Figma Range window and Range band: 68 tall, like the waveform row. */
+export const RANGE_HEIGHT = 68;
 /**
  * Adjusting and Recording draw a 3pt stroke. Foundations stops at
  * stroke/2, so it's local geometry (Figma Range window, 2764:828).
@@ -18,6 +15,8 @@ export type RangeWindowState = 'idle' | 'adjusting' | 'recording';
 export interface RangeWindowProps {
   /** The range's length on the waveform. */
   width: number;
+  /** The waveform row's height; Figma's 68 unless the zone is sized up. */
+  height?: number;
   /**
    * Idle: stroke/2 fg/primary. Adjusting: 3pt fg/primary, while resizing or
    * at a limit. Recording: 3pt accent/comment, locked until the comment saves.
@@ -33,13 +32,13 @@ export interface RangeWindowProps {
  */
 export function RangeWindow({
   width,
+  height = RANGE_HEIGHT,
   state = 'idle',
   style,
   testID,
 }: RangeWindowProps) {
   const styles = useThemedStyles(t => ({
     window: {
-      height: RANGE_HEIGHT,
       borderRadius: t.radius.md,
       borderWidth: t.stroke[2],
       borderColor: t.roles.fgPrimary,
@@ -57,7 +56,7 @@ export function RangeWindow({
         styles.window,
         state === 'adjusting' && styles.adjusting,
         state === 'recording' && styles.recording,
-        { width },
+        { width, height },
         style,
       ]}
       testID={testID}

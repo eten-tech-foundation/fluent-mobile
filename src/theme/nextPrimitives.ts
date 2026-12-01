@@ -45,7 +45,36 @@ export const nextPrimitives = {
     900: '#570407',
     950: '#290102',
   },
-  /** Reviewer avatar palette (Figma `color/yellow/*`, `color/green/*`). */
+  /**
+   * Category hues from the Fluent UI registry (`--cat-*` in
+   * registry/web/tokens/primitives.css), from OKLCH to hex. For data that
+   * carries its own color, like a reviewer's face. Gray, red and blue are
+   * bone/500, red/600 and blue/700.
+   */
+  cat: {
+    gray: '#93928D',
+    red: '#E11825',
+    orange: '#F16A00',
+    amber: '#F2B000',
+    yellow: '#EBD229',
+    green: '#117C48',
+    blue: '#0B50D0',
+    purple: '#8A4ADA',
+    pink: '#E652A3',
+  },
+  /**
+   * Tints of the category hues: 35% of each mixed into bone/50 in OKLab, as
+   * the registry mixes its tone tints. Blue's is of blue/500.
+   */
+  catTint: {
+    green: '#A9C6AE',
+    pink: '#F2BCD0',
+    purple: '#C9B8E8',
+    yellow: '#EDE6B5',
+    orange: '#F5C3A8',
+    blue: '#B8CFF3',
+  },
+  /** Figma `color/yellow/*` and `color/green/*`. */
   yellow: {
     200: '#FFE38A',
     400: '#FFC21A',

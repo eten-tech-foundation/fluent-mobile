@@ -5,6 +5,8 @@ import { RANGE_HEIGHT } from './RangeWindow';
 
 export interface RangeBandProps {
   width: number;
+  /** The waveform row's height; Figma's 68 unless the zone is sized up. */
+  height?: number;
   /** Default fg/primary at opacity/8; Selected at opacity/16. */
   selected?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -17,13 +19,13 @@ export interface RangeBandProps {
  */
 export function RangeBand({
   width,
+  height = RANGE_HEIGHT,
   selected = false,
   style,
   testID,
 }: RangeBandProps) {
   const styles = useThemedStyles(t => ({
     band: {
-      height: RANGE_HEIGHT,
       borderRadius: t.radius.md,
       backgroundColor: t.roles.fgPrimary,
       opacity: t.opacity[8],
@@ -33,7 +35,12 @@ export function RangeBand({
   return (
     <View
       pointerEvents="none"
-      style={[styles.band, selected && styles.selected, { width }, style]}
+      style={[
+        styles.band,
+        selected && styles.selected,
+        { width, height },
+        style,
+      ]}
       testID={testID}
     />
   );
