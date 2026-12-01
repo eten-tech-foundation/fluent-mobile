@@ -142,7 +142,6 @@ describe('useHaptics', () => {
     });
 
     it('ticks, drops a tick inside the throttle window, then ticks again', async () => {
-      setUiVersion('next');
       const { result } = await renderHook(() => useHaptics());
       result.current.tick();
       now += TICK_THROTTLE_MS - 1;
@@ -156,15 +155,17 @@ describe('useHaptics', () => {
     });
 
     it('confirms a commit in Next', async () => {
-      setUiVersion('next');
       const { result } = await renderHook(() => useHaptics());
       result.current.confirm();
       expect(perform).toHaveBeenCalledWith('confirm');
     });
 
     it('is a no-op in Legacy', async () => {
-      setUiVersion('legacy');
-      const { result } = await renderHook(() => useHaptics());
+      const { result } = await renderHook(() => useHaptics(), {
+        wrapper: ({ children }) => (
+          <UiVersionOverride value="legacy">{children}</UiVersionOverride>
+        ),
+      });
       result.current.tick();
       result.current.confirm();
       expect(perform).not.toHaveBeenCalled();

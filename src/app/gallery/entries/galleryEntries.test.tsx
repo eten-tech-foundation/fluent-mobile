@@ -262,7 +262,7 @@ describe('RangeReviewEntry', () => {
       const word = screen.getByText('evening');
       expect(word.props.maxFontSizeMultiplier).toBe(1.3);
       expect(
-        StyleSheet.flatten(word.props.style as TextStyle).lineHeight,
+        StyleSheet.flatten(word.props.style as TextStyle)?.lineHeight,
       ).toBeCloseTo(26);
     };
 
@@ -295,9 +295,9 @@ describe('RangeReviewEntry', () => {
       expect(screen.queryByText('సాయంకాలం')).toBeNull();
       await fireEvent.press(screen.getByTestId('gallery-review-telugu'));
       const word = screen.getByText('సాయంకాలం');
-      expect(StyleSheet.flatten(word.props.style as TextStyle).lineHeight).toBe(
-        48,
-      );
+      expect(
+        StyleSheet.flatten(word.props.style as TextStyle)?.lineHeight,
+      ).toBe(48);
       expect(screen.getByText(/Indian Revised Version \(IRV\)/)).toBeTruthy();
       expect(screen.queryByText('evening')).toBeNull();
     });
@@ -311,7 +311,7 @@ describe('RangeReviewEntry', () => {
     const { roles } = resolveTheme('next', 'accent');
     const color = () =>
       StyleSheet.flatten(screen.getByText('సాయంకాలం').props.style as TextStyle)
-        .color;
+        ?.color;
     // The first word starts at 0:01 and lasts about 2.7s, longer than an
     // English word's 1.75s. Playing, it's dark on the white fill; read, white.
     // Playback ticks every 100ms, one timer per render.
