@@ -54,7 +54,7 @@ test the pure logic first.
 | --- | --- | --- |
 | Pure logic / util | exported fns, no hooks, no I/O | `src/utils/logger.test.ts`, `src/utils/validateEmail.test.ts` |
 | Hook | `use*` with state/effects | `src/hooks/useLogin.test.tsx` |
-| Component | screen / layout / ui rendering | `src/components/layout/PageHeader.test.tsx` |
+| Component | screen / layout / ui rendering | `src/components/ui/PageHeaderBackButton.test.tsx` |
 | Service | `FluentAPI` / sync / storage | `src/services/httpClient.test.ts`, `src/services/authSession.test.ts` |
 | DB | repository / queries / migrations | `src/db/migrations.test.ts`, `src/db/recordingsRepository.test.ts` |
 

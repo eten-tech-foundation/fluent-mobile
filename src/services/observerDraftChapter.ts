@@ -55,7 +55,12 @@ export async function resolveObserverDraftChapterAccess(input: {
     return { ok: false };
   }
 
-  const assignment = await getChapterAssignmentById(chapterAssignmentId);
+  let assignment;
+  try {
+    assignment = await getChapterAssignmentById(chapterAssignmentId);
+  } catch {
+    return { ok: false };
+  }
 
   const userIdAfter = getActiveUserId();
   if (

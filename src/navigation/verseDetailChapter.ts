@@ -49,7 +49,9 @@ export async function openVerseDetailChapter(
 
   const names = await getChapterRouteNames(link.chapterId);
   if (!isCurrent()) return { kind: 'stale' };
-  if (!names) return { kind: 'unread' };
+  // A failed read throws and the route maps that to unread. Null is only a
+  // gone row, which is the same outcome as a missing chapter.
+  if (!names) return { kind: 'missing' };
   const chapterName = `${assignment.bookName ?? ''} ${
     assignment.chapterNumber
   }`.trim();

@@ -59,12 +59,7 @@ export default function AppDrawerLayout() {
           () => parseUserId() === userId,
         );
         if (result.status !== 'open') return false;
-        if (
-          parseUserId() !== userId ||
-          isPausedTakeForeign(marker, parseUserId())
-        ) {
-          return false;
-        }
+        if (parseUserId() !== userId) return false;
         router.navigate(result.href);
         return true;
       } catch (error) {

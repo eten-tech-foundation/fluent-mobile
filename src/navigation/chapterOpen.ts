@@ -117,7 +117,12 @@ export async function resolveAssignmentOpen(
   chapterId: number,
   isCurrent: () => boolean,
 ): Promise<ChapterOpen | null> {
-  const assignment = await getChapterAssignmentById(chapterId);
+  let assignment;
+  try {
+    assignment = await getChapterAssignmentById(chapterId);
+  } catch {
+    return null;
+  }
   if (!isCurrent() || assignment === null || assignment.projectId === null) {
     return null;
   }
