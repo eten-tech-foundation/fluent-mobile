@@ -93,7 +93,8 @@ export interface RangeWaveformProps {
    * Playing range: the window stays, a playhead runs through it, and the
    * knob pauses, ringed with how far it has played.
    * Playing: the take plays on from the range. A playhead takes the window's
-   * place at the center, the waveform scrolls under it, with a Time chip.
+   * place at the center and the waveform scrolls under it. The time is the
+   * caller's to show (RR 05 puts it in the caption), so there's no chip.
    * Recording: the window locks in accent/comment with a Locked chip, and
    * the waveform outside it dims.
    */
@@ -277,7 +278,8 @@ export function RangeWaveform({
       borderRadius: t.radius.full,
       backgroundColor: t.roles.bgDefault,
     },
-    chipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+    chipRow: { position: 'absolute', left: 0, right: 0 },
+    chip: { alignSelf: 'center' },
   }));
 
   const [frameWidth, setFrameWidth] = useState(0);
@@ -488,8 +490,6 @@ export function RangeWaveform({
         kind: 'locked' as const,
         text: `${formatTime(range.start)} – ${formatTime(range.end)}`,
       }
-    : playing
-    ? { kind: 'time' as const, text: formatTime(playhead) }
     : atLimit
     ? { kind: 'limit' as const, text: `${Math.round(length)}s` }
     : null;
@@ -650,6 +650,7 @@ export function RangeWaveform({
                 <RangeChip
                   kind={chip.kind}
                   text={chip.text}
+                  style={styles.chip}
                   testID={id('chip')}
                 />
               </View>

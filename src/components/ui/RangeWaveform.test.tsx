@@ -329,6 +329,10 @@ describe('RangeWaveform', () => {
     );
 
     expect(screen.getByText('0:30 – 0:40')).toBeTruthy();
+    // Centered under the window, not pinned to the zone's left edge.
+    expect(
+      StyleSheet.flatten(screen.getByTestId('range-chip').props.style),
+    ).toMatchObject({ alignSelf: 'center' });
     expect(screen.queryByLabelText('Play the range')).toBeNull();
     const marker = screen.getByLabelText("Naomi's comment, 0:10 to 0:20");
     expect(marker.props.accessibilityRole).toBeUndefined();
@@ -360,7 +364,7 @@ describe('RangeWaveform', () => {
     expect(onPlay).toHaveBeenCalledTimes(1);
   });
 
-  it('plays on under a centered playhead with a Time chip, the window gone', async () => {
+  it('plays on under a centered playhead, the window and chip gone', async () => {
     await renderMeasured(
       <Controlled mode="playing" playhead={33.4} comments={COMMENTS} />,
     );
@@ -369,7 +373,8 @@ describe('RangeWaveform', () => {
 
     expect(screen.queryByTestId('range-window')).toBeNull();
     expect(screen.queryByLabelText('Play the range')).toBeNull();
-    expect(screen.getByText('0:33')).toBeTruthy();
+    // RR 05 shows the time in the caption, not on the waveform.
+    expect(screen.queryByTestId('range-chip')).toBeNull();
     // The playhead holds at the center (206) and the waveform scrolls under
     // it: Naomi's marker at 0:10 sits 23.4s left of it.
     expect(flat('range-playhead').left).toBe(206 - 5);
