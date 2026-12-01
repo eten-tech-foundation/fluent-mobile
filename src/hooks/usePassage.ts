@@ -353,12 +353,15 @@ export function usePassage(
   useEffect(() => {
     if (!missingIso || projectId === null || !online) return;
     let cancelled = false;
-    void ensureSourceLanguageIso(
-      projectId,
-      async () =>
-        (await getChapterAssignmentById(chapterAssignmentId))
-          ?.sourceLanguageCode,
-    ).then(pulled => {
+    void ensureSourceLanguageIso(projectId, async () => {
+      try {
+        return (await getChapterAssignmentById(chapterAssignmentId))
+          ?.sourceLanguageCode;
+      } catch (error) {
+        log.error('Failed to reread source language', { error });
+        return undefined;
+      }
+    }).then(pulled => {
       if (pulled && !cancelled) reload();
     });
     return () => {

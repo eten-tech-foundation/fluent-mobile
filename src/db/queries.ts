@@ -628,7 +628,7 @@ export async function getChapterAssignmentById(
     };
   } catch (error) {
     log.error('Error fetching chapter assignment by ID:', { error });
-    return null;
+    throw error;
   }
 }
 
@@ -670,7 +670,7 @@ export async function getChapterRouteNames(id: number): Promise<{
     };
   } catch (error) {
     log.error('Error fetching chapter route names', { error });
-    return null;
+    throw error;
   }
 }
 

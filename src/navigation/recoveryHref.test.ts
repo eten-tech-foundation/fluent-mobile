@@ -116,7 +116,7 @@ describe('resolveRecoveryHref', () => {
 
   it("is unread while the chapter's names can't be read, and opens the same session once they can", async () => {
     const marker = fixtures['a passage take paused after the passage start'];
-    mockNames.mockResolvedValueOnce(null);
+    mockNames.mockRejectedValueOnce(new Error('db'));
 
     await expect(resolveRecoveryHref(marker)).resolves.toEqual({
       status: 'unread',
@@ -124,6 +124,27 @@ describe('resolveRecoveryHref', () => {
     await expect(resolveRecoveryHref(marker)).resolves.toEqual({
       status: 'open',
       href: nextHref({}),
+    });
+  });
+
+  it('is missing when the names row is gone, which is not a failed read', async () => {
+    mockNames.mockResolvedValueOnce(null);
+    await expect(
+      resolveRecoveryHref(fixtures['a verse take']),
+    ).resolves.toEqual({ status: 'missing' });
+  });
+
+  it('is unread when the chapter read fails, and missing when the chapter is gone', async () => {
+    const marker = fixtures['a verse take'];
+    mockAssignment.mockRejectedValueOnce(new Error('db'));
+    await expect(resolveRecoveryHref(marker)).resolves.toEqual({
+      status: 'unread',
+    });
+    expect(mockNames).not.toHaveBeenCalled();
+
+    mockAssignment.mockResolvedValueOnce(null);
+    await expect(resolveRecoveryHref(marker)).resolves.toEqual({
+      status: 'missing',
     });
   });
 

@@ -345,7 +345,7 @@ describe('resuming a saved take in Next (#914)', () => {
     });
     if (classified.kind !== 'recover') return;
 
-    mockNames.mockResolvedValueOnce(null);
+    mockNames.mockRejectedValueOnce(new Error('db'));
     await expect(openVerseDetailRecovery(classified)).resolves.toEqual({
       kind: 'unread',
     });
@@ -426,7 +426,7 @@ describe('resuming a saved take in Next (#914)', () => {
 
   it('keeps a verse take a verse take after a failed names read, then opens it', async () => {
     mockPausedMarkers.push(marker({ capture: verseCapture }));
-    mockNames.mockResolvedValueOnce(null);
+    mockNames.mockRejectedValueOnce(new Error('db'));
 
     await expect(recover()).resolves.toBeNull();
     expect(mockPausedMarkers).toHaveLength(1);

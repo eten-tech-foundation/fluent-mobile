@@ -43,6 +43,11 @@ export interface ReviewTake {
   failed: boolean;
   onPlayPause: () => void;
   onSeek: (progress: number) => void;
+  /**
+   * This account's take, when someone else's is already official.
+   * Absent on other people's takes and on the one that is official.
+   */
+  onMakeOfficial?: () => void;
 }
 
 export interface ReviewOwner {
@@ -53,20 +58,24 @@ export interface ReviewOwner {
 
 /**
  * Everyone's takes for the passage or verse Record is on, grouped by who
- * recorded them. Review plays and seeks the
- * tapped take only; it never selects, deletes or makes a take official.
- * Playback it started stops when it closes, the scope changes, or the take
- * is no longer one this account may see, and a play or seek that lands after
- * any of those is dropped.
+ * recorded them. Review plays and seeks the tapped take. It does not select
+ * or delete. When the passage passes `onMakeOfficial`, this account's takes
+ * that are not official offer that action, because the other account's
+ * official take is on screen here. Playback it started stops when it closes,
+ * the scope changes, or the take is no longer one this account may see, and
+ * a play or seek that lands after any of those is dropped.
  */
 export function useTakeReview({
   audio,
   userId,
   open,
+  onMakeOfficial,
 }: {
   audio: ReviewAudio;
   userId: number | null;
   open: boolean;
+  /** Set when this account may replace someone else's official take. */
+  onMakeOfficial?: (id: string) => void;
 }) {
   const { scope, allTakes } = audio;
   const live = useRef({ scope, open });
@@ -245,6 +254,10 @@ export function useTakeReview({
       failed: failedId === take.id,
       onPlayPause: () => void playPause(take),
       onSeek: p => void seek(take, p),
+      onMakeOfficial:
+        onMakeOfficial && ownerId === userId && !take.isCanonical
+          ? () => onMakeOfficial(take.id)
+          : undefined,
     });
   }
 

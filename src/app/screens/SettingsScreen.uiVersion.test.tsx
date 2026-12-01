@@ -144,4 +144,16 @@ describe('SettingsScreen UI version', () => {
     expect(screen.getByTestId('settings-add-user')).toBeTruthy();
     expect(screen.getByTestId('settings-log-out')).toBeTruthy();
   });
+
+  it('hides Interface when the component gallery is disabled', async () => {
+    mockGalleryEnabled.mockReturnValue(false);
+
+    await render(<SettingsScreen />);
+
+    expect(screen.queryByText('Interface')).toBeNull();
+    expect(screen.queryByTestId('settings-component-gallery')).toBeNull();
+    expect(screen.queryByText('UI version')).toBeNull();
+    expect(screen.getByTestId('settings-upload-cellular')).toBeTruthy();
+    expect(screen.getByTestId('settings-drafting-unit')).toBeTruthy();
+  });
 });

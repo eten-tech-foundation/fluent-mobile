@@ -3,7 +3,6 @@ export {
   logoSize,
   headerLayout,
   progressRingStrokeWidth,
-  phaseIconStrokeWidth,
   listIconStrokeWidth,
   lucideStrokeWidth,
   touchHitSlop,

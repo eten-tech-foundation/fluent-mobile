@@ -206,7 +206,7 @@ export const RECORD_OBSERVER =
   "You're observing this project, so you can listen but not record.";
 /** Another translator's take is official; this one is not taken over unseen. */
 export const RECORD_OTHERS_OFFICIAL =
-  "Another translator's take is official. Listen to it in Everyone's takes.";
+  "Another translator's take is official. In Everyone's takes, listen to it, then make yours official.";
 export const RECORD_VERSE_BY_VERSE = 'Recorded verse by verse';
 export const recordedOnTheirOwn = (count: number, total: number) =>
   `${count} of ${total} verses recorded on their own`;
@@ -252,6 +252,7 @@ export const TAKE_REVIEW_EMPTY = 'No takes here yet.';
 export const TAKE_REVIEW_MISSING = "This take's audio isn't on this phone.";
 export const TAKE_REVIEW_PLAY_FAILED = "Couldn't play this take. Try again.";
 export const TAKE_REVIEW_OFFICIAL = 'Official';
+export const TAKE_REVIEW_MAKE_OFFICIAL = 'Make official';
 export const TAKE_REVIEW_YOU = '(you)';
 /** One line on the take card, so these stay short. */
 export const RECORD_RECOVERED_TAKE = 'Take recovered. Eject finishes it.';

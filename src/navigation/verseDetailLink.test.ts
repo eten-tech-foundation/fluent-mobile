@@ -137,7 +137,7 @@ describe('verse-detail links', () => {
     expect(mockNames).not.toHaveBeenCalled();
   });
 
-  it('stays unread, then opens the chapter, when names fail and then succeed', async () => {
+  it('is missing when the names row is gone, then opens the chapter when it is present', async () => {
     const classified = classifyVerseDetailLink({
       chapterId: '5',
       chapterName: 'Mark 14',
@@ -146,7 +146,7 @@ describe('verse-detail links', () => {
     mockNames.mockResolvedValueOnce(null);
 
     await expect(openVerseDetailChapter(classified)).resolves.toEqual({
-      kind: 'unread',
+      kind: 'missing',
     });
     const opened = await openVerseDetailChapter(classified);
     expect(opened.kind).toBe('passage');
@@ -292,7 +292,7 @@ describe('verse-detail links', () => {
       recoverVerse: '23',
     });
     if (classified.kind !== 'recover') throw new Error('expected recover');
-    mockNames.mockResolvedValueOnce(null);
+    mockNames.mockRejectedValueOnce(new Error('db'));
 
     await expect(openVerseDetailRecovery(classified)).resolves.toEqual({
       kind: 'unread',

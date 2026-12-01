@@ -72,8 +72,8 @@ describe('getChapterAssignmentById', () => {
     expect(await getChapterAssignmentById(999)).toBeNull();
   });
 
-  it('returns null and logs when the query throws', async () => {
+  it('rethrows when the query throws', async () => {
     mockExecute.mockRejectedValue(new Error('db unavailable'));
-    expect(await getChapterAssignmentById(1)).toBeNull();
+    await expect(getChapterAssignmentById(1)).rejects.toThrow('db unavailable');
   });
 });

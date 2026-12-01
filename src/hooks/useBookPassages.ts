@@ -163,7 +163,13 @@ export async function loadChapterPassages(
           bookId: chapter.bookId as number,
           chapterNumber: chapter.chapterNumber,
         }
-      : await getChapterAssignmentById(chapter.id);
+      : await getChapterAssignmentById(chapter.id).catch(error => {
+          log.error('Failed to read chapter assignment', {
+            error,
+            chapterId: chapter.id,
+          });
+          return null;
+        });
   if (!assignment) return [wholeChapter(chapter)];
   const { bibleId, bookId, chapterNumber } = assignment;
   const [groups, coverages] = await Promise.all([
