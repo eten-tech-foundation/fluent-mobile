@@ -16,8 +16,9 @@ export interface PlayheadProps {
 }
 
 /**
- * Figma Playhead (2764:942): where playback is, in place of the Range window
- * while the take plays. A stroke/2 fg/primary line with a 10pt head.
+ * Figma Playhead (2764:942): where playback is, through the Range window while
+ * the range plays, or in its place while the take plays on. A stroke/2
+ * fg/primary line with a 10pt head.
  */
 export function Playhead({
   height = RANGE_HEIGHT,

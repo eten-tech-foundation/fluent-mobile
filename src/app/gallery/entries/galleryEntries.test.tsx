@@ -303,6 +303,50 @@ describe('RangeReviewEntry', () => {
     });
   });
 
+  it('marks words read, playing and ahead as the range plays', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    await fireEvent.press(screen.getByTestId('gallery-review-range-play'));
+    for (let t = 0; t < 2000; t += 100) {
+      await act(() => jest.advanceTimersByTime(100));
+    }
+    const { roles } = resolveTheme('next', 'accent');
+    const box = (i: number) =>
+      StyleSheet.flatten(
+        screen.getByTestId(`gallery-review-word-${i}`).props.style,
+      )?.backgroundColor;
+    // At 0:03: "When" (1–2.75s) is read, "it" playing, "was" still ahead.
+    expect(box(1)).toBeUndefined();
+    expect(box(2)).toBe(roles.accentPrimary);
+    expect(box(3)).toBe(roles.surfaceHighlight);
+  });
+
+  // About 150 playback ticks, each a render: longer than Jest's 5s default.
+  it('plays just the range from the knob, and on past it from the key', async () => {
+    await renderNext(<RangeReviewEntry />);
+    await measure();
+    const play = async (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        await act(() => jest.advanceTimersByTime(100));
+      }
+    };
+
+    // The range is 0:01–0:08: the knob stops at its end.
+    await fireEvent.press(screen.getByTestId('gallery-review-range-play'));
+    expect(screen.getByTestId('gallery-review-range-window')).toBeTruthy();
+    expect(screen.getByTestId('gallery-review-range-playhead')).toBeTruthy();
+    await play(7500);
+    expect(screen.queryByTestId('gallery-review-range-playhead')).toBeNull();
+    expect(screen.getByLabelText('Play the range')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('gallery-review-play'));
+    expect(screen.queryByTestId('gallery-review-range-window')).toBeNull();
+    // Past the range's end, still playing.
+    await play(7500);
+    expect(screen.getByTestId('gallery-review-range-playhead')).toBeTruthy();
+    expect(screen.getByLabelText('Pause')).toBeTruthy();
+  }, 15_000);
+
   it('marks each Telugu word as playing for its whole, longer time', async () => {
     await renderNext(<RangeReviewEntry />);
     await measure();

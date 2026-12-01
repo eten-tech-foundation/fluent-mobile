@@ -379,10 +379,12 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
     return () => clearInterval(timer);
   }, [recording]);
 
-  // Playing the range: the playhead runs from its start to its end.
+  // The knob plays the range, start to end; the key plays on from its start
+  // to the end of the take.
+  const playingAny = mode === 'playing' || mode === 'playingRange';
   useEffect(() => {
-    if (mode !== 'playing') return;
-    if (playhead >= range.end) {
+    if (mode !== 'playing' && mode !== 'playingRange') return;
+    if (playhead >= (mode === 'playingRange' ? range.end : DURATION)) {
       setMode('idle');
       return;
     }
@@ -418,17 +420,17 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
   );
 
   const stopPlayback = () => {
-    setMode(m => (m === 'playing' ? 'idle' : m));
+    setMode(m => (m === 'playing' || m === 'playingRange' ? 'idle' : m));
     setPlayingId(null);
   };
-  const play = () => {
-    if (mode === 'playing') {
+  const play = (kind: 'playing' | 'playingRange') => {
+    if (mode === kind) {
       setMode('idle');
       return;
     }
     setPlayingId(null);
     setPlayhead(range.start);
-    setMode('playing');
+    setMode(kind);
   };
   const toggleRecord = () => {
     if (recording) {
@@ -496,12 +498,15 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
     if (w.verse) return 'verse';
     const inRange = w.at >= range.start && w.at < range.end;
     if (recording && inRange) return 'recording';
-    if (mode === 'playing' && inRange) {
-      if (w.at + w.seconds <= playhead) return 'read';
-      if (w.at <= playhead) return 'current';
-      return 'ahead';
+    const heard = w.at + w.seconds <= playhead;
+    const now = w.at <= playhead && !heard;
+    if (mode === 'playing') {
+      if (now) return 'current';
+      if (heard && w.at >= range.start) return 'read';
+    } else if (inRange) {
+      if (mode !== 'playingRange') return 'current';
+      return heard ? 'read' : now ? 'current' : 'ahead';
     }
-    if (inRange) return 'current';
     if (shown.some(c => w.at >= c.start && w.at < c.end)) return 'marked';
     return 'plain';
   };
@@ -511,7 +516,7 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
     const i = words.findIndex(w => !w.verse && w.at >= seconds);
     return lineY[i < 0 ? words.length - 1 : i] ?? 0;
   };
-  const focus = mode === 'playing' ? playhead : range.start;
+  const focus = playingAny ? playhead : range.start;
   const scroll = useSharedValue(0);
   const target = Math.min(0, LINE_ANCHOR - lineAt(focus));
   useEffect(() => {
@@ -557,10 +562,9 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
   const paneHeight =
     PANE_HEIGHT - grow + spareLanes * Math.round(MARKER_LANE * scale);
 
-  const timeLabel =
-    mode === 'playing'
-      ? formatTime(playhead)
-      : `${formatTime(range.start)}–${formatTime(range.end)}`;
+  const timeLabel = playingAny
+    ? formatTime(playhead)
+    : `${formatTime(range.start)}–${formatTime(range.end)}`;
   const rangeLabel = `${formatTime(range.start)} – ${formatTime(range.end)}`;
   const label = (c: RangeComment) =>
     `${c.author}'s comment, ${formatTime(c.start)} to ${formatTime(c.end)}`;
@@ -622,6 +626,7 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
                       size="lead"
                       textStyle={wordLine}
                       maxFontSizeMultiplier={theme.fontScale.readingMax}
+                      testID={`gallery-review-word-${i}`}
                     />
                   </View>
                 ))}
@@ -668,18 +673,14 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
               ) : null}
               {shown.map(c => (
                 <View key={c.id} style={styles.stackRow}>
-                  <ReviewerAvatar
-                    name={c.author}
-                    size={STACK_AVATAR}
-                    ring={c.id === playingId ? 'playback' : 'none'}
-                    playbackProgress={commentAt}
-                  />
+                  <ReviewerAvatar name={c.author} size={STACK_AVATAR} />
                   <CommentPill
                     levels={c.levels}
                     selected={c.id === selectedId}
                     onPress={recording ? undefined : () => select(c.id)}
                     onPlay={recording ? undefined : () => playComment(c.id)}
                     playing={c.id === playingId}
+                    progress={commentAt}
                     accessibilityLabel={label(c)}
                     testID={`gallery-review-pill-${c.id}`}
                   />
@@ -735,6 +736,7 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
           range={range}
           onRangeChange={r => {
             setSelectedId(null);
+            setPlayingId(null);
             setRange(r);
           }}
           mode={mode}
@@ -742,7 +744,7 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
           comments={shown}
           selectedId={selectedId}
           onSelectComment={select}
-          onPlay={play}
+          onPlay={() => play('playingRange')}
           scale={scale}
           testID="gallery-review-range"
         />
@@ -840,11 +842,13 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
           />
           <Key
             icon={mode === 'playing' ? PauseFill : PlayFill}
-            accessibilityLabel={mode === 'playing' ? 'Pause' : 'Play the range'}
+            accessibilityLabel={
+              mode === 'playing' ? 'Pause' : 'Play on from the range'
+            }
             announceLatched={false}
             active={mode === 'playing'}
             disabled={recording || handover !== null}
-            onPress={play}
+            onPress={() => play('playing')}
             style={styles.key}
             testID="gallery-review-play"
           />

@@ -1,4 +1,4 @@
-import React, { memo, useRef, useState } from 'react';
+import React, { memo, useLayoutEffect, useRef, useState } from 'react';
 import {
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
@@ -7,11 +7,13 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Easing, useReducedMotion } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useHaptics } from '../../hooks/useHaptics';
-import { useThemedStyles } from '../../theme/useTheme';
-import { PlayFill } from './icons';
+import { useTheme, useThemedStyles } from '../../theme/useTheme';
+import { PauseFill, PlayFill } from './icons';
 import { PLAYHEAD_HEAD, Playhead } from './Playhead';
+import { PROGRESS_RING_SIZE, ProgressRing } from './ProgressRing';
 import { RangeBand } from './RangeBand';
 import { RANGE_CHIP_HEIGHT, RangeChip } from './RangeChip';
 import { MARKER_HEIGHT, MARKER_LANE, RangeMarker } from './RangeMarker';
@@ -54,6 +56,10 @@ const UNMEASURED_WIDTH = 480;
 const A11Y_STEP = 1;
 /** The bg/default ring that sets the play knob off the window (Figma: 3pt). */
 const KNOB_RING = 3;
+/** Playing the range, the playhead reaches this far past the window's edges, at 1×. */
+const PLAYHEAD_OVERHANG = 8;
+/** Opening a comment moves the range to it as the note screen opens (Q25). */
+const MOVE_MS = 380;
 /** Zoomed in, the window stops this far inside the frame's edges. */
 const FIT_MARGIN = 24;
 
@@ -69,7 +75,11 @@ export interface RangeComment extends ReviewRange {
   author: string;
 }
 
-export type RangeWaveformMode = 'idle' | 'playing' | 'recording';
+export type RangeWaveformMode =
+  | 'idle'
+  | 'playingRange'
+  | 'playing'
+  | 'recording';
 
 export interface RangeWaveformProps {
   /** The take's levels, 0–1, two per second (`BARS_PER_SECOND`). */
@@ -80,7 +90,10 @@ export interface RangeWaveformProps {
   onRangeChange: (range: ReviewRange) => void;
   /**
    * Idle: scroll to move the range, pinch or drag an edge to resize it.
-   * Playing: a playhead takes the window's place, with a Time chip.
+   * Playing range: the window stays, a playhead runs through it, and the
+   * knob pauses, ringed with how far it has played.
+   * Playing: the take plays on from the range. A playhead takes the window's
+   * place at the center, the waveform scrolls under it, with a Time chip.
    * Recording: the window locks in accent/comment with a Locked chip, and
    * the waveform outside it dims.
    */
@@ -91,7 +104,10 @@ export interface RangeWaveformProps {
   comments?: readonly RangeComment[];
   selectedId?: string | null;
   onSelectComment?: (id: string) => void;
-  /** The play knob under the window. Hidden while playing or recording. */
+  /**
+   * The play knob under the window; it pauses while the range plays. Hidden
+   * while the take plays or a comment records.
+   */
   onPlay?: () => void;
   /**
    * Zooms the zone in from Figma's (1). Heights grow by it: the waveform
@@ -159,6 +175,53 @@ export function laneCount(lanes: ReadonlyMap<string, number>): number {
   );
 }
 
+/**
+ * The range as drawn. A change the zone didn't report itself, like opening a
+ * comment, eases there; the finger's and TalkBack's land at once.
+ */
+function useEasedRange(
+  target: ReviewRange,
+  reported: React.RefObject<ReviewRange | null>,
+  duration: number,
+  curve: { x1: number; y1: number; x2: number; y2: number },
+): ReviewRange {
+  const [drawn, setDrawn] = useState(target);
+  const drawnRef = useRef(target);
+  const { start, end } = target;
+  const { x1, y1, x2, y2 } = curve;
+  // A layout effect, so a gesture's next report can't land between the
+  // render and this check, and a drag's range is drawn before paint.
+  useLayoutEffect(() => {
+    const own = reported.current;
+    reported.current = null;
+    const from = drawnRef.current;
+    const land = (r: ReviewRange) => {
+      drawnRef.current = r;
+      setDrawn(r);
+    };
+    if (from.start === start && from.end === end) return;
+    if (duration === 0 || (own && own.start === start && own.end === end)) {
+      land({ start, end });
+      return;
+    }
+    const ease = Easing.bezierFn(x1, y1, x2, y2);
+    const t0 = Date.now();
+    let frame = 0;
+    const step = () => {
+      const p = Math.min(1, (Date.now() - t0) / duration);
+      const e = ease(p);
+      land({
+        start: from.start + (start - from.start) * e,
+        end: from.end + (end - from.end) * e,
+      });
+      if (p < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [start, end, duration, reported, x1, y1, x2, y2]);
+  return drawn;
+}
+
 /** Stable, so the memoized bars don't redraw for a fresh empty list. */
 const NO_COMMENTS: readonly RangeComment[] = [];
 
@@ -173,7 +236,7 @@ const barHeight = (level: number, max: number) =>
 export function RangeWaveform({
   levels,
   duration,
-  range,
+  range: target,
   onRangeChange,
   mode = 'idle',
   playhead,
@@ -186,6 +249,15 @@ export function RangeWaveform({
   testID,
 }: RangeWaveformProps) {
   const haptics = useHaptics();
+  const theme = useTheme();
+  const reduceMotion = useReducedMotion();
+  const reported = useRef<ReviewRange | null>(null);
+  const range = useEasedRange(
+    target,
+    reported,
+    reduceMotion ? 0 : MOVE_MS,
+    theme.motion.easeStandard,
+  );
   const styles = useThemedStyles(t => ({
     root: { overflow: 'hidden' },
     layer: { position: 'absolute', top: 0, left: 0 },
@@ -198,6 +270,12 @@ export function RangeWaveform({
       borderRadius: t.radius.full,
       borderWidth: KNOB_RING,
       borderColor: t.roles.bgDefault,
+    },
+    // The ring's gap shows bg/default, not the window's stroke under it.
+    ringKnob: {
+      position: 'absolute',
+      borderRadius: t.radius.full,
+      backgroundColor: t.roles.bgDefault,
     },
     chipRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   }));
@@ -229,7 +307,12 @@ export function RangeWaveform({
   const center = frameWidth / 2;
   const windowWidth = length * pxPerSecond;
   const windowLeft = center - windowWidth / 2;
-  const stripX = windowLeft - range.start * pxPerSecond;
+  const playingRange = mode === 'playingRange' && playhead !== undefined;
+  const playing = mode === 'playing' && playhead !== undefined;
+  // Playing the take, the waveform scrolls under a playhead held at center.
+  const stripX = playing
+    ? center - playhead * pxPerSecond
+    : windowLeft - range.start * pxPerSecond;
   const at = (seconds: number) => stripX + seconds * pxPerSecond;
 
   const rowHeight = Math.round(RANGE_HEIGHT * scale);
@@ -237,6 +320,7 @@ export function RangeWaveform({
   const markerSize = Math.round(MARKER_HEIGHT * scale);
   const markerLane = Math.round(MARKER_LANE * scale);
   const playheadHead = Math.round(PLAYHEAD_HEAD * scale);
+  const overhang = Math.round(PLAYHEAD_OVERHANG * scale);
   const lanes = markerLanes(comments, selectedId);
   const waveTop =
     TOP_ROOM +
@@ -244,7 +328,8 @@ export function RangeWaveform({
     MARKER_TO_WAVE +
     (laneCount(lanes) - 1) * markerLane;
   const knobSize = BUTTON_SIZE + KNOB_RING * 2;
-  const height = waveTop + rowHeight + knobSize / 2;
+  const height =
+    waveTop + rowHeight + Math.max(knobSize, PROGRESS_RING_SIZE) / 2;
 
   // Gestures report to JS, like Waveform's scrub: the range is the parent's.
   const drag = useRef<{
@@ -262,6 +347,7 @@ export function RangeWaveform({
     if (limited && !atLimitRef.current) haptics.tick();
     atLimitRef.current = limited;
     setAtLimit(limited);
+    reported.current = next;
     onRangeChange(next);
   };
   /** `x` is where the finger came down, not where the drag activated. */
@@ -356,17 +442,23 @@ export function RangeWaveform({
     });
 
   const onAccessibilityAction = (e: AccessibilityActionEvent) => {
-    const { start, end } = range;
+    const { start, end } = target;
     const step = {
       increment: [A11Y_STEP, A11Y_STEP],
       decrement: [-A11Y_STEP, -A11Y_STEP],
       longer: [0, A11Y_STEP],
       shorter: [0, -A11Y_STEP],
     }[e.nativeEvent.actionName];
-    if (step)
-      onRangeChange(
-        clampRange(start + step[0], end + step[1], duration, longest),
+    if (step) {
+      const next = clampRange(
+        start + step[0],
+        end + step[1],
+        duration,
+        longest,
       );
+      reported.current = next;
+      onRangeChange(next);
+    }
   };
 
   // Mount only bars near the frame; a five-minute take has 600 of them.
@@ -382,11 +474,15 @@ export function RangeWaveform({
     ),
   );
 
-  const playing = mode === 'playing' && playhead !== undefined;
   const recording = mode === 'recording';
-  // While playing, the bars light up to the playhead, not across the window.
-  const litTo = playing ? clamp(playhead, range.start, range.end) : range.end;
+  // While playing, the bars light up from the range to the playhead.
+  const litTo = playingRange
+    ? clamp(playhead, range.start, range.end)
+    : playing
+    ? Math.max(range.start, playhead)
+    : range.end;
   const litWidth = (litTo - range.start) * pxPerSecond;
+  const played = playingRange ? (playhead - range.start) / length : 0;
   const chip = recording
     ? {
         kind: 'locked' as const,
@@ -409,9 +505,9 @@ export function RangeWaveform({
         <View
           accessible
           accessibilityRole="adjustable"
-          accessibilityLabel={`Range ${formatTime(range.start)} to ${formatTime(
-            range.end,
-          )} of ${formatTime(duration)}`}
+          accessibilityLabel={`Range ${formatTime(
+            target.start,
+          )} to ${formatTime(target.end)} of ${formatTime(duration)}`}
           accessibilityHint={
             editable ? 'Swipe up or down to move the range' : undefined
           }
@@ -462,17 +558,18 @@ export function RangeWaveform({
                   styles.clip,
                   {
                     top: waveTop,
-                    left: windowLeft,
+                    left: at(range.start),
                     width: litWidth,
                     height: rowHeight,
                   },
                 ]}
+                testID={id('lit')}
               >
                 <Bars
                   levels={levels}
                   first={first}
                   last={last}
-                  left={stripX - windowLeft}
+                  left={stripX - at(range.start)}
                   top={0}
                   zoom={zoom}
                   rowHeight={rowHeight}
@@ -510,20 +607,7 @@ export function RangeWaveform({
                 testID={id(`marker-${c.id}`)}
               />
             ))}
-            {playing ? (
-              <Playhead
-                height={rowHeight}
-                head={playheadHead}
-                style={[
-                  styles.layer,
-                  {
-                    top: waveTop - playheadHead / 2,
-                    left: at(playhead) - playheadHead / 2,
-                  },
-                ]}
-                testID={id('playhead')}
-              />
-            ) : (
+            {playing ? null : (
               <RangeWindow
                 width={windowWidth}
                 height={rowHeight}
@@ -538,6 +622,23 @@ export function RangeWaveform({
                 testID={id('window')}
               />
             )}
+            {playing || playingRange ? (
+              <Playhead
+                height={rowHeight + (playingRange ? 2 * overhang : 0)}
+                head={playheadHead}
+                style={[
+                  styles.layer,
+                  {
+                    top:
+                      waveTop -
+                      playheadHead / 2 -
+                      (playingRange ? overhang : 0),
+                    left: at(playhead) - playheadHead / 2,
+                  },
+                ]}
+                testID={id('playhead')}
+              />
+            ) : null}
             {chip ? (
               <View
                 pointerEvents="none"
@@ -551,6 +652,32 @@ export function RangeWaveform({
                   text={chip.text}
                   testID={id('chip')}
                 />
+              </View>
+            ) : playingRange && onPlay ? (
+              <View
+                style={[
+                  styles.ringKnob,
+                  {
+                    top: waveTop + rowHeight - PROGRESS_RING_SIZE / 2,
+                    left: center - PROGRESS_RING_SIZE / 2,
+                  },
+                ]}
+              >
+                <ProgressRing
+                  value={played}
+                  accessibilityLabel="Range played"
+                  testID={id('progress')}
+                >
+                  <RoundButton
+                    variant="flat"
+                    selected
+                    announceSelected={false}
+                    icon={PauseFill}
+                    accessibilityLabel="Pause"
+                    onPress={onPlay}
+                    testID={id('play')}
+                  />
+                </ProgressRing>
               </View>
             ) : editable && onPlay ? (
               <View

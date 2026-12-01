@@ -4,7 +4,8 @@ import { Pressable } from 'react-native-gesture-handler';
 import { useHaptics } from '../../hooks/useHaptics';
 import { useThemedStyles } from '../../theme/useTheme';
 import { PauseFill, PlayFill } from './icons';
-import { RoundButton } from './RoundButton';
+import { PROGRESS_RING_SIZE, ProgressRing } from './ProgressRing';
+import { BUTTON_SIZE, RoundButton } from './RoundButton';
 
 /** Wave bars in a comment: 2 wide, space/4 apart, at most 30 (176pt). */
 const BAR_WIDTH = 2;
@@ -21,6 +22,11 @@ export interface CommentBarsProps {
   levels: readonly number[];
   /** Played (fg/primary) or Marked (fg/secondary). */
   tone: 'played' | 'marked';
+  /**
+   * 0–1 through the whole comment: bars playback has passed are Played
+   * whatever the tone.
+   */
+  playedTo?: number;
   rowHeight: number;
 }
 
@@ -28,7 +34,12 @@ export interface CommentBarsProps {
  * A comment's waveform: Figma Wave bars in a row, the newest at the end.
  * Longer comments show their last 30 bars.
  */
-export function CommentBars({ levels, tone, rowHeight }: CommentBarsProps) {
+export function CommentBars({
+  levels,
+  tone,
+  playedTo = 0,
+  rowHeight,
+}: CommentBarsProps) {
   const styles = useThemedStyles(t => ({
     row: {
       flexDirection: 'row',
@@ -44,6 +55,8 @@ export function CommentBars({ levels, tone, rowHeight }: CommentBarsProps) {
     marked: { backgroundColor: t.roles.fgSecondary },
   }));
   const shown = levels.slice(-COMMENT_MAX_BARS);
+  const passed = Math.round(Math.min(1, Math.max(0, playedTo)) * levels.length);
+  const played = Math.max(0, passed - (levels.length - shown.length));
   return (
     <View style={styles.row}>
       {shown.map((level, i) => (
@@ -51,7 +64,7 @@ export function CommentBars({ levels, tone, rowHeight }: CommentBarsProps) {
           key={i}
           style={[
             styles.bar,
-            tone === 'marked' && styles.marked,
+            tone === 'marked' && i >= played && styles.marked,
             {
               height: Math.round(
                 BAR_MIN +
@@ -75,9 +88,14 @@ export interface CommentPillProps {
   selected?: boolean;
   /** Selects the comment. */
   onPress?: () => void;
-  /** Plays the selected comment; the button shows Pause while it plays. */
+  /**
+   * Plays the selected comment. While it plays, the button shows Pause in a
+   * Progress ring and the bars light up as playback passes them.
+   */
   onPlay?: () => void;
   playing?: boolean;
+  /** 0–1, how far the comment has played. */
+  progress?: number;
   /** e.g. "Naomi's comment, 0:36 to 0:46". */
   accessibilityLabel: string;
   style?: StyleProp<ViewStyle>;
@@ -94,6 +112,7 @@ export function CommentPill({
   onPress,
   onPlay,
   playing = false,
+  progress = 0,
   accessibilityLabel,
   style,
   testID,
@@ -116,6 +135,11 @@ export function CommentPill({
     },
     hitBeforePlay: { paddingRight: t.spacing.md },
     play: { marginRight: t.spacing.md },
+    // The ring sits around the button without moving it or the bars.
+    ring: {
+      margin: -(PROGRESS_RING_SIZE - BUTTON_SIZE) / 2,
+      marginRight: t.spacing.md - (PROGRESS_RING_SIZE - BUTTON_SIZE) / 2,
+    },
     // Figma draws the ring outside; the negative margin keeps the stack's
     // rows from shifting when one is selected.
     selected: {
@@ -145,22 +169,40 @@ export function CommentPill({
         <CommentBars
           levels={levels}
           tone={selected ? 'marked' : 'played'}
+          playedTo={playing ? progress : 0}
           rowHeight={selected ? ROW_TALL : ROW_SHORT}
         />
       </Pressable>
       {selected && onPlay ? (
-        <RoundButton
-          variant="flat"
-          selected
-          announceSelected={false}
-          icon={playing ? PauseFill : PlayFill}
-          accessibilityLabel={
-            playing ? 'Pause the comment' : 'Play the comment'
-          }
-          onPress={onPlay}
-          style={styles.play}
-          testID={testID ? `${testID}-play` : undefined}
-        />
+        playing ? (
+          <ProgressRing
+            value={progress}
+            accessibilityLabel="Comment played"
+            style={styles.ring}
+            testID={testID ? `${testID}-progress` : undefined}
+          >
+            <RoundButton
+              variant="flat"
+              selected
+              announceSelected={false}
+              icon={PauseFill}
+              accessibilityLabel="Pause the comment"
+              onPress={onPlay}
+              testID={testID ? `${testID}-play` : undefined}
+            />
+          </ProgressRing>
+        ) : (
+          <RoundButton
+            variant="flat"
+            selected
+            announceSelected={false}
+            icon={PlayFill}
+            accessibilityLabel="Play the comment"
+            onPress={onPlay}
+            style={styles.play}
+            testID={testID ? `${testID}-play` : undefined}
+          />
+        )
       ) : null}
     </View>
   );

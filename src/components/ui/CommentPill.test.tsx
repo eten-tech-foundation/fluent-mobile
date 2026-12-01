@@ -90,6 +90,62 @@ describe('CommentPill', () => {
     expect(screen.getByLabelText('Pause the comment')).toBeTruthy();
   });
 
+  it('rings the Pause with how far it has played, the bars lighting up to there', async () => {
+    await inAccent(
+      <CommentPill
+        levels={LEVELS}
+        selected
+        playing
+        progress={0.5}
+        onPlay={jest.fn()}
+        accessibilityLabel="Naomi's comment"
+        testID="pill"
+      />,
+    );
+    expect(
+      screen.getByLabelText('Comment played').props.accessibilityValue,
+    ).toMatchObject({ now: 50 });
+    const [row] = screen.getByTestId('pill-select').children;
+    const colors =
+      typeof row === 'string'
+        ? []
+        : row.children.map(bar =>
+            typeof bar === 'string'
+              ? bar
+              : StyleSheet.flatten(bar.props.style)?.backgroundColor,
+          );
+    // Halfway through 40 levels is 20, but the pill shows the last 30: the
+    // first 10 shown have played.
+    expect(colors).toEqual([
+      ...Array(10).fill(accent.fgPrimary),
+      ...Array(20).fill(accent.fgSecondary),
+    ]);
+  });
+
+  it('keeps every bar Marked when selected but not playing', async () => {
+    await inAccent(
+      <CommentPill
+        levels={LEVELS}
+        selected
+        progress={0.5}
+        onPlay={jest.fn()}
+        accessibilityLabel="Naomi's comment"
+        testID="pill"
+      />,
+    );
+    const [row] = screen.getByTestId('pill-select').children;
+    const colors =
+      typeof row === 'string'
+        ? []
+        : row.children.map(bar =>
+            typeof bar === 'string'
+              ? bar
+              : StyleSheet.flatten(bar.props.style)?.backgroundColor,
+          );
+    expect(colors).toEqual(Array(30).fill(accent.fgSecondary));
+    expect(screen.queryByLabelText('Comment played')).toBeNull();
+  });
+
   it('shows at most 30 bars, the newest', async () => {
     await inAccent(
       <CommentPill levels={LEVELS} accessibilityLabel="c" testID="pill" />,

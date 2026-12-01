@@ -26,6 +26,13 @@ jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
 }));
 
+let mockReduceMotion = false;
+jest.mock('react-native-reanimated', () => ({
+  __esModule: true,
+  ...jest.requireActual('react-native-reanimated'),
+  useReducedMotion: () => mockReduceMotion,
+}));
+
 const mockHaptics = { press: jest.fn(), tick: jest.fn() };
 jest.mock('../../hooks/useHaptics', () => ({
   useHaptics: () => mockHaptics,
@@ -127,6 +134,10 @@ describe('RangeWaveform', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPreferenceStore();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    mockReduceMotion = false;
   });
 
   it('shows the window and play knob when idle, and plays on the knob', async () => {
@@ -325,12 +336,116 @@ describe('RangeWaveform', () => {
     expect(range.props.accessibilityActions).toEqual([]);
   });
 
-  it('swaps the window for a playhead and a Time chip while playing', async () => {
-    await renderMeasured(<Controlled mode="playing" playhead={33.4} />);
+  it('keeps the window while the range plays, the knob pausing in its ring', async () => {
+    const onPlay = jest.fn();
+    await renderMeasured(
+      <Controlled mode="playingRange" playhead={37.5} onPlay={onPlay} />,
+    );
+    const flat = (id: string) =>
+      StyleSheet.flatten(screen.getByTestId(id).props.style);
 
-    expect(screen.getByTestId('range-playhead')).toBeTruthy();
+    expect(screen.getByTestId('range-window')).toBeTruthy();
+    expect(screen.queryByTestId('range-chip')).toBeNull();
+    // 7.5s into the 10s window at 146: 90pt in. The line reaches 8pt past
+    // the window's top (42) and bottom, under a 10pt head.
+    expect(flat('range-playhead')).toMatchObject({
+      left: 146 + 90 - 5,
+      top: 42 - 5 - 8,
+      height: 68 + 16 + 5,
+    });
+    expect(
+      screen.getByLabelText('Range played').props.accessibilityValue,
+    ).toMatchObject({ now: 75 });
+    await fireEvent.press(screen.getByLabelText('Pause'));
+    expect(onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('plays on under a centered playhead with a Time chip, the window gone', async () => {
+    await renderMeasured(
+      <Controlled mode="playing" playhead={33.4} comments={COMMENTS} />,
+    );
+    const flat = (id: string) =>
+      StyleSheet.flatten(screen.getByTestId(id).props.style);
+
     expect(screen.queryByTestId('range-window')).toBeNull();
+    expect(screen.queryByLabelText('Play the range')).toBeNull();
     expect(screen.getByText('0:33')).toBeTruthy();
+    // The playhead holds at the center (206) and the waveform scrolls under
+    // it: Naomi's marker at 0:10 sits 23.4s left of it.
+    expect(flat('range-playhead').left).toBe(206 - 5);
+    expect(flat('range-marker-a').left).toBeCloseTo(206 - 23.4 * 12);
+    // Bars light from the range's start, 3.4s back, up to the playhead.
+    expect(flat('range-lit').left).toBeCloseTo(206 - 3.4 * 12);
+    expect(flat('range-lit').width).toBeCloseTo(3.4 * 12);
+  });
+
+  describe('handed a range, like an opened comment', () => {
+    const zone = (range: ReviewRange) => (
+      <UiVersionOverride value="next">
+        <RangeWaveform
+          levels={LEVELS}
+          duration={DURATION}
+          range={range}
+          onRangeChange={jest.fn()}
+          comments={[COMMENTS[0]]}
+          testID="range"
+        />
+      </UiVersionOverride>
+    );
+    // The window stays centered at 146; the strip moves under it, so
+    // Naomi's marker at 0:10 sits at 146 + (10 - start) * 12.
+    const markerAt = (start: number) => 146 + (10 - start) * 12;
+    const marker = () =>
+      StyleSheet.flatten(screen.getByTestId('range-marker-a').props.style)
+        ?.left as number;
+    const renderAt = async (range: ReviewRange) => {
+      const view = await render(zone(range));
+      await fireEvent(screen.getByTestId('range'), 'layout', {
+        nativeEvent: { layout: { width: 412, height: 166, x: 0, y: 0 } },
+      });
+      return view;
+    };
+
+    it('eases there', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await renderAt({ start: 30, end: 40 });
+      expect(marker()).toBe(markerAt(30));
+
+      await rerender(zone({ start: 60, end: 70 }));
+      await act(() => jest.advanceTimersByTime(100));
+      expect(marker()).toBeLessThan(markerAt(30));
+      expect(marker()).toBeGreaterThan(markerAt(60));
+      await act(() => jest.advanceTimersByTime(400));
+      expect(marker()).toBe(markerAt(60));
+    });
+
+    it('turns to a new range from wherever the last ease got to', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await renderAt({ start: 30, end: 40 });
+      await rerender(zone({ start: 60, end: 70 }));
+      await act(() => jest.advanceTimersByTime(100));
+      const between = marker();
+
+      await rerender(zone({ start: 90, end: 100 }));
+      await act(() => jest.advanceTimersByTime(16));
+      expect(marker()).toBeLessThanOrEqual(between);
+      await act(() => jest.advanceTimersByTime(500));
+      expect(marker()).toBe(markerAt(90));
+    });
+
+    it('lands at once with reduced motion', async () => {
+      mockReduceMotion = true;
+      const { rerender } = await renderAt({ start: 30, end: 40 });
+      await rerender(zone({ start: 60, end: 70 }));
+      expect(marker()).toBe(markerAt(60));
+    });
+
+    it('reads the range it was handed to TalkBack', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await renderAt({ start: 30, end: 40 });
+      await rerender(zone({ start: 60, end: 70 }));
+      expect(screen.getByLabelText('Range 1:00 to 1:10 of 2:00')).toBeTruthy();
+    });
   });
 
   it('selects a comment from its marker', async () => {

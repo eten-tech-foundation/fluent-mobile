@@ -192,6 +192,11 @@ describe('RoundButton', () => {
       StyleSheet.flatten(screen.getByTestId('b-raised').props.style)
         .backgroundColor,
     ).toBe(accent.surfaceInverse);
+    // Pressed, it sinks to surface/inverse-muted, which the icon still reads on.
+    expect(
+      StyleSheet.flatten(screen.getByTestId('b-sunken').props.style)
+        .backgroundColor,
+    ).toBe(accent.surfaceInverseMuted);
     expect(screen.getByTestId('round-icon')).toHaveTextContent(
       accent.fgOnInverse,
     );

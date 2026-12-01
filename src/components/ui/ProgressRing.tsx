@@ -11,9 +11,9 @@ import Svg, { Circle } from 'react-native-svg';
 import { useTheme, useThemedStyles } from '../../theme/useTheme';
 
 /** Figma Progress ring: 56pt, 3pt ring, wrapping a 48pt Round button. */
-const RING_SIZE = 56;
+export const PROGRESS_RING_SIZE = 56;
 const RING_WIDTH = 3;
-const RADIUS = (RING_SIZE - RING_WIDTH) / 2;
+const RADIUS = (PROGRESS_RING_SIZE - RING_WIDTH) / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -43,8 +43,8 @@ export function ProgressRing({
   const theme = useTheme();
   const styles = useThemedStyles(() => ({
     ring: {
-      width: RING_SIZE,
-      height: RING_SIZE,
+      width: PROGRESS_RING_SIZE,
+      height: PROGRESS_RING_SIZE,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -54,8 +54,8 @@ export function ProgressRing({
       position: 'absolute',
       top: 0,
       left: 0,
-      width: RING_SIZE,
-      height: RING_SIZE,
+      width: PROGRESS_RING_SIZE,
+      height: PROGRESS_RING_SIZE,
     },
   }));
 
@@ -92,21 +92,21 @@ export function ProgressRing({
       >
         {clamped > 0 ? (
           <Svg
-            width={RING_SIZE}
-            height={RING_SIZE}
+            width={PROGRESS_RING_SIZE}
+            height={PROGRESS_RING_SIZE}
             testID={testID ? `${testID}-arc` : undefined}
           >
             <Circle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
+              cx={PROGRESS_RING_SIZE / 2}
+              cy={PROGRESS_RING_SIZE / 2}
               r={RADIUS}
               stroke={theme.roles.fgInactive}
               strokeWidth={RING_WIDTH}
               fill="none"
             />
             <AnimatedCircle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
+              cx={PROGRESS_RING_SIZE / 2}
+              cy={PROGRESS_RING_SIZE / 2}
               r={RADIUS}
               stroke={theme.roles.accentPrimary}
               strokeWidth={RING_WIDTH}
@@ -114,7 +114,7 @@ export function ProgressRing({
               strokeDasharray={`${CIRCUMFERENCE} ${CIRCUMFERENCE}`}
               animatedProps={arcProps}
               rotation={-90}
-              origin={`${RING_SIZE / 2}, ${RING_SIZE / 2}`}
+              origin={`${PROGRESS_RING_SIZE / 2}, ${PROGRESS_RING_SIZE / 2}`}
             />
           </Svg>
         ) : null}

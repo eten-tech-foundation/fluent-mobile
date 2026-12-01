@@ -116,6 +116,9 @@ function RoundButtonBody({
     flatRaised: { backgroundColor: t.roles.surfaceDefault },
     flatSunken: { backgroundColor: t.roles.surfaceSunken },
     selectedRaised: { backgroundColor: t.roles.surfaceInverse },
+    // Pressed, Selected keeps its fg/on-inverse icon readable, as the
+    // Dialog's inverse button does.
+    selectedSunken: { backgroundColor: t.roles.surfaceInverseMuted },
     rim: {
       position: 'absolute',
       top: -t.spacing.xxs,
@@ -164,7 +167,12 @@ function RoundButtonBody({
         />
       ) : null}
       <Animated.View
-        style={[styles.face, soft ? styles.softSunken : styles.flatSunken]}
+        style={[
+          styles.face,
+          soft ? styles.softSunken : styles.flatSunken,
+          selected && styles.selectedSunken,
+        ]}
+        testID={testID ? `${testID}-sunken` : undefined}
       />
       <Animated.View
         style={[
