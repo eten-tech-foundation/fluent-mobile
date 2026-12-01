@@ -139,7 +139,7 @@ describe('verse-detail links', () => {
       recoverVerse: '23',
     });
     if (classified.kind !== 'recover') throw new Error('expected recover');
-    mockNames.mockResolvedValueOnce(null);
+    mockNames.mockRejectedValueOnce(new Error('db'));
 
     await expect(openVerseDetailRecovery(classified)).resolves.toEqual({
       kind: 'unread',

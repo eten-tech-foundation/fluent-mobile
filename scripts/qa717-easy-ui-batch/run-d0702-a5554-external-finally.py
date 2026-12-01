@@ -441,7 +441,6 @@ def dump_nodes(bridge: Bridge, label: str) -> list[dict[str, str]]:
 
 SETTINGS_SCREEN_IDS = (
     "settings-prepare-offline",
-    "settings-ui-version",
     "settings-drafting-unit-verse",
     "settings-drafting-unit-pericope",
 )
