@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useId } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
-import Svg, { Circle, ClipPath, Defs, G, Path, Rect } from 'react-native-svg';
+import Svg, { ClipPath, Defs, G, Path, Rect } from 'react-native-svg';
 import { useTheme, useThemedStyles } from '../../theme/useTheme';
 import { BEAM_SIZE, beamFace, inkFor } from './beamFace';
 
@@ -9,20 +9,12 @@ const BASE_SIZE = 48;
 /** Ring widths at the base size (Figma Avatar description). */
 const GAP_RING = 2;
 const STATE_RING = 2;
-/** Playback: a 3pt ring, 3pt outside the face, at every size. */
-const PLAYBACK_RING = 3;
-const PLAYBACK_OFFSET = 3;
 /** Eyes and mouth stroke in the 36-unit face box, matched to Figma. */
 const EYE_WIDTH = 2;
 const EYE_HEIGHT = 2.8;
 const MOUTH_STROKE = 1.4;
 
-export type ReviewerAvatarRing =
-  | 'none'
-  | 'gap'
-  | 'selected'
-  | 'recording'
-  | 'playback';
+export type ReviewerAvatarRing = 'none' | 'gap' | 'selected' | 'recording';
 
 /**
  * The reviewers in a session, in turn order. Inside it, a reviewer's color
@@ -42,12 +34,9 @@ export interface ReviewerAvatarProps {
   /**
    * Gap: a bg/default ring, for avatars that overlap others or sit on a
    * marker. Selected and Recording add a fg/primary or accent/comment ring
-   * outside it. Playback draws a track with a progress arc, for the person
-   * whose comment is playing.
+   * outside it.
    */
   ring?: ReviewerAvatarRing;
-  /** 0–1, for `ring="playback"`. Fills clockwise from 12 o'clock. */
-  playbackProgress?: number;
   /** Omit when a row or marker around it already names the person. */
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
@@ -62,7 +51,6 @@ export function ReviewerAvatar({
   name,
   size = BASE_SIZE,
   ring = 'none',
-  playbackProgress = 0,
   accessibilityLabel,
   style,
   testID,
@@ -75,7 +63,6 @@ export function ReviewerAvatar({
     gap: { backgroundColor: t.roles.bgDefault },
     selected: { backgroundColor: t.roles.fgPrimary },
     recording: { backgroundColor: t.roles.accentComment },
-    playback: { position: 'absolute' },
   }));
 
   const turn = useContext(ReviewerTurnOrder).indexOf(name);
@@ -86,7 +73,7 @@ export function ReviewerAvatar({
     theme.avatar.inkOnDark,
   );
   const scale = size / BASE_SIZE;
-  const gap = ring === 'none' || ring === 'playback' ? 0 : GAP_RING * scale;
+  const gap = ring === 'none' ? 0 : GAP_RING * scale;
   const outer =
     ring === 'selected' || ring === 'recording' ? STATE_RING * scale : 0;
   const disc = (inset: number) => ({
@@ -95,10 +82,6 @@ export function ReviewerAvatar({
     width: size + inset * 2,
     height: size + inset * 2,
   });
-  const playbackRadius = size / 2 + PLAYBACK_OFFSET + PLAYBACK_RING / 2;
-  const playbackBox = (playbackRadius + PLAYBACK_RING / 2) * 2;
-  const circumference = 2 * Math.PI * playbackRadius;
-  const progress = Math.min(1, Math.max(0, playbackProgress));
 
   return (
     <View
@@ -186,42 +169,6 @@ export function ReviewerAvatar({
           </G>
         </G>
       </Svg>
-      {ring === 'playback' ? (
-        <Svg
-          width={playbackBox}
-          height={playbackBox}
-          style={[
-            styles.playback,
-            {
-              top: size / 2 - playbackBox / 2,
-              left: size / 2 - playbackBox / 2,
-            },
-          ]}
-          testID={testID ? `${testID}-playback` : undefined}
-        >
-          <Circle
-            cx={playbackBox / 2}
-            cy={playbackBox / 2}
-            r={playbackRadius}
-            stroke={theme.roles.fgPrimary}
-            strokeOpacity={theme.opacity[32]}
-            strokeWidth={PLAYBACK_RING}
-            fill="none"
-          />
-          <Circle
-            cx={playbackBox / 2}
-            cy={playbackBox / 2}
-            r={playbackRadius}
-            stroke={theme.roles.fgPrimary}
-            strokeWidth={PLAYBACK_RING}
-            strokeLinecap="round"
-            strokeDasharray={`${circumference} ${circumference}`}
-            strokeDashoffset={circumference * (1 - progress)}
-            fill="none"
-            transform={`rotate(-90 ${playbackBox / 2} ${playbackBox / 2})`}
-          />
-        </Svg>
-      ) : null}
     </View>
   );
 }

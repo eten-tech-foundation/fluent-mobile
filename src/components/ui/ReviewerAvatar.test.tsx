@@ -29,7 +29,6 @@ function renderAvatar(ring: ReviewerAvatarRing, label?: string) {
           name="Naomi"
           size={48}
           ring={ring}
-          playbackProgress={0.5}
           accessibilityLabel={label}
           testID="face"
         />
@@ -173,11 +172,5 @@ describe('ReviewerAvatar', () => {
     await render(face('Amani'));
     expect(tree()).toContain(fill(ink));
     expect(tree()).not.toContain(fill(inkOnDark));
-  });
-
-  it('draws a progress ring for Playback', async () => {
-    await renderAvatar('playback');
-    expect(screen.getByTestId('face-playback', HIDDEN)).toBeTruthy();
-    expect(screen.queryByTestId('face-gap', HIDDEN)).toBeNull();
   });
 });
