@@ -7,9 +7,9 @@ import { hrefs } from './hrefs';
  * session: the key, the verse it was paused on and the capture's unit. The
  * passage page records under those, not under today's drafting unit or where
  * the passage now starts, so nothing here reads pericopes or the setting
- * (#914). `missing` is a marker or chapter that is gone. `unread` is a names
- * read that failed, which is not the same as the chapter being gone: Resume
- * can try again and still open this session. `stale` means the account
+ * (#914). `missing` is a marker, chapter, or names row that is gone.
+ * `unread` is a read that failed, which is not the same as it being gone:
+ * Resume can try again and still open this session. `stale` means the account
  * changed while the read was in flight, so the result must not be opened.
  */
 export type RecoveryResolution =
@@ -39,15 +39,25 @@ export async function resolveRecoveryHref(
   ) {
     return { status: 'missing' };
   }
-  const assignment = await getChapterAssignmentById(chapterAssignmentId);
+  let assignment;
+  try {
+    assignment = await getChapterAssignmentById(chapterAssignmentId);
+  } catch {
+    return isCurrent() ? { status: 'unread' } : { status: 'stale' };
+  }
   if (!isCurrent()) return { status: 'stale' };
   if (!assignment) return { status: 'missing' };
   const chapterName = `${assignment.bookName ?? ''} ${
     assignment.chapterNumber
   }`.trim();
-  const names = await getChapterRouteNames(chapterAssignmentId);
+  let names;
+  try {
+    names = await getChapterRouteNames(chapterAssignmentId);
+  } catch {
+    return isCurrent() ? { status: 'unread' } : { status: 'stale' };
+  }
   if (!isCurrent()) return { status: 'stale' };
-  if (!names) return { status: 'unread' };
+  if (!names) return { status: 'missing' };
   return {
     status: 'open',
     href: hrefs.passage({

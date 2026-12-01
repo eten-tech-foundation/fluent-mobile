@@ -8,6 +8,7 @@ import {
   classifyVerseDetailLink,
   openVerseDetailRecovery,
   type VerseDetailLinkParams,
+  type VerseDetailRecovery,
   type VerseDetailRecoveryResult,
 } from '../../../navigation/verseDetailLink';
 import { useTheme, useThemedStyles } from '../../../theme/useTheme';
@@ -25,6 +26,15 @@ const SAFE_COPY: Record<SafeKind, string> = {
 function paramText(value: string | string[] | undefined): string {
   return parseOptionalString(value) ?? '';
 }
+
+function recoveryLinkKey(link: VerseDetailRecovery): string {
+  return `${link.chapterId}:${link.verse}:${link.sessionKey}`;
+}
+
+type StoredRecovery = {
+  linkKey: string;
+  result: VerseDetailRecoveryResult;
+};
 
 /**
  * Existing verse-detail URLs. A saved recovery link redirects to the Next
@@ -49,29 +59,29 @@ export default function VerseDetailRoute() {
     [chapterId, chapterName, recoverSessionKey, recoverVerse],
   );
   const [attempt, setAttempt] = useState(0);
-  const [recovery, setRecovery] = useState<VerseDetailRecoveryResult | null>(
-    null,
-  );
+  const [recovery, setRecovery] = useState<StoredRecovery | null>(null);
 
   useEffect(() => {
     if (classified.kind !== 'recover') return;
+    const linkKey = recoveryLinkKey(classified);
     const userId = parseUserId();
     let cancelled = false;
     setRecovery(null);
     void openVerseDetailRecovery(classified, () => parseUserId() === userId)
       .then(next => {
         if (cancelled) return;
-        if (parseUserId() !== userId) {
-          setRecovery({ kind: 'stale' });
-          return;
-        }
-        setRecovery(next);
+        setRecovery({
+          linkKey,
+          result: parseUserId() !== userId ? { kind: 'stale' } : next,
+        });
       })
       .catch(() => {
         if (cancelled) return;
-        setRecovery(
-          parseUserId() !== userId ? { kind: 'stale' } : { kind: 'unread' },
-        );
+        setRecovery({
+          linkKey,
+          result:
+            parseUserId() !== userId ? { kind: 'stale' } : { kind: 'unread' },
+        });
       });
     return () => {
       cancelled = true;
@@ -80,13 +90,19 @@ export default function VerseDetailRoute() {
 
   if (classified.kind === 'classic') return <DraftingScreen />;
   if (classified.kind === 'invalid') return <SafeLink kind="invalid" />;
-  if (recovery === null) return <PendingLink />;
-  if (recovery.kind === 'passage') return <Redirect href={recovery.href} />;
+  const opened =
+    recovery !== null &&
+    classified.kind === 'recover' &&
+    recovery.linkKey === recoveryLinkKey(classified)
+      ? recovery.result
+      : null;
+  if (opened === null) return <PendingLink />;
+  if (opened.kind === 'passage') return <Redirect href={opened.href} />;
   return (
     <SafeLink
-      kind={recovery.kind}
+      kind={opened.kind}
       onRetry={
-        recovery.kind === 'unread' || recovery.kind === 'stale'
+        opened.kind === 'unread' || opened.kind === 'stale'
           ? () => setAttempt(value => value + 1)
           : undefined
       }

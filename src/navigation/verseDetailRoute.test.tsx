@@ -135,47 +135,61 @@ describe('verse-detail route', () => {
     expect(screen.queryByText('Redirect /(app)/(stack)/passage')).toBeNull();
   });
 
-  it('ignores a recovery that resolves after the route is gone', async () => {
+  it('ignores a recovery that resolves after that link is gone', async () => {
     mockParams = {
       chapterId: '5',
       recoverSessionKey: '5:23',
       recoverVerse: '23',
     };
-    let release: (value: unknown) => void = () => {};
+    const release: Array<(value: unknown) => void> = [];
     mockResolve.mockImplementation(
       () =>
         new Promise(resolve => {
-          release = resolve;
+          release.push(resolve);
         }),
     );
     const view = await render(<VerseDetailRoute />);
-    await view.unmount();
+    expect(screen.getByTestId('verse-detail-pending')).toBeTruthy();
+
+    mockParams = {
+      chapterId: '5',
+      recoverSessionKey: '5:24',
+      recoverVerse: '24',
+    };
+    await view.rerender(<VerseDetailRoute />);
+    expect(screen.getByTestId('verse-detail-pending')).toBeTruthy();
+
     await act(async () => {
-      release({ status: 'open', href: passage });
+      release[0]?.({ status: 'open', href: passage });
     });
+
+    expect(screen.getByTestId('verse-detail-pending')).toBeTruthy();
     expect(screen.queryByText('Redirect /(app)/(stack)/passage')).toBeNull();
   });
 
   it.each([
-    ['invalid', { chapterId: 'nope' }, "This link isn't valid."],
+    ['invalid', { chapterId: 'nope' }, "This link isn't valid.", false],
     [
       'missing',
       { chapterId: '5', recoverSessionKey: '5:23', recoverVerse: '23' },
       "This couldn't be found.",
+      false,
     ],
     [
       'unread',
       { chapterId: '5', recoverSessionKey: '5:23', recoverVerse: '23' },
       "This couldn't be opened. Try again.",
+      true,
     ],
     [
       'stale',
       { chapterId: '5', recoverSessionKey: '5:23', recoverVerse: '23' },
       "This link didn't open. Try again.",
+      true,
     ],
   ] as const)(
     'shows a %s link without throwing',
-    async (kind, params, copy) => {
+    async (kind, params, copy, retry) => {
       mockParams = { ...params };
       if (kind !== 'invalid') {
         mockResolve.mockResolvedValue({ status: kind });
@@ -185,6 +199,7 @@ describe('verse-detail route', () => {
       expect(screen.getByText(copy)).toBeTruthy();
       expect(screen.queryByText('Classic drafting')).toBeNull();
       expect(screen.queryByText(/Redirect/)).toBeNull();
+      expect(screen.queryByTestId('verse-detail-retry') !== null).toBe(retry);
     },
   );
 
