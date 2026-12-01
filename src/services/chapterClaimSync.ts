@@ -177,7 +177,16 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
       continue;
     }
 
-    const assignment = await getChapterAssignmentById(row.chapterAssignmentId);
+    let assignment;
+    try {
+      assignment = await getChapterAssignmentById(row.chapterAssignmentId);
+    } catch (error) {
+      log.error('Failed to read chapter assignment while reconciling claims', {
+        error,
+        chapterAssignmentId: row.chapterAssignmentId,
+      });
+      continue;
+    }
     const assignee = assignment?.assignedUserId;
     if (
       assignee === null ||

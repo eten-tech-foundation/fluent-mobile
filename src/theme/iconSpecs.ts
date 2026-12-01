@@ -36,9 +36,6 @@ export const iconSizes = {
   recordPrimaryGlyph: 30,
 } as const;
 
-/** Phase icon stroke (`strokeWidth="1.75"` in mock). */
-export const phaseIconStrokeWidth = 1.75;
-
 /** White wordmark dimensions (mock: h-10, aspect from SVG viewBox). */
 export const logoSize = {
   height: 40,
