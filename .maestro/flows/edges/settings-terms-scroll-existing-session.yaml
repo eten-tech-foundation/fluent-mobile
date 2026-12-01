@@ -13,6 +13,8 @@ tags:
 ---
 - assertNotVisible:
     id: 'login-email-input'
+# The previous journey may have left Prepare for Offline or Passage open.
+- runFlow: ../../shared/nav/goto-home.yaml
 - assertVisible:
     id: 'home-header'
 - tapOn:

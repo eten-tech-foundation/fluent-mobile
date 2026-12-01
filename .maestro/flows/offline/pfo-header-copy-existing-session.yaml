@@ -19,6 +19,8 @@ tags:
       MAESTRO_PFO_SELECTOR_PHASE: setup
 - assertTrue: ${typeof output.fixtureProjectId === 'string' && /^[1-9][0-9]*$/.test(output.fixtureProjectId)}
 - assertTrue: ${typeof output.projectRowIdRe === 'string' && output.projectRowIdRe.length > 0}
+# The previous journey may have left Passage or Book open.
+- runFlow: ../../shared/nav/goto-home.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:
@@ -39,6 +41,13 @@ tags:
     text: '^Console Error$'
 - assertNotVisible:
     text: '^.*\[HTTP\].*API error.*$'
+# The signed-in account has more projects than fit on screen.
+- scrollUntilVisible:
+    element:
+      id: ${output.projectRowIdRe}
+    direction: DOWN
+    timeout: 60000
+    visibilityPercentage: 50
 - assertVisible:
     id: ${output.projectRowIdRe}
 - assertVisible:
