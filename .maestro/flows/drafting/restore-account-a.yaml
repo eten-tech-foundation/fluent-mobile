@@ -1,5 +1,9 @@
 # Return the device session to Account A after an observer run.
+# Tagged accounts so the default maestro:test lane does not run this
+# alone and switch the signed-in account. tabs-existing-session calls it.
 appId: com.eten.fluent
+tags:
+  - accounts
 ---
 - runFlow: ../../shared/nav/open-drawer.yaml
 - tapOn: ${MAESTRO_EMAIL}

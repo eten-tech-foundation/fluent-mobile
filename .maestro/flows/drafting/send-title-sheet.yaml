@@ -60,13 +60,13 @@ tags:
           timeout: 15000
       - tapOn:
           id: 'passage-key-eject'
+      # Play stays disabled while the take is saving. A fan id also matches
+      # the dashed placeholder, so the enabled Play key is the saved take.
       - extendedWaitUntil:
           visible:
-            id: 'passage-fan-p?[0-9]+'
+            id: 'passage-key-play'
+            enabled: true
           timeout: 30000
-      - assertVisible:
-          id: 'passage-key-play'
-          enabled: true
       - tapOn:
           text: '^Record mode$'
       - extendedWaitUntil:
@@ -88,13 +88,13 @@ tags:
     timeout: 15000
 - tapOn:
     id: 'passage-key-eject'
+# Play stays disabled while the take is saving. A fan id also matches the
+# dashed placeholder, so the enabled Play key is the saved-take signal.
 - extendedWaitUntil:
     visible:
-      id: 'passage-fan-p?[0-9]+'
+      id: 'passage-key-play'
+      enabled: true
     timeout: 30000
-- assertVisible:
-    id: 'passage-key-play'
-    enabled: true
 - back
 - runFlow:
     when:

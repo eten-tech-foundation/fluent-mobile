@@ -1012,8 +1012,15 @@ async function verify(existingCtx) {
       conflict: 'MAESTRO_FIXTURE_CONFLICT_CHAPTER_ID',
       openPeerCheck: 'MAESTRO_FIXTURE_OPEN_PEER_CHECK_CHAPTER_ID',
     }[role];
+    // seed --verify still holds the pre-seed env. The ownership shell exports
+    // the new chapter ids only after this process exits. A rotated claim
+    // would fail here on the old id. A later standalone verify still checks.
     const envChapterId = chapterEnv ? optionalEnv(chapterEnv) : '';
-    if (envChapterId && Number(envChapterId) !== Number(row.id)) {
+    if (
+      !existingCtx &&
+      envChapterId &&
+      Number(envChapterId) !== Number(row.id)
+    ) {
       errors.push(
         `role ${role} ("${label}"): id=${row.id}, ${chapterEnv}=${envChapterId}`,
       );

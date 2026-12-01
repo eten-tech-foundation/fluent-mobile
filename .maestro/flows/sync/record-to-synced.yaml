@@ -1,7 +1,7 @@
 # Record a take, open Sync, wait until the upload path settles.
 # Next auto-starts the upload after eject. Sync Now is optional because it
-# may already be gone. passage-key-play stays mounted in record mode while
-# disabled, so the take is the fan chip plus Play enabled. Settled means
+# may already be gone. A fan id also matches the dashed placeholder, so the
+# saved take is Play enabled. Settled means
 # the Sync title "Online · all synced".
 # Mutating: requires MAESTRO_FIXTURE_CHAPTER_ID on an allowlisted project.
 # fixture-blocked keeps default lanes from running this without that fixture.
@@ -45,14 +45,13 @@ tags:
     enabled: true
 - tapOn:
     id: 'passage-key-eject'
-# Verse takes are passage-fan-N. A whole-passage take is passage-fan-pN.
+# Play stays disabled while the take is saving. A fan id also matches the
+# dashed placeholder, so the enabled Play key is the saved-take signal.
 - extendedWaitUntil:
     visible:
-      id: 'passage-fan-p?[0-9]+'
+      id: 'passage-key-play'
+      enabled: true
     timeout: 30000
-- assertVisible:
-    id: 'passage-key-play'
-    enabled: true
 - runFlow: ../../shared/nav/goto-home.yaml
 - runFlow: ../../shared/nav/goto-sync.yaml
 - runFlow:
