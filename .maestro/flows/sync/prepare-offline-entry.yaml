@@ -12,6 +12,8 @@ tags:
       id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+# Home can show before sync writes projects. The picker reads SQLite.
+- runFlow: ../../shared/nav/sync-now-and-return.yaml
 - runFlow: ../../shared/nav/goto-settings.yaml
 - scrollUntilVisible:
     element:
