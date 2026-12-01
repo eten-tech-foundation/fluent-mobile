@@ -248,6 +248,7 @@ Mac `localhost` / IPv6. See [maestro.md](../../guides/maestro.md).
 
 ```bash
 ANDROID_SERIAL=emulator-5554 npm run maestro:android:up
+# Keep this running in its own terminal. It stays in the foreground.
 REACT_NATIVE_PACKAGER_HOSTNAME=10.0.2.2 npm run maestro:metro
 # smallest:
 npm run maestro:test:harness
@@ -394,7 +395,7 @@ Fill allowlisted labels; do not mutate shared fixtures.
 
 ### Done when (from the ticket)
 
-- [x] Every retired Legacy journey assertion has a Next replacement or a ticket-level waiver with follow-up — replacements are in YAML; Blocked rows have follow-ups above; no silent deletes. Dropped/weakened asserts (fixed or still honest-fail): exact `'Yours'` (now `chapterMeta` regex), unscoped `book-passage-.*`, `open-my-work-chapter` overwriting resources fixture ids, bible-verse tap on non-pressable `passage-script-verse-*`, `images-fullscreen` asserting `passage-image-.*` already on screen, `home-empty\|home-header` on Account B, C-0051/D-0702 Legacy drawer ids. Still skip-green until waived or reworked: `mic-denied` optional `passage-record`. `take-view-toggle` no longer treats Review as optional; the hard check is `take-view-existing-session`
+- [x] Every retired Legacy journey assertion has a Next replacement or a ticket-level waiver with follow-up — replacements are in YAML; Blocked rows have follow-ups above; no silent deletes. Dropped/weakened asserts (fixed or still honest-fail): exact `'Yours'` (now `chapterMeta` regex), unscoped `book-passage-.*`, `open-my-work-chapter` overwriting resources fixture ids, bible-verse tap on non-pressable `passage-script-verse-*`, `images-fullscreen` asserting `passage-image-.*` already on screen, `home-empty\|home-header` on Account B, C-0051/D-0702 Legacy drawer ids. `mic-denied` presses the enabled Record key and asserts the microphone alert. `take-view-toggle` no longer treats Review as optional; the hard check is `take-view-existing-session`
 - [ ] Next smoke path: auth/restore, Home/Book, capture/recovery/review/delete-undo, all-owner review, resources, Observer, Send, later-stage — **partial**. Pass: auth, Home/Book, capture leave guard, resources smoke. Blocked: Observer, Send, all-owner review (`take-view-existing-session`), delete-drag. Missing YAML: kill-recovery (#914). No ticket-level waivers
 - [ ] Offline content, pending transfers, account switch, and role/read-only stay tested through Next entry points — PFO entry, record-to-synced, multi-account, login-offline Pass. Ownership/read-only existing-session still Blocked on empty env. C-0051/D-0702 YAML retargeted at Next accounts sheet; device pending dedicated session
 - [ ] Required journeys never depend on classic tabs or a switch into Legacy, and do not pass by skipping unavailable controls — remaining skip-green listed under the first item

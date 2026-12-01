@@ -14,6 +14,39 @@ tags:
       id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+# Sync can apply a remote pericope preference. Set Verse after that sync,
+# and require the choice to still be selected before opening the chapter.
+- runFlow: ../../shared/nav/sync-now-and-return.yaml
+- runFlow: ../../shared/nav/goto-settings.yaml
+- scrollUntilVisible:
+    element:
+      id: 'settings-drafting-unit-verse'
+    direction: DOWN
+    timeout: 20000
+- tapOn:
+    id: 'settings-drafting-unit-verse'
+- assertVisible:
+    id: 'settings-drafting-unit-verse'
+    selected: true
+- back
+- extendedWaitUntil:
+    visible:
+      id: 'home-header'
+    timeout: 30000
+- runFlow: ../../shared/nav/goto-settings.yaml
+- scrollUntilVisible:
+    element:
+      id: 'settings-drafting-unit-verse'
+    direction: DOWN
+    timeout: 20000
+- assertVisible:
+    id: 'settings-drafting-unit-verse'
+    selected: true
+- back
+- extendedWaitUntil:
+    visible:
+      id: 'home-header'
+    timeout: 30000
 - runFlow: ../../shared/nav/open-any-chapter.yaml
 - assertVisible:
     id: 'passage-header'

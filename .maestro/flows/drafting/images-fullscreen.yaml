@@ -1,7 +1,7 @@
 # Images grow in the Next resources card (passage-image-*-zoom), not Legacy
 # images-maps-maximize. A single-book gallery titles the section "Chapter N",
 # while the cover eyebrow is "Psalms N". Next up only lists five chapters,
-# so this opens the book by project name and pins the row by assignment id.
+# so this opens the book by milestone id and pins the row by assignment id.
 # Requires MAESTRO_FIXTURE_CHAPTER_ID + MAESTRO_FIXTURE_MINE_LABEL.
 # fixture-blocked keeps default lanes from selecting this without that id.
 appId: com.eten.fluent

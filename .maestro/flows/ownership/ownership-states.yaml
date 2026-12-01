@@ -1,8 +1,8 @@
 # Ownership UI: mine / other / unassigned on the Next book page (#574).
 # Next map: chapter-row + chapter-ownership-* → book-chapter-*-meta
 # ("Yours" / "Someone else's" / "Unassigned"); record-taken-warning →
-# passage-notices-taken. Requires MAESTRO_FIXTURE_PROJECT_NAME plus
-# MINE / OTHER / UNASSIGNED chapter assignment ids.
+# passage-notices-taken. Requires MAESTRO_FIXTURE_PROJECT_NAME,
+# MAESTRO_FIXTURE_MILESTONE_ID, plus MINE / OTHER / UNASSIGNED chapter ids.
 appId: com.eten.fluent
 tags:
   - ownership
@@ -14,31 +14,7 @@ tags:
       id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
-- scrollUntilVisible:
-    element:
-      text: '.*${MAESTRO_FIXTURE_PROJECT_NAME}.*'
-    direction: DOWN
-    timeout: 60000
-    visibilityPercentage: 50
-- tapOn:
-    text: '.*${MAESTRO_FIXTURE_PROJECT_NAME}.*'
-- runFlow:
-    when:
-      visible:
-        id: 'passage-header'
-    commands:
-      - tapOn:
-          id: 'passage-title'
-      - extendedWaitUntil:
-          visible:
-            id: 'passage-title-sheet'
-          timeout: 15000
-      - tapOn:
-          id: 'passage-book'
-- extendedWaitUntil:
-    visible:
-      id: 'book-header'
-    timeout: 60000
+- runFlow: ../../shared/nav/open-fixture-book.yaml
 - repeat:
     times: 12
     commands:

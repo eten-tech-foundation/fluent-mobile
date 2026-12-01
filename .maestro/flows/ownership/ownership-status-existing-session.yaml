@@ -7,6 +7,7 @@
 #
 # Required env (fail if absent/invalid — no skip/auth fallback):
 # - MAESTRO_FIXTURE_PROJECT_NAME
+# - MAESTRO_FIXTURE_MILESTONE_ID (project unit id of the book card)
 # - MAESTRO_FIXTURE_CHAPTER_LABEL
 # - MAESTRO_EXPECT_OWNERSHIP = mine | other | unassigned | conflict
 #
@@ -47,31 +48,7 @@ tags:
 - assertVisible:
     id: 'home-header'
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
-- scrollUntilVisible:
-    element:
-      text: '.+${output.projectNameOnHome}.+'
-    direction: DOWN
-    timeout: 60000
-    visibilityPercentage: 50
-- tapOn:
-    text: '.+${output.projectNameOnHome}.+'
-- runFlow:
-    when:
-      visible:
-        id: 'passage-header'
-    commands:
-      - tapOn:
-          id: 'passage-title'
-      - extendedWaitUntil:
-          visible:
-            id: 'passage-title-sheet'
-          timeout: 15000
-      - tapOn:
-          id: 'passage-book'
-- extendedWaitUntil:
-    visible:
-      id: 'book-header'
-    timeout: 60000
+- runFlow: ../../shared/nav/open-fixture-book.yaml
 - repeat:
     times: 12
     commands:

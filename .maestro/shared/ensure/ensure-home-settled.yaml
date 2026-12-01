@@ -25,6 +25,12 @@ appId: com.eten.fluent
     notVisible:
       id: 'home-chapters-loading'
     timeout: 120000
+# Home can push Prepare for Offline after the header has already appeared.
+- runFlow: ensure-no-modal.yaml
+- extendedWaitUntil:
+    visible:
+      id: 'home-header'
+    timeout: 30000
 - assertVisible:
     id: 'home-header'
 - assertVisible:

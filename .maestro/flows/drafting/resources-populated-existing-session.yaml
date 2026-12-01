@@ -80,6 +80,16 @@ tags:
           visible:
             id: 'passage-player'
           timeout: 15000
+      # The verse row starts source playback. Pause it before the questions
+      # step, or a later timed verse can move the recorder place.
+      - extendedWaitUntil:
+          visible: 'Pause source audio'
+          timeout: 15000
+      - tapOn:
+          id: 'passage-key-listen'
+      - extendedWaitUntil:
+          notVisible: 'Pause source audio'
+          timeout: 10000
       - back
       - runFlow:
           when:

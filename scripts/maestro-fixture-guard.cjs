@@ -661,11 +661,11 @@ function evaluateChapterPreflight({
     if (pinned) needingChapter.push(flow.path);
     if (!tags.includes('mutating')) continue;
     mutating.push(flow.path);
-    if (pinned) continue;
     if (tags.includes(PFO_DOWNLOAD_TAG)) {
       pfoDownloadFlows.push(flow);
       continue;
     }
+    if (pinned) continue;
     unpinned.push(flow.path);
   }
   if (unpinned.length > 0) {

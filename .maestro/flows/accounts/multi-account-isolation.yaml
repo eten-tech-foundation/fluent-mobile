@@ -1,5 +1,9 @@
 # Multi-account isolation — nightly checklist A–D.
-# Account A = translator shape (MAESTRO_EMAIL). Account B = member-without-assignments (MAESTRO_EMAIL_2).
+# Account A (MAESTRO_EMAIL) must have a Next up card: an unrecorded drafting
+# passage. home-next-up-empty fails this journey.
+# Account B (MAESTRO_EMAIL_2) may have its own work. This journey checks that
+# A's card text is absent from B's Home. A member with no assignments is
+# empty-assignments, not this flow.
 appId: com.eten.fluent
 tags:
   - multi-account
@@ -14,16 +18,16 @@ tags:
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
 - runFlow: ../../shared/nav/sync-now-and-return.yaml
 
-- extendedWaitUntil:
-    visible:
-      id: 'home-next-[0-9]+:.*|home-book-.*'
-    timeout: 60000
-# Next lists Books above Next up — scroll past the gallery to copy the card.
+# Next lists Books above Next up. Empty Next up is a fixture failure, not a
+# scroll timeout.
 - scrollUntilVisible:
     element:
-      id: 'home-next-[0-9]+:.*'
+      id: 'home-next-up-empty|home-next-[0-9]+:.*'
     direction: DOWN
-    timeout: 20000
+    timeout: 60000
+    visibilityPercentage: 50
+- assertNotVisible:
+    id: 'home-next-up-empty'
 - copyTextFrom:
     id: 'home-next-[0-9]+:.*'
 - evalScript: ${output.accountAMyWorkLabel = maestro.copiedText}
@@ -89,13 +93,24 @@ tags:
 
 # C1: Account B Home settled. B may have its own Next up — do not require
 # home-empty. A's copied card must not appear in B's Next-up section.
+# Books render above Next up. A swipe from the screen center stays inside a
+# tall book grid on a short display, so the gesture starts on the list.
 - runFlow: ../../shared/ensure/ensure-home-settled.yaml
-- scrollUntilVisible:
-    element:
-      id: 'home-next-up-hero|home-next-up-empty|home-next-[0-9]+:.*'
-    direction: DOWN
-    timeout: 60000
-    visibilityPercentage: 50
+- repeat:
+    times: 40
+    while:
+      notVisible:
+        id: 'home-next-up'
+    commands:
+      - swipe:
+          from:
+            id: 'home-scroll'
+          direction: UP
+          duration: 300
+- extendedWaitUntil:
+    visible:
+      id: 'home-next-up'
+    timeout: 15000
 - assertNotVisible: ${output.accountAMyWorkLabel}
 
 # C3: switch to A — label returns
@@ -106,15 +121,14 @@ tags:
       id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
-- extendedWaitUntil:
-    visible:
-      id: 'home-next-[0-9]+:.*|home-book-.*'
-    timeout: 60000
 - scrollUntilVisible:
     element:
-      id: 'home-next-[0-9]+:.*'
+      id: 'home-next-up-empty|home-next-[0-9]+:.*'
     direction: DOWN
-    timeout: 20000
+    timeout: 60000
+    visibilityPercentage: 50
+- assertNotVisible:
+    id: 'home-next-up-empty'
 - assertVisible: ${output.accountAMyWorkLabel}
 
 # D: sync on active user

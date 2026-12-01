@@ -542,6 +542,28 @@ describe('pfo-download admission — negatives (default deny)', () => {
     assert.match(mixedUnpinned.reason, /MAESTRO_FIXTURE_CHAPTER_ID/);
   });
 
+  it('pinned pfo-download still requires admission', () => {
+    const yaml = `tags:
+  - mutating
+  - pfo-download
+---
+- runFlow: ../../shared/nav/open-fixture-chapter.yaml
+`;
+    const result = evaluateChapterPreflight({
+      chapterId: '1',
+      projectId: '13',
+      allowlist: '13',
+      denylist: '',
+      flows: [{ path: 'pinned-pfo.yaml', yaml }],
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: {},
+      cwd: root,
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /MAESTRO_PFO_DOWNLOAD_ADMISSION|pfo-download/);
+  });
+
   it('non-PFO chapter pin checks retained (pinned mutating still needs chapter id)', () => {
     const pinned = `tags:
   - mutating

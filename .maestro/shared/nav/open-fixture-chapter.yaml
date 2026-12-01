@@ -1,8 +1,6 @@
-# Open Home → fixture project/book → chapter label → Next Passage.
-# Env: MAESTRO_FIXTURE_PROJECT_NAME, MAESTRO_FIXTURE_CHAPTER_LABEL
-# Home book cards show bookName + milestoneName, not the API project name.
-# Match the project name as a substring (Next-up status or a11y label), then
-# if that opened a passage, use the title sheet to reach the book page.
+# Open Home → fixture book → chapter label → Next Passage.
+# Env: MAESTRO_FIXTURE_PROJECT_NAME, MAESTRO_FIXTURE_CHAPTER_LABEL,
+# MAESTRO_FIXTURE_MILESTONE_ID (the project unit id on the book card).
 appId: com.eten.fluent
 ---
 - evalScript: >-
@@ -16,36 +14,7 @@ appId: com.eten.fluent
 - assertTrue: ${typeof output.fixtureProjectName === 'string' && output.fixtureProjectName.length > 0}
 - assertTrue: ${typeof output.fixtureChapterLabel === 'string' && output.fixtureChapterLabel.length > 0}
 - runFlow: goto-home.yaml
-- extendedWaitUntil:
-    visible:
-      id: 'home-books'
-    timeout: 60000
-- runFlow: ../ensure/ensure-no-modal.yaml
-- scrollUntilVisible:
-    element:
-      text: '.*${output.fixtureProjectName}.*'
-    direction: DOWN
-    timeout: 60000
-    visibilityPercentage: 50
-- tapOn:
-    text: '.*${output.fixtureProjectName}.*'
-- runFlow:
-    when:
-      visible:
-        id: 'passage-header'
-    commands:
-      - tapOn:
-          id: 'passage-title'
-      - extendedWaitUntil:
-          visible:
-            id: 'passage-title-sheet'
-          timeout: 15000
-      - tapOn:
-          id: 'passage-book'
-- extendedWaitUntil:
-    visible:
-      id: 'book-header'
-    timeout: 60000
+- runFlow: open-fixture-book.yaml
 # Gallery may open focused on a later chapter. Fling toward the start, then
 # search down for the fixture label.
 - repeat:
