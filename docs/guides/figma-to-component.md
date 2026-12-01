@@ -17,7 +17,7 @@ the Legacy / Next split described there.
 | Fades as `experimental_backgroundImage` | `theme.fade.reading` (Figma `fade/reading`), laid over the end of text that's still to come |
 | Motion | `theme.motion.pressMs` · `releaseMs` · `easeStandard` |
 | Opacity, icon sizes | `theme.opacity.disabled` and the `opacity/8`, `16`, `32` stops (`theme.opacity[8]` …) · `theme.controlSizes.icon20` / `icon24` / `icon32` |
-| Reviewer faces | `theme.avatar.palette` and `theme.avatar.ink` (Figma Avatar), same in every mode; `theme.roles.accentComment` for review comments |
+| Reviewer faces | `theme.avatar.colors` (a face and its tint, given out by turn order) and `theme.avatar.ink` / `inkOnDark` (Figma Avatar), same in every mode; `theme.roles.accentComment` for review comments |
 | Radius `xs` (4), space `2`, strokes | `theme.radius.xs`, `theme.spacing.xxs`, `theme.stroke[1]` / `[2]` |
 | Type styles | `theme.type.reading` … `meta` (spread into a style); layer `theme.typeTelugu.*` for Telugu; Reading text gets `maxFontSizeMultiplier={theme.fontScale.readingMax}`, which caps the glyphs but not `lineHeight` (Android scales it by the full font scale), so pass `lineHeight: type.reading.lineHeight * Math.min(scale, readingMax) / scale` with `scale = PixelRatio.getFontScale()` |
 | Icons | Figma's Phosphor set from `src/components/ui/icons`: Regular, except Fill on hardware transport keys. Add a new icon there as a typed `require` of its own module (`phosphor-react-native/src/icons/<Name>`); never import the package root or Lucide in Next UI |
