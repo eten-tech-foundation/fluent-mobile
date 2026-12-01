@@ -7,6 +7,7 @@ import {
   fireGestureHandler,
   getByGestureTestId,
 } from 'react-native-gesture-handler/jest-utils';
+import { getAnimatedStyle } from 'react-native-reanimated';
 import {
   MAX_RANGE,
   MIN_RANGE,
@@ -450,6 +451,51 @@ describe('RangeWaveform', () => {
       const { rerender } = await renderAt({ start: 30, end: 40 });
       await rerender(zone({ start: 60, end: 70 }));
       expect(screen.getByLabelText('Range 1:00 to 1:10 of 2:00')).toBeTruthy();
+    });
+  });
+
+  describe('lanes', () => {
+    const lift = (id: string) =>
+      (
+        getAnimatedStyle(screen.getByTestId(id)).transform as {
+          translateY: number;
+        }[]
+      )[0].translateY;
+    const selectNaomi = () =>
+      fireEvent.press(screen.getByLabelText("Naomi's comment, 0:10 to 0:20"));
+
+    it('eases markers to their new lanes as a comment opens', async () => {
+      jest.useFakeTimers();
+      await renderMeasured(<Controlled comments={COMMENTS} />);
+      // Joseph's overlaps Naomi's, so it sits a 32pt lane above her. Both are
+      // laid out in lane 0; only the lift moves them.
+      expect(lift('range-lane-a')).toBeCloseTo(0);
+      expect(lift('range-lane-b')).toBe(-32);
+      const top = (id: string) =>
+        StyleSheet.flatten(screen.getByTestId(id).props.style).top;
+      expect(top('range-marker-a')).toBe(top('range-marker-b'));
+
+      // Selected, Naomi's rises to lane 1 and Joseph's drops to lane 0.
+      await selectNaomi();
+      await act(() => jest.advanceTimersByTime(100));
+      expect(lift('range-lane-a')).toBeLessThan(0);
+      expect(lift('range-lane-a')).toBeGreaterThan(-32);
+      expect(lift('range-lane-b')).toBeLessThan(0);
+      expect(lift('range-lane-b')).toBeGreaterThan(-32);
+
+      await act(() => jest.advanceTimersByTime(400));
+      expect(lift('range-lane-a')).toBe(-32);
+      expect(lift('range-lane-b')).toBeCloseTo(0);
+    });
+
+    it('moves markers to their lanes at once with reduce motion on', async () => {
+      mockReduceMotion = true;
+      jest.useFakeTimers();
+      await renderMeasured(<Controlled comments={COMMENTS} />);
+      await selectNaomi();
+      await act(() => jest.advanceTimersByTime(16));
+      expect(lift('range-lane-a')).toBe(-32);
+      expect(lift('range-lane-b')).toBeCloseTo(0);
     });
   });
 

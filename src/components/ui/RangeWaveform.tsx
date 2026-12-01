@@ -3,15 +3,21 @@ import {
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
   type StyleProp,
+  StyleSheet,
   View,
   type ViewStyle,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { Easing, useReducedMotion } from 'react-native-reanimated';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+} from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useHaptics } from '../../hooks/useHaptics';
 import { useTheme, useThemedStyles } from '../../theme/useTheme';
 import { PauseFill, PlayFill } from './icons';
+import { OPEN_MS, useOpenEase } from './motion';
 import { PLAYHEAD_HEAD, Playhead } from './Playhead';
 import { PROGRESS_RING_SIZE, ProgressRing } from './ProgressRing';
 import { RangeBand } from './RangeBand';
@@ -58,8 +64,6 @@ const A11Y_STEP = 1;
 const KNOB_RING = 3;
 /** Playing the range, the playhead reaches this far past the window's edges, at 1×. */
 const PLAYHEAD_OVERHANG = 8;
-/** Opening a comment moves the range to it as the note screen opens (Q25). */
-const MOVE_MS = 380;
 /** Zoomed in, the window stops this far inside the frame's edges. */
 const FIT_MARGIN = 24;
 
@@ -223,6 +227,39 @@ function useEasedRange(
   return drawn;
 }
 
+/**
+ * A marker's layer. When selecting a comment changes its lane, it rises or
+ * drops there with the opening comment; along the strip it moves at once.
+ */
+function MarkerLane({
+  lane,
+  step,
+  children,
+  testID,
+}: {
+  lane: number;
+  step: number;
+  children: React.ReactNode;
+  testID?: string;
+}) {
+  const eased = useOpenEase(lane);
+  // The lane lives only in this transform, never in layout, so a re-render
+  // can't paint the marker in its new lane before the ease starts. Touches
+  // follow the transform.
+  const lift = useAnimatedStyle(() => ({
+    transform: [{ translateY: -eased.value * step }],
+  }));
+  return (
+    <Animated.View
+      pointerEvents="box-none"
+      style={[StyleSheet.absoluteFill, lift]}
+      testID={testID}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 /** Stable, so the memoized bars don't redraw for a fresh empty list. */
 const NO_COMMENTS: readonly RangeComment[] = [];
 
@@ -256,7 +293,7 @@ export function RangeWaveform({
   const range = useEasedRange(
     target,
     reported,
-    reduceMotion ? 0 : MOVE_MS,
+    reduceMotion ? 0 : OPEN_MS,
     theme.motion.easeStandard,
   );
   const styles = useThemedStyles(t => ({
@@ -579,33 +616,35 @@ export function RangeWaveform({
               </View>
             ) : null}
             {comments.map(c => (
-              <RangeMarker
+              <MarkerLane
                 key={`marker-${c.id}`}
-                author={c.author}
-                width={(c.end - c.start) * pxPerSecond}
-                size={markerSize}
-                selected={c.id === selectedId}
-                onPress={
-                  onSelectComment && editable
-                    ? () => onSelectComment(c.id)
-                    : undefined
-                }
-                accessibilityLabel={`${c.author}'s comment, ${formatTime(
-                  c.start,
-                )} to ${formatTime(c.end)}`}
-                style={[
-                  styles.layer,
-                  {
-                    left: at(c.start),
-                    top:
-                      waveTop -
-                      MARKER_TO_WAVE -
-                      markerSize -
-                      (lanes.get(c.id) ?? 0) * markerLane,
-                  },
-                ]}
-                testID={id(`marker-${c.id}`)}
-              />
+                lane={lanes.get(c.id) ?? 0}
+                step={markerLane}
+                testID={id(`lane-${c.id}`)}
+              >
+                <RangeMarker
+                  author={c.author}
+                  width={(c.end - c.start) * pxPerSecond}
+                  size={markerSize}
+                  selected={c.id === selectedId}
+                  onPress={
+                    onSelectComment && editable
+                      ? () => onSelectComment(c.id)
+                      : undefined
+                  }
+                  accessibilityLabel={`${c.author}'s comment, ${formatTime(
+                    c.start,
+                  )} to ${formatTime(c.end)}`}
+                  style={[
+                    styles.layer,
+                    {
+                      left: at(c.start),
+                      top: waveTop - MARKER_TO_WAVE - markerSize,
+                    },
+                  ]}
+                  testID={id(`marker-${c.id}`)}
+                />
+              </MarkerLane>
             ))}
             {playing ? null : (
               <RangeWindow
