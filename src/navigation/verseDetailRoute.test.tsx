@@ -43,7 +43,7 @@ jest.mock('../db/queries', () => ({
 }));
 
 jest.mock('./chapterOpen', () => ({
-  resolveAssignmentOpen: (...args: unknown[]) => mockChapterOpen(...args),
+  resolveChapterOpen: (...args: unknown[]) => mockChapterOpen(...args),
 }));
 
 const passage = hrefs.passage({
@@ -150,6 +150,22 @@ describe('verse-detail route', () => {
     mockAssignment.mockResolvedValue(null);
     await render(<VerseDetailRoute />);
     expect(await screen.findByTestId('verse-detail-missing')).toBeTruthy();
+    expect(screen.queryByText(/Redirect/)).toBeNull();
+    expect(mockChapterOpen).not.toHaveBeenCalled();
+  });
+
+  it('shows a chapter with no project as missing, without a retry', async () => {
+    mockAssignment.mockResolvedValue({
+      id: 5,
+      projectId: null,
+      projectUnitId: 3,
+      bookName: 'Mark',
+      chapterNumber: 14,
+    });
+    await render(<VerseDetailRoute />);
+    expect(await screen.findByTestId('verse-detail-missing')).toBeTruthy();
+    expect(screen.getByText("This couldn't be found.")).toBeTruthy();
+    expect(screen.queryByTestId('verse-detail-retry')).toBeNull();
     expect(screen.queryByText(/Redirect/)).toBeNull();
     expect(mockChapterOpen).not.toHaveBeenCalled();
   });

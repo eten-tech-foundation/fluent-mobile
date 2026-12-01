@@ -1,5 +1,5 @@
 import { getChapterAssignmentById, getChapterRouteNames } from '../db/queries';
-import { resolveAssignmentOpen } from './chapterOpen';
+import { resolveChapterOpen } from './chapterOpen';
 import { hrefs } from './hrefs';
 import { resolveRecoveryHref } from './recoveryHref';
 import { openVerseDetailChapter } from './verseDetailChapter';
@@ -14,12 +14,12 @@ jest.mock('../db/queries', () => ({
 }));
 
 jest.mock('./chapterOpen', () => ({
-  resolveAssignmentOpen: jest.fn(),
+  resolveChapterOpen: jest.fn(),
 }));
 
 const mockAssignment = getChapterAssignmentById as jest.Mock;
 const mockNames = getChapterRouteNames as jest.Mock;
-const mockOpen = resolveAssignmentOpen as jest.Mock;
+const mockOpen = resolveChapterOpen as jest.Mock;
 
 const names = {
   projectName: 'Mark Telugu',
@@ -37,6 +37,9 @@ describe('verse-detail links', () => {
       bookId: 41,
       bookName: 'Mark',
       chapterNumber: 14,
+      status: 'draft',
+      assignedUserId: 7,
+      peerCheckerId: null,
     });
     mockNames.mockResolvedValue(names);
     mockOpen.mockResolvedValue({ kind: 'work' });
@@ -81,6 +84,17 @@ describe('verse-detail links', () => {
     expect(opened.href.params).not.toHaveProperty('recoverSessionKey');
     expect(opened.href.params).not.toHaveProperty('recoverVerse');
     expect(opened.href.params).not.toHaveProperty('verse');
+    expect(mockAssignment).toHaveBeenCalledTimes(1);
+    expect(mockOpen).toHaveBeenCalledWith(
+      {
+        chapterId: 5,
+        projectId: 9,
+        assignmentStatus: 'draft',
+        assignedUserId: 7,
+        peerCheckerId: null,
+      },
+      expect.any(Function),
+    );
   });
 
   it('sends an observer chapter to the read-only screen', async () => {
@@ -131,7 +145,7 @@ describe('verse-detail links', () => {
     if (classified.kind !== 'chapter') throw new Error('expected chapter');
 
     await expect(openVerseDetailChapter(classified)).resolves.toEqual({
-      kind: 'stale',
+      kind: 'missing',
     });
     expect(mockOpen).not.toHaveBeenCalled();
     expect(mockNames).not.toHaveBeenCalled();
