@@ -21,6 +21,7 @@
  * Commands:
  *   verify  — assert configured labels match expected ownership baseline
  *   seed    — apply baseline roles on the disposable project
+ *   seed --verify — seed, then verify with that same signed-in session
  *   reset   - alias of seed (restores baseline; prefers reset-selected)
  *
  * Origin note: Better Auth requires a non-null Origin (use API base or web app).
@@ -260,16 +261,37 @@ async function apiMultipart(baseUrl, path, { token, form }) {
 }
 
 async function signIn(baseUrl, email, password) {
-  const { data, response } = await apiJson(baseUrl, '/api/auth/sign-in/email', {
-    method: 'POST',
-    body: { email, password },
-  });
-  const headerToken = response.headers.get('set-auth-token');
-  const token = headerToken || data.token;
-  if (!token) {
-    throw new Error('Sign-in succeeded but no session token was returned');
+  // Three accounts sign in back to back. A 429 on one of them should wait
+  // and retry instead of failing the seed that already reached the API.
+  const retryWaitsMs = [10_000, 20_000, 40_000];
+  let attempt = 0;
+  for (;;) {
+    try {
+      const { data, response } = await apiJson(
+        baseUrl,
+        '/api/auth/sign-in/email',
+        {
+          method: 'POST',
+          body: { email, password },
+        },
+      );
+      const headerToken = response.headers.get('set-auth-token');
+      const token = headerToken || data.token;
+      if (!token) {
+        throw new Error('Sign-in succeeded but no session token was returned');
+      }
+      return token;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const waitMs = retryWaitsMs[attempt];
+      if (!message.includes('→ 429') || waitMs == null) throw error;
+      attempt += 1;
+      console.warn(
+        `Sign-in rate limited. Waiting ${waitMs / 1000}s before retry ${attempt}…`,
+      );
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
   }
-  return token;
 }
 
 function mapAssignmentRow(a, bookNames, translatorId, progressById) {
@@ -922,11 +944,17 @@ async function seed() {
     );
   }
   console.log(`\nWrote ${STATE_PATH}`);
+  if (process.argv.includes('--verify')) {
+    console.log('Verifying with the seed session…');
+    await verify(ctx);
+    return;
+  }
   console.log('Next: npm run maestro:fixtures:verify');
 }
 
-async function verify() {
-  const ctx = await loadContext();
+async function verify(existingCtx) {
+  const ctx = existingCtx ?? (await loadContext());
+  if (existingCtx) await refreshRows(ctx);
   const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'));
   const roles = manifest.roles;
   const errors = [];

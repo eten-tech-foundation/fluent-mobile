@@ -155,7 +155,7 @@ Do **not** mutate shared QA projects. Use a dedicated project the PM owns (examp
 # .env.maestro needs MAESTRO_PM_* + MAESTRO_EMAIL + MAESTRO_EMAIL_2 + fixture labels
 npm run maestro:fixtures:seed    # requires --yes / MAESTRO_FIXTURE_CONFIRM=1 (npm script passes --yes)
 npm run maestro:fixtures:verify
-npm run maestro:test:ownership
+npm run maestro:test:ownership   # seed and verify share one sign-in
 ```
 
 | Role | Example label | Seed behavior |

@@ -48,9 +48,11 @@ echo "Seeding ownership fixtures against API…"
 # ALLOW_CLAIM_ROTATE remains a local fallback when that endpoint 404s.
 # --yes / MAESTRO_FIXTURE_CONFIRM=1 required so seed cannot silently rewrite
 # a live project when someone points env at the wrong id.
+# --verify reuses the seed session. A second process would sign in again
+# and the API answers 429.
 MAESTRO_FIXTURE_ALLOW_CLAIM_ROTATE=1 \
 MAESTRO_FIXTURE_CONFIRM=1 \
-  node "${ROOT}/scripts/maestro-ownership-fixtures.mjs" seed --yes
+  node "${ROOT}/scripts/maestro-ownership-fixtures.mjs" seed --yes --verify
 
 STATE_FILE="${ROOT}/.maestro/fixtures/ownership-claim.state.json"
 if [[ ! -f "${STATE_FILE}" ]]; then
@@ -89,9 +91,6 @@ source "${STATE_EXPORTS}"
 rm -f "${STATE_EXPORTS}"
 echo "Using seeded claim label: ${MAESTRO_FIXTURE_CLAIM_LABEL}"
 echo "Using seeded claim chapter: ${MAESTRO_FIXTURE_CLAIM_CHAPTER_ID}"
-
-echo "Verifying ownership fixtures against API…"
-node "${ROOT}/scripts/maestro-ownership-fixtures.mjs" verify
 
 # ownership-status-existing-session does not launch or log in. Run it after
 # the other ownership flows so the app is already open and signed in.
