@@ -1,5 +1,8 @@
 import { kvStorage } from './storage';
 import { DEFAULT_UI_VERSION, type UiVersion } from '../theme/uiVersionTypes';
+import { logger } from '../utils/logger';
+
+const log = logger.create('UserPreferences');
 
 const PREFERENCE_KEYS = {
   UPLOAD_OVER_CELLULAR: 'pref_upload_over_cellular',
@@ -40,7 +43,11 @@ function readUiVersionFromStorage(): UiVersion {
     stored !== undefined &&
     stored !== DEFAULT_UI_VERSION
   ) {
-    kvStorage.setItemSync(PREFERENCE_KEYS.UI_VERSION, DEFAULT_UI_VERSION);
+    try {
+      kvStorage.setItemSync(PREFERENCE_KEYS.UI_VERSION, DEFAULT_UI_VERSION);
+    } catch (error) {
+      log.warn('Failed to rewrite saved UI version', { error });
+    }
   }
   return DEFAULT_UI_VERSION;
 }
