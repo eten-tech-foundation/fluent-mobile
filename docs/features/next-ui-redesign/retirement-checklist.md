@@ -71,10 +71,10 @@ Roles follow [roles and permissions](../../product-behavior/roles-and-permission
 | Settings and legal | Signed-in and signed-out | Either | Legal pages open without a project | The four legal routes plus Settings | Those routes. Settings has no UI version row | Retained | Route render |
 | Home and book | Drafter, peer, observer | Offline shows the last cache | Empty project is an empty list, not a crash | Chapter rows and stage labels | `HomeScreen`, `BookScreen` | #917 and #919 | Home and book tests |
 | Claim and ownership | Translator vs assigned drafter vs peer | Claim is online | 404 does not assign locally | Assignment id | Book and Home taps via `resolveChapterOpen` / `resolveAssignmentOpen` | Retained (`chapterOpen.ts`) | `chapterOpen` tests |
-| Verse recording | Drafter on an editable chapter | Capture is local; upload is sync | Mic denial explains itself | Take file and `recordings` row | Passage Record, verse mode | Passage | Passage record tests |
-| Passage recording | Drafter | Same | Same | Range on the take | Passage Record, pericope mode | Passage | Passage record tests |
+| Verse recording | Drafter on an editable chapter | Capture is local; upload is sync | Mic denial explains itself | Take file and `recordings` row | Passage Record, verse mode | Passage | Passage record tests. Nightly #920 parity below |
+| Passage recording | Drafter | Same | Same | Range on the take | Passage Record, pericope mode | Passage | Passage record tests. Nightly #920 parity below |
 | Interrupted capture | The account that started it (`userId` on the marker; older markers are anyone's) | Offline | Resume cancelled leaves the marker. A missing marker or chapter, or unreadable names, offers Retry or Discard | `PausedTakeMarker`, including `capture` granularity and verse | Passage, in the saved unit and keyed on the saved verse (Q33) | Done in #914 | `recoveryHref.test.ts` and `recoveryHref.session.test.tsx`: verse, passage, no-pericope and capture-less fixtures, both settings, a later passage anchor, failed then successful names, failed Finish, another account. `PassageScreen.test.tsx` "opened to recover a paused take" |
-| All-owner review | Someone allowed to see other owners' takes | Reads local rows; refresh is sync | Another account's official take is not taken over unseen | Owner id on the take | Title sheet → Everyone's takes | #910 | A fixture with two owners on one unit |
+| All-owner review | Someone allowed to see other owners' takes | Reads local rows; refresh is sync | Another account's official take is not taken over unseen | Owner id on the take | Title sheet → Everyone's takes | #910 | A fixture with two owners on one unit. Nightly #920 parity below: Make official |
 | Source playback | Anyone who can open the passage | Prepared offline uses the downloaded file | Missing audio disables Play and keeps the verse label | Chapter file and `verseTimestamps` when present | Passage Listen | Retained | Passage listen tests. Timings: Q32 |
 | Translation notes | Anyone who can open the passage | Offline uses the download | Empty and error states stay on the passage | Note ids | Passage script → Understanding | Retained | Passage notes tests, including empty and error |
 | Translation questions | Same | Offline after prepare | Retry re-fetches; empty is not an error | Question ids | Title sheet → Translation Questions | #911 | Offline open, failed fetch, Retry |
@@ -87,6 +87,14 @@ Roles follow [roles and permissions](../../product-behavior/roles-and-permission
 | Upload notification | Signed-in user | Either | A tap with no session waits until login | Notification id | `useUploadSyncNotificationTap` → Sync | Retained | Notification tap test |
 
 `resolveRecoveryHref` returns the passage, never `verse-detail` (#914). An old `verse-detail` recovery URL is adapted onto that same passage (#917, #920).
+
+## Nightly #920 parity
+
+These are the cases classic drafting used to cover. Next keeps them by a global Settings choice or by Everyone's takes. Walk them on a nightly Android build. A green CI run is not this pass.
+
+1. Chapter with no pericopes, Drafting unit set to Pericope. Record stays off and says "This chapter isn't split into pericopes. Switch to verse by verse in Settings to record it." Switch Drafting unit to Verse. Record on that chapter works verse by verse.
+2. A verse that already has 5 takes, Drafting unit set to Pericope, on a passage that itself is under the cap. Record stays off and says "A verse here has 5 takes. Switch to verse by verse in Settings and delete one to record." Switch to Verse, delete one take on that verse, and Record is available again.
+3. Someone else's take is official on a unit this account also recorded, and the stage is not locked. Everyone's takes shows Make official only on this account's non-official takes. Choosing it makes that take official. The other account's take is not replaced from the passage card.
 
 ## Dependency order
 

@@ -1,5 +1,5 @@
 import { getChapterAssignmentById, getChapterRouteNames } from '../db/queries';
-import { resolveAssignmentOpen } from './chapterOpen';
+import { resolveChapterOpen } from './chapterOpen';
 import { hrefs } from './hrefs';
 import type { ObserverDraftHref } from './observerDraft';
 import type { VerseDetailChapter } from './verseDetailLink';
@@ -37,10 +37,19 @@ export async function openVerseDetailChapter(
   if (!isCurrent()) return { kind: 'stale' };
   if (!assignment) return { kind: 'missing' };
   // No project: Observer access cannot be confirmed, so this must not open
-  // the editor. Same stop as resolveAssignmentOpen.
-  if (assignment.projectId === null) return { kind: 'stale' };
+  // the editor. Retrying cannot grow a project onto the row.
+  if (assignment.projectId === null) return { kind: 'missing' };
 
-  const open = await resolveAssignmentOpen(link.chapterId, isCurrent);
+  const open = await resolveChapterOpen(
+    {
+      chapterId: link.chapterId,
+      projectId: assignment.projectId,
+      assignmentStatus: assignment.status,
+      assignedUserId: assignment.assignedUserId,
+      peerCheckerId: assignment.peerCheckerId,
+    },
+    isCurrent,
+  );
   if (!isCurrent()) return { kind: 'stale' };
   // Null means the account changed or Observer access could not be
   // confirmed. Do not fall through to the editor.
