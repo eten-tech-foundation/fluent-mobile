@@ -17,8 +17,11 @@ tags:
     ${output.sendProjectName = (typeof MAESTRO_FIXTURE_SEND_PROJECT_NAME === 'undefined' || MAESTRO_FIXTURE_SEND_PROJECT_NAME === null) ? '' : String(MAESTRO_FIXTURE_SEND_PROJECT_NAME).trim()}
 - evalScript: >-
     ${output.sendLabel = (typeof MAESTRO_FIXTURE_SEND_LABEL === 'undefined' || MAESTRO_FIXTURE_SEND_LABEL === null) ? '' : String(MAESTRO_FIXTURE_SEND_LABEL).trim()}
+- evalScript: >-
+    ${output.sendMilestoneId = (typeof MAESTRO_FIXTURE_SEND_MILESTONE_ID === 'undefined' || MAESTRO_FIXTURE_SEND_MILESTONE_ID === null) ? '' : String(MAESTRO_FIXTURE_SEND_MILESTONE_ID).trim()}
 - assertTrue: ${/^[1-9][0-9]*$/.test(output.sendChapterId)}
 - assertTrue: ${/^[1-9][0-9]*$/.test(output.sendProjectId)}
+- assertTrue: ${/^[1-9][0-9]*$/.test(output.sendMilestoneId)}
 - assertTrue: ${output.sendProjectName.length > 0 && output.sendLabel.length > 0}
 - runFlow: ../../helpers/launch-android-mic-allow.yaml
 - runFlow: ../../helpers/boot-past-dev-launcher.yaml
@@ -32,6 +35,7 @@ tags:
     file: ../../shared/nav/open-fixture-chapter.yaml
     env:
       MAESTRO_FIXTURE_PROJECT_NAME: ${MAESTRO_FIXTURE_SEND_PROJECT_NAME}
+      MAESTRO_FIXTURE_MILESTONE_ID: ${MAESTRO_FIXTURE_SEND_MILESTONE_ID}
       MAESTRO_FIXTURE_CHAPTER_LABEL: ${MAESTRO_FIXTURE_SEND_LABEL}
       MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${MAESTRO_FIXTURE_SEND_CHAPTER_ID}
 - assertVisible:
@@ -130,6 +134,7 @@ tags:
     file: ../../shared/nav/open-fixture-chapter.yaml
     env:
       MAESTRO_FIXTURE_PROJECT_NAME: ${MAESTRO_FIXTURE_SEND_PROJECT_NAME}
+      MAESTRO_FIXTURE_MILESTONE_ID: ${MAESTRO_FIXTURE_SEND_MILESTONE_ID}
       MAESTRO_FIXTURE_CHAPTER_LABEL: ${MAESTRO_FIXTURE_SEND_LABEL}
       MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${MAESTRO_FIXTURE_SEND_CHAPTER_ID}
 - assertVisible:

@@ -24,11 +24,14 @@ tags:
 
 # Nothing assigned to record in Next up. Do not assertNotVisible
 # `home-next-.*` — that regex also matches `home-next-up-empty`.
+# Scroll to the empty line itself. On a short screen the "Next up" title
+# reaches the bottom edge while that line is still below the fold.
 - scrollUntilVisible:
     element:
-      id: 'home-next-up'
+      id: 'home-next-up-empty'
     direction: DOWN
     timeout: 60000
+    visibilityPercentage: 100
 - assertVisible:
     id: 'home-next-up-empty'
 - assertNotVisible:
