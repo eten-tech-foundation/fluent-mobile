@@ -1,5 +1,6 @@
-# Signed-in fluent://home stays in the app. Existing session only: no launch,
-# warm helper, or clearState.
+# Signed-in fluent://home stays in the app. No launch or clearState.
+# The previous flow may be sitting on Settings, or on a login form that
+# still holds a rejected attempt. Reach Home from either place.
 appId: com.eten.fluent
 tags:
   - edges
@@ -7,6 +8,43 @@ tags:
   - existing-session
   - ordered-readonly
 ---
+- runFlow:
+    when:
+      visible:
+        id: 'login-email-input'
+    commands:
+      # Put the cursor at the end and delete one character at a time.
+      # A partial selection makes the next type replace only that piece.
+      - tapOn:
+          id: 'login-email-input'
+          point: '98%,50%'
+      - repeat:
+          times: 50
+          commands:
+            - eraseText: 1
+      - inputText: ${MAESTRO_EMAIL}
+      # 98% hits the show-password icon, so the field never receives the deletes.
+      - tapOn:
+          id: 'login-password-input'
+          point: '20%,50%'
+      - longPressOn:
+          id: 'login-password-input'
+          point: '20%,50%'
+      - tapOn:
+          text: 'Select all'
+          optional: true
+      - eraseText
+      - inputText: ${MAESTRO_PASSWORD}
+      - hideKeyboard
+      - tapOn:
+          id: 'login-submit-button'
+      - runFlow: ../../shared/ensure/ensure-home-settled.yaml
+- runFlow:
+    when:
+      notVisible:
+        id: 'home-header'
+    commands:
+      - runFlow: ../../shared/nav/goto-home.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:

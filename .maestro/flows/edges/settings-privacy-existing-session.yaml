@@ -1,6 +1,6 @@
 # Read-only: Home drawer -> Privacy Policy -> header back -> Home.
-# Requires an existing logged-in session on an unblocked Home. Uses the
-# privacy-policy-scroll-back header control; no login/clearState/account actions.
+# No clearState. If the unordered suite left the login screen up, sign in
+# first. Uses the privacy-policy-scroll-back header control.
 appId: com.eten.fluent
 tags:
   - edges
@@ -8,6 +8,7 @@ tags:
   - read-only
   - ordered-readonly
 ---
+- runFlow: ../../shared/ensure/ensure-signed-in.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:

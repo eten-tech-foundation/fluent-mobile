@@ -18,7 +18,10 @@ tags:
     id: 'login-email-input'
 - eraseText
 - inputText: not-an-email
-# hideKeyboard on Android sends BACK and can background the app.
+# Dismiss the keyboard while the field is focused. hideKeyboard with no
+# focused field sends BACK and can background the app, so the empty-email
+# tap above stays as it is.
+- hideKeyboard
 - tapOn:
     id: 'login-submit-button'
 - assertVisible:
@@ -32,6 +35,7 @@ tags:
 - tapOn:
     id: 'login-password-input'
 - eraseText
+- hideKeyboard
 - tapOn:
     id: 'login-submit-button'
 - assertVisible:
