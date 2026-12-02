@@ -11,7 +11,7 @@ jest.mock('../../services/storage', () => ({
 
 const accent = resolveTheme('next', 'accent').roles;
 
-function renderChip(kind: 'time' | 'limit' | 'locked', text: string) {
+function renderChip(kind: 'limit' | 'locked', text: string) {
   return render(
     <UiVersionOverride value="next">
       <ColorModeScope value="accent">
@@ -27,12 +27,12 @@ const flat = (style: unknown) =>
 describe('RangeChip', () => {
   beforeEach(() => mockPreferenceStore());
 
-  it('outlines Time and Limit in fg/primary', async () => {
+  it('outlines Limit in fg/primary and announces it', async () => {
     await renderChip('limit', '30s');
     expect(screen.getByText('30s')).toBeTruthy();
-    expect(flat(screen.getByTestId('chip').props.style).borderColor).toBe(
-      accent.fgPrimary,
-    );
+    const chip = screen.getByTestId('chip');
+    expect(flat(chip.props.style).borderColor).toBe(accent.fgPrimary);
+    expect(chip.props.accessibilityLiveRegion).toBe('polite');
   });
 
   it('outlines Locked in accent/comment and announces it', async () => {

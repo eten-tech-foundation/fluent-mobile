@@ -7,16 +7,16 @@ import { ArrowsHorizontal, LockSimpleFill } from './icons';
 export const RANGE_CHIP_HEIGHT = 28;
 const ICON = 14;
 
-export type RangeChipKind = 'time' | 'limit' | 'locked';
+export type RangeChipKind = 'limit' | 'locked';
 
 export interface RangeChipProps {
   /**
-   * Time: the playhead's time while playing. Limit: the length, when the
-   * range hits its shortest or longest. Locked: start to end while a
-   * comment records, in an accent/comment outline.
+   * Limit: the length, when the range hits its shortest or longest. Locked:
+   * start to end while a comment records, in an accent/comment outline.
+   * Figma's Time chip isn't used: playback's time is in the caption (RR 05).
    */
   kind: RangeChipKind;
-  /** "0:41", "30s" or "0:36 – 0:46". */
+  /** "30s" or "0:36 – 0:46". */
   text: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -47,16 +47,15 @@ export function RangeChip({ kind, text, style, testID }: RangeChipProps) {
   return (
     <View
       accessible
-      accessibilityLiveRegion={kind === 'time' ? 'none' : 'polite'}
+      accessibilityLiveRegion="polite"
       style={[styles.chip, kind === 'locked' && styles.locked, style]}
       testID={testID}
     >
       {kind === 'limit' ? (
         <ArrowsHorizontal color={theme.roles.fgPrimary} size={ICON} />
-      ) : null}
-      {kind === 'locked' ? (
+      ) : (
         <LockSimpleFill color={theme.roles.accentComment} size={ICON} />
-      ) : null}
+      )}
       <Text style={styles.text} numberOfLines={1}>
         {text}
       </Text>

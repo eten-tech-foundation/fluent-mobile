@@ -1,4 +1,4 @@
-import React, { memo, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
@@ -9,9 +9,13 @@ import {
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   Easing,
+  type SharedValue,
   useAnimatedStyle,
   useReducedMotion,
+  useSharedValue,
+  withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useHaptics } from '../../hooks/useHaptics';
@@ -54,8 +58,12 @@ const PAN_SLOP = 6;
 const VERTICAL_FAIL = 12;
 /** A finger this close to the window's edge resizes instead of scrolling. */
 const EDGE_GRAB = 20;
-/** Bars this far outside the frame still mount, so a drag never shows a gap. */
-const WINDOW_MARGIN = 160;
+/**
+ * Bars mount a frame's width of time (at 1×) either side of the range, so
+ * the strip can run ahead of a re-render without showing a gap. They mount
+ * in chunks, so a drag doesn't redraw them every report.
+ */
+const BAR_CHUNK = 20;
 /** Before the frame is measured. */
 const UNMEASURED_WIDTH = 480;
 /** One TalkBack swipe moves or resizes the range by a second. */
@@ -66,6 +74,13 @@ const KNOB_RING = 3;
 const PLAYHEAD_OVERHANG = 8;
 /** Zoomed in, the window stops this far inside the frame's edges. */
 const FIT_MARGIN = 24;
+/** A playhead move over a second is a seek, and lands at once. */
+const SEEK_JUMP = 1;
+/** What a pan is doing, decided where the finger came down. */
+const NO_DRAG = 0;
+const SCROLL = 1;
+const START_EDGE = 2;
+const END_EDGE = 3;
 
 export interface ReviewRange {
   /** Seconds into the take. */
@@ -132,19 +147,44 @@ export function formatTime(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-const clamp = (v: number, lo: number, hi: number) =>
-  Math.min(hi, Math.max(lo, v));
+const clamp = (v: number, lo: number, hi: number) => {
+  'worklet';
+  return Math.min(hi, Math.max(lo, v));
+};
 
 /** Keep a range 3–30s long, or up to `longest`, and inside the take. */
 export function clampRange(
   start: number,
   end: number,
   duration: number,
-  longest = MAX_RANGE,
+  longest?: number,
 ): ReviewRange {
-  const length = clamp(end - start, Math.min(MIN_RANGE, duration), longest);
+  'worklet';
+  // In the body, not a default: a worklet doesn't capture defaults.
+  const most = longest ?? MAX_RANGE;
+  const length = clamp(end - start, Math.min(MIN_RANGE, duration), most);
   const s = clamp(start, 0, Math.max(0, duration - length));
   return { start: s, end: s + length };
+}
+
+/**
+ * How far time widens: `scale`, unless the range wouldn't fit the frame. A
+ * drag or pinch holds the zoom it started at (`held`, 0 when none).
+ */
+function zoomFor(
+  length: number,
+  held: number,
+  scale: number,
+  fitSeconds: number,
+) {
+  'worklet';
+  return held > 0 ? held : Math.min(scale, Math.max(1, fitSeconds / length));
+}
+
+/** Zoomed in, a range can only grow as long as the frame shows. */
+function longestAt(zoom: number, fitSeconds: number) {
+  'worklet';
+  return zoom > 1 ? clamp(fitSeconds / zoom, MIN_RANGE, MAX_RANGE) : MAX_RANGE;
 }
 
 /**
@@ -180,79 +220,269 @@ export function laneCount(lanes: ReadonlyMap<string, number>): number {
   );
 }
 
-/**
- * The range as drawn. A change the zone didn't report itself, like opening a
- * comment, eases there; the finger's and TalkBack's land at once.
- */
-function useEasedRange(
-  target: ReviewRange,
-  reported: React.RefObject<ReviewRange | null>,
-  duration: number,
-  curve: { x1: number; y1: number; x2: number; y2: number },
-): ReviewRange {
-  const [drawn, setDrawn] = useState(target);
-  const drawnRef = useRef(target);
-  const { start, end } = target;
-  const { x1, y1, x2, y2 } = curve;
-  // A layout effect, so a gesture's next report can't land between the
-  // render and this check, and a drag's range is drawn before paint.
-  useLayoutEffect(() => {
-    const own = reported.current;
-    reported.current = null;
-    const from = drawnRef.current;
-    const land = (r: ReviewRange) => {
-      drawnRef.current = r;
-      setDrawn(r);
-    };
-    if (from.start === start && from.end === end) return;
-    if (duration === 0 || (own && own.start === start && own.end === end)) {
-      land({ start, end });
-      return;
-    }
-    const ease = Easing.bezierFn(x1, y1, x2, y2);
-    const t0 = Date.now();
-    let frame = 0;
-    const step = () => {
-      const p = Math.min(1, (Date.now() - t0) / duration);
-      const e = ease(p);
-      land({
-        start: from.start + (start - from.start) * e,
-        end: from.end + (end - from.end) * e,
-      });
-      if (p < 1) frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [start, end, duration, reported, x1, y1, x2, y2]);
-  return drawn;
+/** Where the strip is, for one frame of the drawn range and playhead. */
+interface Strip {
+  zoom: number;
+  /** Points per second. */
+  px: number;
+  windowLeft: number;
+  windowWidth: number;
+  /** Where 0:00 sits. */
+  stripX: number;
 }
 
+/** The range and playhead as drawn, on the UI thread. */
+interface Drawn {
+  start: SharedValue<number>;
+  end: SharedValue<number>;
+  held: SharedValue<number>;
+  head: SharedValue<number>;
+  place: (start: number, end: number, held: number, head: number) => Strip;
+}
+
+/** Placed along the strip by their transforms. */
+const layers = StyleSheet.create({
+  placed: { position: 'absolute', top: 0, left: 0 },
+  clip: { position: 'absolute', left: 0, overflow: 'hidden' },
+  fill: { width: '100%' },
+});
+
 /**
- * A marker's layer. When selecting a comment changes its lane, it rises or
- * drops there with the opening comment; along the strip it moves at once.
+ * A marker's layer, laid along the strip from `from` to `to` as it scrolls
+ * and zooms. When selecting a comment changes its lane, it rises or drops
+ * there with the opening comment.
  */
 function MarkerLane({
+  drawn,
+  from,
+  to,
   lane,
   step,
+  size,
+  top,
   children,
   testID,
 }: {
+  drawn: Drawn;
+  from: number;
+  to: number;
   lane: number;
   step: number;
+  /** The face; tiny ranges still have one to tap. */
+  size: number;
+  top: number;
   children: React.ReactNode;
   testID?: string;
 }) {
   const eased = useOpenEase(lane);
+  const { start, end, held, head, place } = drawn;
   // The lane lives only in this transform, never in layout, so a re-render
   // can't paint the marker in its new lane before the ease starts. Touches
   // follow the transform.
-  const lift = useAnimatedStyle(() => ({
-    transform: [{ translateY: -eased.value * step }],
-  }));
+  const lift = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    return {
+      width: Math.max(size, (to - from) * g.px),
+      transform: [
+        { translateX: g.stripX + from * g.px },
+        { translateY: -eased.value * step },
+      ],
+    };
+  });
   return (
     <Animated.View
       pointerEvents="box-none"
-      style={[StyleSheet.absoluteFill, lift]}
+      style={[layers.placed, { top, height: size }, lift]}
+      testID={testID}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/** A saved comment's band, laid along the strip. */
+function BandLayer({
+  drawn,
+  from,
+  to,
+  top,
+  height,
+  children,
+}: {
+  drawn: Drawn;
+  from: number;
+  to: number;
+  top: number;
+  height: number;
+  children: React.ReactNode;
+}) {
+  const { start, end, held, head, place } = drawn;
+  const at = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    return {
+      width: (to - from) * g.px,
+      transform: [{ translateX: g.stripX + from * g.px }],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[layers.placed, { top, height }, at]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/**
+ * The bars' layer: laid out at 1× and zoomed about its middle. Inside the
+ * lit clip, it's placed from the range's start.
+ */
+function BarsLayer({
+  drawn,
+  width,
+  height,
+  top,
+  fromRange = false,
+  style,
+  children,
+  testID,
+}: {
+  drawn: Drawn;
+  width: number;
+  height: number;
+  top: number;
+  fromRange?: boolean;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+  testID?: string;
+}) {
+  const { start, end, held, head, place } = drawn;
+  const middle = width / 2;
+  const at = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    const x = fromRange ? -start.value * g.px : g.stripX;
+    return {
+      transform: [
+        { translateX: x + middle * (g.zoom - 1) },
+        { scaleX: g.zoom },
+      ],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[layers.placed, { top, width, height }, style, at]}
+      testID={testID}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/**
+ * The window's played bars, from the range's start up to the playhead while
+ * it plays, or the whole range otherwise.
+ */
+function LitLayer({
+  drawn,
+  playing,
+  top,
+  height,
+  children,
+  testID,
+}: {
+  drawn: Drawn;
+  /** The range plays in its window, or the take plays on from it. */
+  playing: 'range' | 'take' | null;
+  top: number;
+  height: number;
+  children: React.ReactNode;
+  testID?: string;
+}) {
+  const { start, end, held, head, place } = drawn;
+  const at = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    const litTo =
+      playing === 'range'
+        ? clamp(head.value, start.value, end.value)
+        : playing === 'take'
+        ? Math.max(start.value, head.value)
+        : end.value;
+    return {
+      width: Math.max(0, (litTo - start.value) * g.px),
+      transform: [{ translateX: g.stripX + start.value * g.px }],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[layers.clip, { top, height }, at]}
+      testID={testID}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/** The Range window's layer, centered and as long as the range. */
+function WindowLayer({
+  drawn,
+  top,
+  height,
+  children,
+  testID,
+}: {
+  drawn: Drawn;
+  top: number;
+  height: number;
+  children: React.ReactNode;
+  testID?: string;
+}) {
+  const { start, end, held, head, place } = drawn;
+  const at = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    return {
+      width: g.windowWidth,
+      transform: [{ translateX: g.windowLeft }],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[layers.placed, { top, height }, at]}
+      testID={testID}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+/** The playhead's layer, its head centered on the time playing. */
+function PlayheadLayer({
+  drawn,
+  head: headSize,
+  top,
+  children,
+  testID,
+}: {
+  drawn: Drawn;
+  head: number;
+  top: number;
+  children: React.ReactNode;
+  testID?: string;
+}) {
+  const { start, end, held, head, place } = drawn;
+  const at = useAnimatedStyle(() => {
+    const g = place(start.value, end.value, held.value, head.value);
+    return {
+      transform: [{ translateX: g.stripX + head.value * g.px - headSize / 2 }],
+    };
+  });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[layers.placed, { top }, at]}
       testID={testID}
     >
       {children}
@@ -289,17 +519,8 @@ export function RangeWaveform({
   const haptics = useHaptics();
   const theme = useTheme();
   const reduceMotion = useReducedMotion();
-  const reported = useRef<ReviewRange | null>(null);
-  const range = useEasedRange(
-    target,
-    reported,
-    reduceMotion ? 0 : OPEN_MS,
-    theme.motion.easeStandard,
-  );
   const styles = useThemedStyles(t => ({
     root: { overflow: 'hidden' },
-    layer: { position: 'absolute', top: 0, left: 0 },
-    clip: { position: 'absolute', overflow: 'hidden' },
     // Figma dims the waveform outside a recording range to 30%; the nearest
     // Foundations stop is opacity/32.
     dim: { opacity: t.opacity[32] },
@@ -328,31 +549,16 @@ export function RangeWaveform({
   // While resizing, or held at 3s or 30s, the window draws heavier.
   const [adjusting, setAdjusting] = useState(false);
   const [atLimit, setAtLimit] = useState(false);
-  // Gesture updates can arrive faster than React re-renders, so the tick
-  // reads a ref; the state only draws the chip and the heavier window.
-  const atLimitRef = useRef(false);
-  const length = range.end - range.start;
-
-  // Held through a drag or pinch, so the edge under the finger keeps its
-  // scale; a range that no longer fits zooms back out when it ends.
-  const [heldZoom, setHeldZoom] = useState<number | null>(null);
+  const length = target.end - target.start;
   const fitSeconds =
     frameWidth > 0 ? (frameWidth - 2 * FIT_MARGIN) / PX_PER_SECOND : Infinity;
-  const zoom = heldZoom ?? Math.min(scale, Math.max(1, fitSeconds / length));
-  const pxPerSecond = PX_PER_SECOND * zoom;
-  const longest =
-    zoom > 1 ? clamp(fitSeconds / zoom, MIN_RANGE, MAX_RANGE) : MAX_RANGE;
+  // At rest. While a drag or pinch holds its zoom, only the UI thread knows.
+  const zoom = zoomFor(length, 0, scale, fitSeconds);
+  const longest = longestAt(zoom, fitSeconds);
 
   const center = frameWidth / 2;
-  const windowWidth = length * pxPerSecond;
-  const windowLeft = center - windowWidth / 2;
   const playingRange = mode === 'playingRange' && playhead !== undefined;
   const playing = mode === 'playing' && playhead !== undefined;
-  // Playing the take, the waveform scrolls under a playhead held at center.
-  const stripX = playing
-    ? center - playhead * pxPerSecond
-    : windowLeft - range.start * pxPerSecond;
-  const at = (seconds: number) => stripX + seconds * pxPerSecond;
 
   const rowHeight = Math.round(RANGE_HEIGHT * scale);
   const barMax = Math.round(BAR_MAX * scale);
@@ -369,87 +575,180 @@ export function RangeWaveform({
   const knobSize = BUTTON_SIZE + KNOB_RING * 2;
   const height =
     waveTop + rowHeight + Math.max(knobSize, PROGRESS_RING_SIZE) / 2;
+  const stripWidth = levels.length * BAR_SLOT;
 
-  // Gestures report to JS, like Waveform's scrub: the range is the parent's.
-  const drag = useRef<{
-    kind: 'scroll' | 'start' | 'end';
-    from: ReviewRange;
-  } | null>(null);
-  const pinchFrom = useRef<ReviewRange | null>(null);
+  const start = useSharedValue(target.start);
+  const end = useSharedValue(target.end);
+  const head = useSharedValue(playhead ?? 0);
+  const held = useSharedValue(0);
+  const place = useMemo(
+    () =>
+      (s: number, e: number, h: number, hd: number): Strip => {
+        'worklet';
+        const z = zoomFor(e - s, h, scale, fitSeconds);
+        const px = PX_PER_SECOND * z;
+        const windowWidth = (e - s) * px;
+        const windowLeft = center - windowWidth / 2;
+        // Playing the take, the waveform scrolls under a playhead held at
+        // center.
+        const stripX = playing ? center - hd * px : windowLeft - s * px;
+        return { zoom: z, px, windowLeft, windowWidth, stripX };
+      },
+    [scale, fitSeconds, center, playing],
+  );
+  const drawn: Drawn = { start, end, held, head, place };
+
+  // A range the zone didn't report itself, like opening a comment, eases
+  // there; TalkBack's lands at once. A drag or pinch owns the drawn range
+  // until it ends.
+  const reported = useRef<ReviewRange | null>(null);
+  const gesturing = useRef(false);
+  const [gestureEnds, setGestureEnds] = useState(0);
+  // Where an ease set out from, so the bars along the way stay mounted.
+  // Numbered, so an ease that was cut short clears only its own.
+  const [glideFrom, setGlideFrom] = useState<ReviewRange | null>(null);
+  const glides = useRef(0);
+  const easeMs = reduceMotion ? 0 : OPEN_MS;
+  const { x1, y1, x2, y2 } = theme.motion.easeStandard;
+  useLayoutEffect(() => {
+    if (gesturing.current) return;
+    const own = reported.current;
+    reported.current = null;
+    const to = { start: target.start, end: target.end };
+    if (start.value === to.start && end.value === to.end) return;
+    cancelAnimation(start);
+    cancelAnimation(end);
+    const glide = ++glides.current;
+    if (easeMs === 0 || (own && own.start === to.start && own.end === to.end)) {
+      setGlideFrom(null);
+      start.value = to.start;
+      end.value = to.end;
+      return;
+    }
+    setGlideFrom({ start: start.value, end: end.value });
+    const landed = () => {
+      if (glides.current === glide) setGlideFrom(null);
+    };
+    const timing = { duration: easeMs, easing: Easing.bezier(x1, y1, x2, y2) };
+    start.value = withTiming(to.start, timing);
+    end.value = withTiming(to.end, timing, () => {
+      scheduleOnRN(landed);
+    });
+  }, [
+    target.start,
+    target.end,
+    gestureEnds,
+    easeMs,
+    x1,
+    y1,
+    x2,
+    y2,
+    start,
+    end,
+  ]);
+
+  // Playback reports every 100ms or so; the playhead runs on between them,
+  // linear like Waveform's strip.
+  // The playhead mounts once its first report is in, or it would draw a
+  // frame where the last playback left it.
+  const lastHead = useRef<number | null>(null);
+  const [headPlaced, setHeadPlaced] = useState(false);
+  const moving = playing || playingRange;
+  const releaseMs = theme.motion.releaseMs;
+  useLayoutEffect(() => {
+    if (!moving || playhead === undefined) {
+      lastHead.current = null;
+      setHeadPlaced(false);
+      return;
+    }
+    const prev = lastHead.current;
+    lastHead.current = playhead;
+    cancelAnimation(head);
+    if (
+      prev === null ||
+      reduceMotion ||
+      Math.abs(playhead - prev) > SEEK_JUMP
+    ) {
+      head.value = playhead;
+      setHeadPlaced(true);
+      return;
+    }
+    head.value = withTiming(playhead, {
+      duration: releaseMs,
+      easing: Easing.linear,
+    });
+  }, [moving, playhead, reduceMotion, releaseMs, head]);
+
+  // Gestures move the drawn range on the UI thread and report each step to
+  // JS: the range is the parent's.
+  const dragKind = useSharedValue(NO_DRAG);
+  const from = useSharedValue<ReviewRange>({ start: 0, end: 0 });
+  const pinching = useSharedValue(false);
+  const limited = useSharedValue(false);
   const editable = mode === 'idle';
 
-  const report = (next: ReviewRange, resizing: boolean) => {
-    const nextLength = next.end - next.start;
-    const limited =
-      resizing &&
-      (nextLength <= MIN_RANGE + 1e-6 || nextLength >= longest - 1e-6);
-    if (limited && !atLimitRef.current) haptics.tick();
-    atLimitRef.current = limited;
-    setAtLimit(limited);
-    reported.current = next;
+  // The second a drag has reached, so its bars stay mounted even if the
+  // parent keeps its own range.
+  const [dragAt, setDragAt] = useState<number | null>(null);
+
+  const tick = () => haptics.tick();
+  const begin = (resizing: boolean) => {
+    gesturing.current = true;
+    glides.current += 1;
+    setGlideFrom(null);
+    if (resizing) setAdjusting(true);
+  };
+  const report = (next: ReviewRange, isLimited: boolean) => {
+    setAtLimit(isLimited);
+    setDragAt(Math.round((next.start + next.end) / 2));
     onRangeChange(next);
   };
-  /** `x` is where the finger came down, not where the drag activated. */
-  const panStart = (x: number) => {
-    const toStart = Math.abs(x - windowLeft);
-    const toEnd = Math.abs(x - (windowLeft + windowWidth));
-    // A short window has both edges in reach; take the nearer one.
-    const kind =
-      Math.min(toStart, toEnd) > EDGE_GRAB
-        ? 'scroll'
-        : toEnd < toStart
-        ? 'end'
-        : 'start';
-    drag.current = { kind, from: range };
-    setHeldZoom(zoom);
-    if (kind !== 'scroll') setAdjusting(true);
-  };
-  const panUpdate = (dx: number) => {
-    const d = drag.current;
-    if (!d || pinchFrom.current) return;
-    // Scrolling drags the waveform, so the range moves the other way.
-    const dt = dx / pxPerSecond;
-    // The window stays centered, so an edge moves half as far as its length
-    // changes; doubling keeps the edge, and the time under it, on the finger.
-    const edge = (2 * dx) / pxPerSecond;
-    if (d.kind === 'scroll') {
-      report(clampRange(d.from.start - dt, d.from.end - dt, duration), false);
-    } else if (d.kind === 'start') {
-      const start = clamp(
-        d.from.start + edge,
-        Math.max(0, d.from.end - longest),
-        d.from.end - MIN_RANGE,
-      );
-      report({ start, end: d.from.end }, true);
-    } else {
-      const end = clamp(
-        d.from.end + edge,
-        d.from.start + MIN_RANGE,
-        Math.min(duration, d.from.start + longest),
-      );
-      report({ start: d.from.start, end }, true);
-    }
-  };
-  const gestureEnd = () => {
-    drag.current = null;
-    pinchFrom.current = null;
-    atLimitRef.current = false;
-    setHeldZoom(null);
+  const finish = () => {
+    gesturing.current = false;
     setAdjusting(false);
     setAtLimit(false);
+    setDragAt(null);
+    // A parent that kept its own range gets it drawn again.
+    setGestureEnds(n => n + 1);
   };
-  const pinchStart = () => {
-    pinchFrom.current = range;
-    setHeldZoom(zoom);
-    setAdjusting(true);
+  /** Holds the drawn range and zoom where the gesture finds them. */
+  const grab = () => {
+    'worklet';
+    cancelAnimation(start);
+    cancelAnimation(end);
+    from.value = { start: start.value, end: end.value };
+    held.value = place(start.value, end.value, 0, head.value).zoom;
   };
-  const pinchUpdate = (factor: number) => {
-    const from = pinchFrom.current;
-    if (!from) return;
-    const mid = (from.start + from.end) / 2;
-    const half =
-      clamp((from.end - from.start) * factor, MIN_RANGE, longest) / 2;
-    report(clampRange(mid - half, mid + half, duration, longest), true);
+  const apply = (next: ReviewRange, resizing: boolean) => {
+    'worklet';
+    start.value = next.start;
+    end.value = next.end;
+    const nextLength = next.end - next.start;
+    const most = longestAt(held.value, fitSeconds);
+    const isLimited =
+      resizing && (nextLength <= MIN_RANGE + 1e-6 || nextLength >= most - 1e-6);
+    if (isLimited && !limited.value) scheduleOnRN(tick);
+    limited.value = isLimited;
+    scheduleOnRN(report, next, isLimited);
+  };
+  /**
+   * Ends a pan or pinch that started; a touch that never became one, like a
+   * tap or a page scroll, leaves the range alone.
+   */
+  const release = (panning: boolean) => {
+    'worklet';
+    if (panning) {
+      if (dragKind.value === NO_DRAG) return;
+      dragKind.value = NO_DRAG;
+    } else {
+      if (!pinching.value) return;
+      pinching.value = false;
+    }
+    if (dragKind.value !== NO_DRAG || pinching.value) return;
+    limited.value = false;
+    // A range that no longer fits zooms back out.
+    held.value = 0;
+    scheduleOnRN(finish);
   };
 
   const pan = Gesture.Pan()
@@ -459,29 +758,76 @@ export function RangeWaveform({
     .activeOffsetX([-PAN_SLOP, PAN_SLOP])
     .failOffsetY([-VERTICAL_FAIL, VERTICAL_FAIL])
     .onStart(e => {
-      scheduleOnRN(panStart, e.x - e.translationX);
+      grab();
+      // Judged where the finger came down, not where the drag activated.
+      const x = e.x - e.translationX;
+      const g = place(start.value, end.value, held.value, head.value);
+      const toStart = Math.abs(x - g.windowLeft);
+      const toEnd = Math.abs(x - (g.windowLeft + g.windowWidth));
+      // A short window has both edges in reach; take the nearer one.
+      const kind =
+        Math.min(toStart, toEnd) > EDGE_GRAB
+          ? SCROLL
+          : toEnd < toStart
+          ? END_EDGE
+          : START_EDGE;
+      dragKind.value = kind;
+      scheduleOnRN(begin, kind !== SCROLL);
     })
     .onUpdate(e => {
-      scheduleOnRN(panUpdate, e.translationX);
+      const kind = dragKind.value;
+      if (kind === NO_DRAG || pinching.value) return;
+      const f = from.value;
+      const px = PX_PER_SECOND * held.value;
+      const most = longestAt(held.value, fitSeconds);
+      // Scrolling drags the waveform, so the range moves the other way.
+      const dt = e.translationX / px;
+      // The window stays centered, so an edge moves half as far as its
+      // length changes; doubling keeps the edge, and the time under it, on
+      // the finger.
+      const edge = (2 * e.translationX) / px;
+      if (kind === SCROLL) {
+        apply(clampRange(f.start - dt, f.end - dt, duration), false);
+      } else if (kind === START_EDGE) {
+        const s = clamp(
+          f.start + edge,
+          Math.max(0, f.end - most),
+          f.end - MIN_RANGE,
+        );
+        apply({ start: s, end: f.end }, true);
+      } else {
+        const en = clamp(
+          f.end + edge,
+          f.start + MIN_RANGE,
+          Math.min(duration, f.start + most),
+        );
+        apply({ start: f.start, end: en }, true);
+      }
     })
     .onFinalize(() => {
-      scheduleOnRN(gestureEnd);
+      release(true);
     });
   const pinch = Gesture.Pinch()
     .withTestId(`${testID ?? 'range-waveform'}-pinch`)
     .enabled(editable)
     .onStart(() => {
-      scheduleOnRN(pinchStart);
+      grab();
+      pinching.value = true;
+      scheduleOnRN(begin, true);
     })
     .onUpdate(e => {
-      scheduleOnRN(pinchUpdate, e.scale);
+      if (!pinching.value) return;
+      const f = from.value;
+      const most = longestAt(held.value, fitSeconds);
+      const mid = (f.start + f.end) / 2;
+      const half = clamp((f.end - f.start) * e.scale, MIN_RANGE, most) / 2;
+      apply(clampRange(mid - half, mid + half, duration, most), true);
     })
     .onFinalize(() => {
-      scheduleOnRN(gestureEnd);
+      release(false);
     });
 
   const onAccessibilityAction = (e: AccessibilityActionEvent) => {
-    const { start, end } = target;
     const step = {
       increment: [A11Y_STEP, A11Y_STEP],
       decrement: [-A11Y_STEP, -A11Y_STEP],
@@ -490,8 +836,8 @@ export function RangeWaveform({
     }[e.nativeEvent.actionName];
     if (step) {
       const next = clampRange(
-        start + step[0],
-        end + step[1],
+        target.start + step[0],
+        target.end + step[1],
         duration,
         longest,
       );
@@ -500,38 +846,38 @@ export function RangeWaveform({
     }
   };
 
-  // Mount only bars near the frame; a five-minute take has 600 of them.
-  const viewWidth = frameWidth || UNMEASURED_WIDTH;
+  // Mount only bars near the range; a five-minute take has 600 of them.
+  const reach = (frameWidth || UNMEASURED_WIDTH) / PX_PER_SECOND;
+  const middle = (r: ReviewRange) => (r.start + r.end) / 2;
+  const anchors = playing
+    ? [playhead]
+    : [
+        middle(target),
+        ...(glideFrom ? [middle(glideFrom)] : []),
+        ...(dragAt === null ? [] : [dragAt]),
+      ];
   const first = Math.max(
     0,
-    Math.floor(((-stripX - WINDOW_MARGIN) / pxPerSecond) * BARS_PER_SECOND),
+    Math.floor(((Math.min(...anchors) - reach) * BARS_PER_SECOND) / BAR_CHUNK) *
+      BAR_CHUNK,
   );
   const last = Math.min(
     levels.length,
-    Math.ceil(
-      ((viewWidth - stripX + WINDOW_MARGIN) / pxPerSecond) * BARS_PER_SECOND,
-    ),
+    Math.ceil(((Math.max(...anchors) + reach) * BARS_PER_SECOND) / BAR_CHUNK) *
+      BAR_CHUNK,
   );
 
   const recording = mode === 'recording';
-  // While playing, the bars light up from the range to the playhead.
-  const litTo = playingRange
-    ? clamp(playhead, range.start, range.end)
-    : playing
-    ? Math.max(range.start, playhead)
-    : range.end;
-  const litWidth = (litTo - range.start) * pxPerSecond;
-  const played = playingRange ? (playhead - range.start) / length : 0;
+  const played = playingRange ? (playhead - target.start) / length : 0;
   const chip = recording
     ? {
         kind: 'locked' as const,
-        text: `${formatTime(range.start)} – ${formatTime(range.end)}`,
+        text: `${formatTime(target.start)} – ${formatTime(target.end)}`,
       }
     : atLimit
     ? { kind: 'limit' as const, text: `${Math.round(length)}s` }
     : null;
   const id = (part: string) => (testID ? `${testID}-${part}` : undefined);
-
   return (
     <GestureDetector gesture={Gesture.Simultaneous(pan, pinch)}>
       <View
@@ -560,71 +906,85 @@ export function RangeWaveform({
           }
           onAccessibilityAction={onAccessibilityAction}
           style={[
-            styles.layer,
-            { top: waveTop, width: viewWidth, height: rowHeight },
+            layers.placed,
+            {
+              top: waveTop,
+              width: frameWidth || UNMEASURED_WIDTH,
+              height: rowHeight,
+            },
           ]}
           testID={id('range')}
         />
         {frameWidth > 0 ? (
           <>
             {comments.map(c => (
-              <RangeBand
+              <BandLayer
                 key={`band-${c.id}`}
-                width={(c.end - c.start) * pxPerSecond}
+                drawn={drawn}
+                from={c.start}
+                to={c.end}
+                top={waveTop}
                 height={rowHeight}
-                selected={c.id === selectedId}
-                style={[styles.layer, { top: waveTop, left: at(c.start) }]}
-              />
+              >
+                <RangeBand height={rowHeight} selected={c.id === selectedId} />
+              </BandLayer>
             ))}
-            <Bars
-              levels={levels}
-              first={first}
-              last={last}
-              left={stripX}
+            <BarsLayer
+              drawn={drawn}
+              width={stripWidth}
+              height={rowHeight}
               top={waveTop}
-              zoom={zoom}
-              rowHeight={rowHeight}
-              barMax={barMax}
-              comments={comments}
-              style={recording ? styles.dim : undefined}
-            />
-            {litWidth > 0 ? (
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.clip,
-                  {
-                    top: waveTop,
-                    left: at(range.start),
-                    width: litWidth,
-                    height: rowHeight,
-                  },
-                ]}
-                testID={id('lit')}
+              style={recording && styles.dim}
+              testID={id('strip')}
+            >
+              <Bars
+                levels={levels}
+                first={first}
+                last={last}
+                rowHeight={rowHeight}
+                barMax={barMax}
+                comments={comments}
+              />
+            </BarsLayer>
+            <LitLayer
+              drawn={drawn}
+              playing={playingRange ? 'range' : playing ? 'take' : null}
+              top={waveTop}
+              height={rowHeight}
+              testID={id('lit')}
+            >
+              <BarsLayer
+                drawn={drawn}
+                width={stripWidth}
+                height={rowHeight}
+                top={0}
+                fromRange
               >
                 <Bars
                   levels={levels}
                   first={first}
                   last={last}
-                  left={stripX - at(range.start)}
-                  top={0}
-                  zoom={zoom}
                   rowHeight={rowHeight}
                   barMax={barMax}
                   played
                 />
-              </View>
-            ) : null}
+              </BarsLayer>
+            </LitLayer>
             {comments.map(c => (
               <MarkerLane
                 key={`marker-${c.id}`}
+                drawn={drawn}
+                from={c.start}
+                to={c.end}
                 lane={lanes.get(c.id) ?? 0}
                 step={markerLane}
+                size={markerSize}
+                top={waveTop - MARKER_TO_WAVE - markerSize}
                 testID={id(`lane-${c.id}`)}
               >
                 <RangeMarker
                   author={c.author}
-                  width={(c.end - c.start) * pxPerSecond}
+                  width={(c.end - c.start) * PX_PER_SECOND * zoom}
                   size={markerSize}
                   selected={c.id === selectedId}
                   onPress={
@@ -635,48 +995,42 @@ export function RangeWaveform({
                   accessibilityLabel={`${c.author}'s comment, ${formatTime(
                     c.start,
                   )} to ${formatTime(c.end)}`}
-                  style={[
-                    styles.layer,
-                    {
-                      left: at(c.start),
-                      top: waveTop - MARKER_TO_WAVE - markerSize,
-                    },
-                  ]}
+                  style={layers.fill}
                   testID={id(`marker-${c.id}`)}
                 />
               </MarkerLane>
             ))}
             {playing ? null : (
-              <RangeWindow
-                width={windowWidth}
+              <WindowLayer
+                drawn={drawn}
+                top={waveTop}
                 height={rowHeight}
-                state={
-                  recording
-                    ? 'recording'
-                    : adjusting || atLimit
-                    ? 'adjusting'
-                    : 'idle'
-                }
-                style={[styles.layer, { top: waveTop, left: windowLeft }]}
                 testID={id('window')}
-              />
+              >
+                <RangeWindow
+                  height={rowHeight}
+                  state={
+                    recording
+                      ? 'recording'
+                      : adjusting || atLimit
+                      ? 'adjusting'
+                      : 'idle'
+                  }
+                />
+              </WindowLayer>
             )}
-            {playing || playingRange ? (
-              <Playhead
-                height={rowHeight + (playingRange ? 2 * overhang : 0)}
+            {(playing || playingRange) && headPlaced ? (
+              <PlayheadLayer
+                drawn={drawn}
                 head={playheadHead}
-                style={[
-                  styles.layer,
-                  {
-                    top:
-                      waveTop -
-                      playheadHead / 2 -
-                      (playingRange ? overhang : 0),
-                    left: at(playhead) - playheadHead / 2,
-                  },
-                ]}
+                top={waveTop - playheadHead / 2 - (playingRange ? overhang : 0)}
                 testID={id('playhead')}
-              />
+              >
+                <Playhead
+                  height={rowHeight + (playingRange ? 2 * overhang : 0)}
+                  head={playheadHead}
+                />
+              </PlayheadLayer>
             ) : null}
             {chip ? (
               <View
@@ -751,11 +1105,6 @@ interface BarsProps {
   levels: readonly number[];
   first: number;
   last: number;
-  /** Where bar 0 would sit. */
-  left: number;
-  top: number;
-  /** Bars and the gaps between them widen with it. */
-  zoom: number;
   rowHeight: number;
   /** The tallest bar, at level 1. */
   barMax: number;
@@ -765,27 +1114,25 @@ interface BarsProps {
    */
   played?: boolean;
   comments?: readonly RangeComment[];
-  style?: StyleProp<ViewStyle>;
 }
 
-/** Figma Wave bar (2409:505), one per half second of the take. */
+/**
+ * Figma Wave bar (2409:505), one per half second of the take, laid out at 1×
+ * along the strip; the strip zooms them.
+ */
 const Bars = memo(function Bars({
   levels,
   first,
   last,
-  left,
-  top,
-  zoom,
   rowHeight,
   barMax,
   played = false,
   comments = NO_COMMENTS,
-  style,
 }: BarsProps) {
   const styles = useThemedStyles(t => ({
-    fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
     bar: {
       position: 'absolute',
+      width: BAR_WIDTH,
       borderRadius: t.radius.full,
       backgroundColor: t.roles.fgInactive,
     },
@@ -803,19 +1150,10 @@ const Bars = memo(function Bars({
         style={[
           styles.bar,
           played ? styles.played : marked ? styles.marked : null,
-          {
-            left: left + i * BAR_SLOT * zoom,
-            top: top + (rowHeight - h) / 2,
-            width: BAR_WIDTH * zoom,
-            height: h,
-          },
+          { left: i * BAR_SLOT, top: (rowHeight - h) / 2, height: h },
         ]}
       />,
     );
   }
-  return (
-    <View pointerEvents="none" style={[styles.fill, style]}>
-      {bars}
-    </View>
-  );
+  return <>{bars}</>;
 });

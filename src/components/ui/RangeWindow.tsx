@@ -13,8 +13,8 @@ const HEAVY_STROKE = 3;
 export type RangeWindowState = 'idle' | 'adjusting' | 'recording';
 
 export interface RangeWindowProps {
-  /** The range's length on the waveform. */
-  width: number;
+  /** The range's length on the waveform. Omitted, it fills what holds it. */
+  width?: number;
   /** The waveform row's height; Figma's 68 unless the zone is sized up. */
   height?: number;
   /**
@@ -56,7 +56,7 @@ export function RangeWindow({
         styles.window,
         state === 'adjusting' && styles.adjusting,
         state === 'recording' && styles.recording,
-        { width, height },
+        { width: width ?? '100%', height },
         style,
       ]}
       testID={testID}

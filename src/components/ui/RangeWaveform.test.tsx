@@ -88,6 +88,20 @@ function Controlled({
   );
 }
 
+type Shift = Record<string, number>;
+/** A layer's static style, with what the UI thread last drew over it. */
+const look = (id: string) => {
+  const node = screen.getByTestId(id);
+  return { ...StyleSheet.flatten(node.props.style), ...getAnimatedStyle(node) };
+};
+/** How far a layer's transform moves it. */
+const shift = (id: string, axis = 'translateX') =>
+  (getAnimatedStyle(screen.getByTestId(id)).transform as Shift[]).find(
+    t => axis in t,
+  )?.[axis] as number;
+/** Lets the UI thread draw a frame. */
+const frame = () => act(() => jest.advanceTimersByTime(16));
+
 async function renderMeasured(node: React.ReactElement) {
   await render(node);
   await fireEvent(screen.getByTestId('range'), 'layout', {
@@ -155,13 +169,10 @@ describe('RangeWaveform', () => {
     await renderMeasured(<Controlled comments={COMMENTS} scale={1.5} />);
 
     // The 10s window: Figma's 120 × 68 becomes 180 × 102.
-    expect(
-      StyleSheet.flatten(screen.getByTestId('range-window').props.style),
-    ).toMatchObject({ width: 180, height: 102 });
+    expect(look('range-window')).toMatchObject({ width: 180, height: 102 });
     // Faces grow from 28 to 42; the marker spans its 10s at 180.
-    expect(
-      StyleSheet.flatten(screen.getByTestId('range-marker-a').props.style),
-    ).toMatchObject({ width: 180, height: 42 });
+    expect(look('range-lane-a').width).toBe(180);
+    expect(look('range-marker-a').height).toBe(42);
   });
 
   it('drops the second lane until there is a marker, at any zoom', async () => {
@@ -185,9 +196,7 @@ describe('RangeWaveform', () => {
     );
 
     // 25s won't fit at 1.5×; it zooms to fill 412 less 24 a side.
-    const window = StyleSheet.flatten(
-      screen.getByTestId('range-window').props.style,
-    );
+    const window = look('range-window');
     expect(window.width).toBeCloseTo(364);
     expect(window.height).toBe(102);
     await fireEvent(
@@ -346,18 +355,15 @@ describe('RangeWaveform', () => {
     await renderMeasured(
       <Controlled mode="playingRange" playhead={37.5} onPlay={onPlay} />,
     );
-    const flat = (id: string) =>
-      StyleSheet.flatten(screen.getByTestId(id).props.style);
-
     expect(screen.getByTestId('range-window')).toBeTruthy();
     expect(screen.queryByTestId('range-chip')).toBeNull();
     // 7.5s into the 10s window at 146: 90pt in. The line reaches 8pt past
     // the window's top (42) and bottom, under a 10pt head.
-    expect(flat('range-playhead')).toMatchObject({
-      left: 146 + 90 - 5,
-      top: 42 - 5 - 8,
-      height: 68 + 16 + 5,
-    });
+    expect(shift('range-playhead')).toBe(146 + 90 - 5);
+    expect(look('range-playhead').top).toBe(42 - 5 - 8);
+    const [line] = screen.getByTestId('range-playhead').children;
+    const { style } = (line as Exclude<typeof line, string>).props;
+    expect(StyleSheet.flatten(style).height).toBe(68 + 16 + 5);
     expect(
       screen.getByLabelText('Range played').props.accessibilityValue,
     ).toMatchObject({ now: 75 });
@@ -369,20 +375,17 @@ describe('RangeWaveform', () => {
     await renderMeasured(
       <Controlled mode="playing" playhead={33.4} comments={COMMENTS} />,
     );
-    const flat = (id: string) =>
-      StyleSheet.flatten(screen.getByTestId(id).props.style);
-
     expect(screen.queryByTestId('range-window')).toBeNull();
     expect(screen.queryByLabelText('Play the range')).toBeNull();
     // RR 05 shows the time in the caption, not on the waveform.
     expect(screen.queryByTestId('range-chip')).toBeNull();
     // The playhead holds at the center (206) and the waveform scrolls under
     // it: Naomi's marker at 0:10 sits 23.4s left of it.
-    expect(flat('range-playhead').left).toBe(206 - 5);
-    expect(flat('range-marker-a').left).toBeCloseTo(206 - 23.4 * 12);
+    expect(shift('range-playhead')).toBe(206 - 5);
+    expect(shift('range-lane-a')).toBeCloseTo(206 - 23.4 * 12);
     // Bars light from the range's start, 3.4s back, up to the playhead.
-    expect(flat('range-lit').left).toBeCloseTo(206 - 3.4 * 12);
-    expect(flat('range-lit').width).toBeCloseTo(3.4 * 12);
+    expect(shift('range-lit')).toBeCloseTo(206 - 3.4 * 12);
+    expect(look('range-lit').width).toBeCloseTo(3.4 * 12);
   });
 
   describe('handed a range, like an opened comment', () => {
@@ -401,9 +404,7 @@ describe('RangeWaveform', () => {
     // The window stays centered at 146; the strip moves under it, so
     // Naomi's marker at 0:10 sits at 146 + (10 - start) * 12.
     const markerAt = (start: number) => 146 + (10 - start) * 12;
-    const marker = () =>
-      StyleSheet.flatten(screen.getByTestId('range-marker-a').props.style)
-        ?.left as number;
+    const marker = () => shift('range-lane-a');
     const renderAt = async (range: ReviewRange) => {
       const view = await render(zone(range));
       await fireEvent(screen.getByTestId('range'), 'layout', {
@@ -441,8 +442,10 @@ describe('RangeWaveform', () => {
 
     it('lands at once with reduced motion', async () => {
       mockReduceMotion = true;
+      jest.useFakeTimers();
       const { rerender } = await renderAt({ start: 30, end: 40 });
       await rerender(zone({ start: 60, end: 70 }));
+      await frame();
       expect(marker()).toBe(markerAt(60));
     });
 
@@ -454,13 +457,152 @@ describe('RangeWaveform', () => {
     });
   });
 
+  describe('on the UI thread', () => {
+    const zone = (
+      props: Partial<React.ComponentProps<typeof RangeWaveform>>,
+    ) => (
+      <UiVersionOverride value="next">
+        <RangeWaveform
+          levels={LEVELS}
+          duration={DURATION}
+          range={{ start: 30, end: 40 }}
+          onRangeChange={jest.fn()}
+          comments={[COMMENTS[0]]}
+          testID="range"
+          {...props}
+        />
+      </UiVersionOverride>
+    );
+    const measure = () =>
+      fireEvent(screen.getByTestId('range'), 'layout', {
+        nativeEvent: { layout: { width: 412, height: 166, x: 0, y: 0 } },
+      });
+    // The window is centered at 146, so Naomi's marker at 0:10 sits at
+    // 146 + (10 - start) * 12.
+    const markerAt = (start: number) => 146 + (10 - start) * 12;
+
+    it('draws a drag without waiting for the parent, and eases back to a range it kept', async () => {
+      jest.useFakeTimers();
+      const onRangeChange = jest.fn();
+      await render(zone({ onRangeChange }));
+      await measure();
+
+      // Dragged 120pt left: 10s later. This parent keeps 0:30–0:40.
+      fireGestureHandler(getByGestureTestId('range-pan'), [
+        { state: State.BEGAN, x: 100, translationX: 0 },
+        { state: State.ACTIVE, x: 40, translationX: -60 },
+        { state: State.ACTIVE, x: -20, translationX: -120 },
+        { state: State.END, x: -20, translationX: -120 },
+      ]);
+      await frame();
+      expect(onRangeChange).toHaveBeenLastCalledWith({ start: 40, end: 50 });
+      expect(shift('range-lane-a')).toBeLessThan(markerAt(40) + 20);
+
+      await act(() => jest.advanceTimersByTime(500));
+      expect(shift('range-lane-a')).toBe(markerAt(30));
+    });
+
+    it('runs the playhead on between reports, and lands a seek at once', async () => {
+      jest.useFakeTimers();
+      const playAt = (playhead: number) =>
+        zone({ mode: 'playingRange', playhead });
+      // 1s into the window at 146, under a 10pt head.
+      const headAt = (seconds: number) => 146 + (seconds - 30) * 12 - 5;
+      const { rerender } = await render(playAt(31));
+      await measure();
+      expect(shift('range-playhead')).toBe(headAt(31));
+
+      await rerender(playAt(31.1));
+      await act(() => jest.advanceTimersByTime(90));
+      expect(shift('range-playhead')).toBeGreaterThan(headAt(31));
+      expect(shift('range-playhead')).toBeLessThan(headAt(31.1));
+      await act(() => jest.advanceTimersByTime(200));
+      expect(shift('range-playhead')).toBeCloseTo(headAt(31.1));
+
+      await rerender(playAt(38));
+      await frame();
+      expect(shift('range-playhead')).toBeCloseTo(headAt(38));
+    });
+
+    it('lands each report at once with reduced motion', async () => {
+      mockReduceMotion = true;
+      jest.useFakeTimers();
+      const playAt = (playhead: number) =>
+        zone({ mode: 'playingRange', playhead });
+      const { rerender } = await render(playAt(31));
+      await measure();
+      await rerender(playAt(31.1));
+      await frame();
+      expect(shift('range-playhead')).toBeCloseTo(146 + 1.1 * 12 - 5);
+    });
+
+    it('draws the playhead where playback starts, not where it last stopped', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await render(
+        zone({ mode: 'playingRange', playhead: 31 }),
+      );
+      await measure();
+      await rerender(zone({ mode: 'idle' }));
+      await rerender(zone({ mode: 'playingRange', playhead: 38 }));
+      expect(shift('range-playhead')).toBe(146 + 8 * 12 - 5);
+    });
+
+    // A parent that takes every drag, and can be handed a range.
+    function Steered({ to }: { to: ReviewRange }) {
+      const [range, setRange] = useState(to);
+      const [handed, setHanded] = useState(to);
+      if (handed !== to) {
+        setHanded(to);
+        setRange(to);
+      }
+      return zone({ range, onRangeChange: setRange });
+    }
+    const firstBar = () => {
+      const [bar] = screen.getByTestId('range-strip').children;
+      return StyleSheet.flatten(
+        (bar as Exclude<typeof bar, string>).props.style,
+      ).left;
+    };
+
+    it('keeps the bars along a long ease mounted, and lets them go after', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await render(
+        <Steered to={{ start: 30, end: 40 }} />,
+      );
+      await measure();
+      expect(firstBar()).toBe(0);
+
+      await rerender(<Steered to={{ start: 100, end: 110 }} />);
+      await act(() => jest.advanceTimersByTime(100));
+      expect(firstBar()).toBe(0);
+      await act(() => jest.advanceTimersByTime(400));
+      expect(firstBar()).toBeGreaterThan(0);
+    });
+
+    it('lets the bars go when a drag cuts an ease short', async () => {
+      jest.useFakeTimers();
+      const { rerender } = await render(
+        <Steered to={{ start: 30, end: 40 }} />,
+      );
+      await measure();
+      await rerender(<Steered to={{ start: 100, end: 110 }} />);
+      await act(() => jest.advanceTimersByTime(150));
+
+      fireGestureHandler(getByGestureTestId('range-pan'), [
+        { state: State.BEGAN, x: 146, translationX: 0 },
+        { state: State.ACTIVE, x: 140, translationX: -6 },
+        { state: State.ACTIVE, x: 134, translationX: -12 },
+        { state: State.END, x: 134, translationX: -12 },
+      ]);
+      await act(() => jest.advanceTimersByTime(500));
+      // The drag took the range from partway along the ease.
+      expect(screen.queryByLabelText('Range 1:40 to 1:50 of 2:00')).toBeNull();
+      expect(firstBar()).toBeGreaterThan(0);
+    });
+  });
+
   describe('lanes', () => {
-    const lift = (id: string) =>
-      (
-        getAnimatedStyle(screen.getByTestId(id)).transform as {
-          translateY: number;
-        }[]
-      )[0].translateY;
+    const lift = (id: string) => shift(id, 'translateY');
     const selectNaomi = () =>
       fireEvent.press(screen.getByLabelText("Naomi's comment, 0:10 to 0:20"));
 

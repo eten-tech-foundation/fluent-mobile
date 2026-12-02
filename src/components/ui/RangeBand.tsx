@@ -4,7 +4,8 @@ import { useThemedStyles } from '../../theme/useTheme';
 import { RANGE_HEIGHT } from './RangeWindow';
 
 export interface RangeBandProps {
-  width: number;
+  /** Omitted, the band fills what holds it. */
+  width?: number;
   /** The waveform row's height; Figma's 68 unless the zone is sized up. */
   height?: number;
   /** Default fg/primary at opacity/8; Selected at opacity/16. */
@@ -38,7 +39,7 @@ export function RangeBand({
       style={[
         styles.band,
         selected && styles.selected,
-        { width, height },
+        { width: width ?? '100%', height },
         style,
       ]}
       testID={testID}
