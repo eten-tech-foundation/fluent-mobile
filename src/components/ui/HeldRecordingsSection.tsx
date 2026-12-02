@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { CircleAlert } from 'lucide-react-native';
 import { theme } from '../../theme';
 import { usePlaybackEngine } from '../../hooks/usePlaybackEngine';
 import type { HeldRecording } from '../../db/repositories/heldRecordingsRepository';
-import { WarningBanner } from './WarningBanner';
-import { DraftTakeRow } from './DraftTakeRow';
+import { Banner } from './Banner';
+import { PauseFill, PlayFill } from './icons';
+import { PlaybackProgressBar } from './PlaybackProgressBar';
+import { RoundButton } from './RoundButton';
 
 export type HeldRecordingChapterGroup = {
   key: string;
@@ -80,6 +81,14 @@ function formatHeldRecordingRange(recording: HeldRecording): string {
     return `${startChapter}:${startVerse}–${endChapter}:${endVerse}`;
   }
   return `v. ${recording.verseNumber}`;
+}
+
+/** Timer as `0:13`, matching the recording screens. */
+function formatDuration(ms: number): string {
+  const totalSec = Math.floor(Math.max(0, ms) / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 type HeldRecordingsSectionProps = {
@@ -215,10 +224,9 @@ export function HeldRecordingsSection({
 
   return (
     <View style={styles.section} testID="sync-held-section">
-      <WarningBanner
-        variant="amber"
-        icon={CircleAlert}
+      <Banner
         message={message}
+        style={styles.banner}
         testID="sync-held-banner"
       />
       <Text style={styles.help} testID="sync-held-help">
@@ -247,25 +255,58 @@ export function HeldRecordingsSection({
               {chapter.recordings.map(recording => {
                 const isCurrent = playingId === recording.id;
                 const isPlaying = isCurrent && playback.status === 'playing';
+                const durationMs =
+                  isCurrent && playback.durationMs > 0
+                    ? playback.durationMs
+                    : recording.durationMs ?? 0;
+                const positionMs = isCurrent ? playback.positionMs : 0;
+                const label = formatHeldRecordingLabel(recording);
+                const timeLabel =
+                  durationMs > 0
+                    ? `${formatDuration(positionMs)} / ${formatDuration(
+                        durationMs,
+                      )}`
+                    : formatDuration(positionMs);
                 return (
-                  <DraftTakeRow
+                  <View
                     key={recording.id}
-                    takeId={recording.id}
-                    takeNumber={recording.takeNumber}
-                    label={formatHeldRecordingLabel(recording)}
-                    positionMs={isCurrent ? playback.positionMs : 0}
-                    durationMs={
-                      isCurrent && playback.durationMs > 0
-                        ? playback.durationMs
-                        : recording.durationMs ?? 0
-                    }
-                    isPlaying={isPlaying}
-                    isSelected={false}
-                    leadingIndicator="none"
-                    onPlayPause={() => {
-                      void handlePlayPause(recording);
-                    }}
-                  />
+                    style={styles.take}
+                    testID={`sync-held-take-${recording.id}`}
+                  >
+                    <RoundButton
+                      icon={isPlaying ? PauseFill : PlayFill}
+                      accessibilityLabel={`${
+                        isPlaying ? 'Pause' : 'Play'
+                      } ${label}`}
+                      onPress={() => {
+                        void handlePlayPause(recording);
+                      }}
+                      testID={`record-play-button-${recording.id}`}
+                    />
+                    <View style={styles.takeBody}>
+                      <View style={styles.takeTopRow}>
+                        <Text
+                          style={styles.takeLabel}
+                          testID={`record-take-badge-${recording.id}`}
+                        >
+                          {label}
+                        </Text>
+                        <Text
+                          style={styles.takeTime}
+                          numberOfLines={1}
+                          accessibilityLabel={`Take time ${timeLabel}`}
+                        >
+                          {timeLabel}
+                        </Text>
+                      </View>
+                      <PlaybackProgressBar
+                        positionMs={positionMs}
+                        durationMs={durationMs}
+                        barCount={24}
+                        accentColor={theme.colors.waveformActive}
+                      />
+                    </View>
+                  </View>
                 );
               })}
             </View>
@@ -277,6 +318,10 @@ export function HeldRecordingsSection({
 }
 
 const styles = StyleSheet.create({
+  banner: {
+    marginHorizontal: theme.spacing.lg,
+    marginTop: theme.spacing.md,
+  },
   section: {
     width: '100%',
     paddingBottom: theme.spacing.md,
@@ -312,6 +357,31 @@ const styles = StyleSheet.create({
   chapterName: {
     fontSize: theme.typography.sizes.sm,
     fontWeight: theme.typography.weights.medium,
+    color: theme.colors.mutedForeground,
+  },
+  take: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+  },
+  takeBody: {
+    flex: 1,
+    gap: theme.spacing.xs,
+  },
+  takeTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: theme.spacing.sm,
+  },
+  takeLabel: {
+    flexShrink: 1,
+    fontSize: theme.typography.sizes.sm,
+    fontWeight: theme.typography.weights.medium,
+    color: theme.colors.foreground,
+  },
+  takeTime: {
+    fontSize: theme.typography.sizes.sm,
     color: theme.colors.mutedForeground,
   },
 });
