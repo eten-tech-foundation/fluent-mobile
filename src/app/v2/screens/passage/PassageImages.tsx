@@ -287,6 +287,7 @@ function ImageCard({
     grownTitle: { ...t.type.body, color: t.roles.fgPrimary },
     caption: { ...t.type.label, color: t.roles.fgSecondary },
     attribution: { ...t.type.meta, color: t.roles.fgSecondary },
+    grownMark: { width: 1, height: 1 },
   }));
   const [size, setSize] = useState<{ width: number; height: number } | null>(
     null,
@@ -365,6 +366,14 @@ function ImageCard({
         >
           {item.title}
         </Text>
+        {grown ? (
+          <View
+            pointerEvents="none"
+            importantForAccessibility="no"
+            style={styles.grownMark}
+            testID={`passage-image-${item.id}-grown`}
+          />
+        ) : null}
         {grown && item.caption ? (
           <Text
             style={styles.caption}

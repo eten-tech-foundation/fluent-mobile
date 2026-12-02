@@ -1,7 +1,7 @@
 # Open a Next Passage. An Observer card is not success: back out and
-# continue from the book. Requires a Passage-capable chapter. Post-login
-# sync may auto-push Prepare-for-Offline — dismiss and re-tap until Passage
-# mounts.
+# open the next book row. Tapping the same row again loops until timeout.
+# Requires a Passage-capable chapter. Post-login sync may auto-push
+# Prepare-for-Offline — dismiss and re-tap until Passage mounts.
 appId: com.eten.fluent
 ---
 - runFlow: goto-home.yaml
@@ -37,6 +37,7 @@ appId: com.eten.fluent
     commands:
       - tapOn:
           id: 'home-book-.*'
+- evalScript: ${output.bookPassageIndex = 0}
 - repeat:
     times: 8
     while:
@@ -49,8 +50,13 @@ appId: com.eten.fluent
             visible:
               id: 'observer-screen'
           commands:
+            - evalScript: ${output.bookPassageIndex = output.bookPassageIndex + 1}
             - tapOn:
                 id: 'observer-back'
+            - extendedWaitUntil:
+                visible:
+                  id: 'book-header|home-header'
+                timeout: 15000
       - runFlow:
           when:
             visible:
@@ -58,6 +64,7 @@ appId: com.eten.fluent
           commands:
             - tapOn:
                 id: 'book-passage-.*'
+                index: ${output.bookPassageIndex}
       - runFlow:
           when:
             visible:

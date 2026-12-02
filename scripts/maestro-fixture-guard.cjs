@@ -102,8 +102,9 @@ function referencesFixtureChapter(yaml) {
   );
 }
 
-// This alternative accepts only an actual unconditional scalar runFlow command
-// resolving to the repository helper, never a filename in comments or strings.
+// A column-0 runFlow to the milestone helper. An indented call inside a
+// conditional is invisible here; recursive preflight records that reach
+// separately. A filename in a comment or string does not count.
 function referencesMilestoneFixture(yaml, flowPath) {
   const body = String(yaml).split(/^---\s*$/m)[1] || '';
   return body.split(/\r?\n/).some(line => {
@@ -644,6 +645,7 @@ function evaluateChapterPreflight({
   cwd,
   fs,
   path,
+  reachedMilestoneHelper = false,
 }) {
   const include = includeTags || [];
   const exclude = excludeTags || [];
@@ -659,6 +661,14 @@ function evaluateChapterPreflight({
     const pinned = referencesFixtureChapter(flow.yaml) || milestonePinned;
     if (milestonePinned) needingMilestone.push(flow.path);
     if (pinned) needingChapter.push(flow.path);
+    if (
+      reachedMilestoneHelper &&
+      flow.path &&
+      nodePath.resolve(flow.path) === MILESTONE_FIXTURE_HELPER &&
+      !needingMilestone.includes(flow.path)
+    ) {
+      needingMilestone.push(flow.path);
+    }
     if (!tags.includes('mutating')) continue;
     mutating.push(flow.path);
     if (tags.includes(PFO_DOWNLOAD_TAG)) {
@@ -967,6 +977,11 @@ function preflightFromArgv({
         cwd: base,
         fs: nodeFs,
         path: nodePath,
+        reachedMilestoneHelper: nested.some(
+          flow =>
+            flow.path &&
+            nodePath.resolve(flow.path) === MILESTONE_FIXTURE_HELPER,
+        ),
       });
     } catch (error) {
       return { ok: false, status: 'BLOCKED', reason: error.message, flows: [] };

@@ -1,6 +1,7 @@
 # Open the fixture chapter by id into Next Passage. Requires
-# MAESTRO_FIXTURE_CHAPTER_ID. Missing id is a failed precondition (runner
-# preflight reports BLOCKED).
+# MAESTRO_FIXTURE_CHAPTER_ID. Ordered preflight also requires
+# MAESTRO_FIXTURE_MILESTONE_ID, because the book path below is reachable
+# even when Next up opens the chapter. A missing id is BLOCKED.
 # Prefer Next up (`home-next-{id}:…`); else Changes requested. The tiles
 # after the hero sit in a horizontal rail, so a vertical search can miss
 # one that is already in Next up. Next up only renders a few drafting
@@ -28,6 +29,12 @@ tags:
     commands:
       - tapOn:
           id: '^home-next-${output.fixtureChapterId}:.*'
+      # The tap returns before Passage mounts. The next step would still
+      # see Home and open the book on top of this chapter.
+      - extendedWaitUntil:
+          visible:
+            id: 'passage-header|observer-screen'
+          timeout: 15000
 - runFlow:
     when:
       notVisible:
@@ -40,6 +47,10 @@ tags:
           commands:
             - tapOn:
                 id: '^home-changes-requested-${output.fixtureChapterId}$'
+            - extendedWaitUntil:
+                visible:
+                  id: 'passage-header|observer-screen'
+                timeout: 15000
 - runFlow:
     when:
       notVisible:
@@ -69,6 +80,10 @@ tags:
             - runFlow: ../ensure/ensure-no-modal.yaml
             - tapOn:
                 id: '^home-next-${output.fixtureChapterId}:.*'
+            - extendedWaitUntil:
+                visible:
+                  id: 'passage-header|observer-screen'
+                timeout: 15000
 - runFlow:
     when:
       notVisible:

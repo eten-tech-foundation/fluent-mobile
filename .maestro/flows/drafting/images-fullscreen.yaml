@@ -33,26 +33,23 @@ tags:
     visible:
       id: 'passage-images-list'
     timeout: 30000
-# The title is on the tile already. Next reveals the credit only once grown.
-# This fixture image has attribution and no API caption, so the caption
-# testID stays absent. passage-image-*-attribution is the grown detail.
+# Caption and credit are optional. The grown mark belongs to the image
+# that opened, and only one image is grown. Index 0 stays that image.
 - assertNotVisible:
-    id: 'passage-image-.*-attribution'
-- assertNotVisible:
-    id: 'passage-image-.*-caption'
+    id: 'passage-image-.*-grown'
 - tapOn:
     id: 'passage-image-.*-zoom'
+    index: 0
 - extendedWaitUntil:
     visible:
-      id: 'passage-image-.*-attribution'
+      id: 'passage-image-.*-grown'
     timeout: 15000
-- assertNotVisible:
-    id: 'passage-image-.*-caption'
 - tapOn:
     id: 'passage-image-.*-toggle'
+    index: 0
 - extendedWaitUntil:
     notVisible:
-      id: 'passage-image-.*-attribution'
+      id: 'passage-image-.*-grown'
     timeout: 15000
 - tapOn:
     id: 'passage-resources-collapse'
