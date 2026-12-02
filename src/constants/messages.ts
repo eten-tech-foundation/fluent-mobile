@@ -23,12 +23,6 @@ export function formatUnuploadablePendingMessage(count: number): string {
 export const PROJECTS_EMPTY_MESSAGE =
   'No projects are available right now. Connect to the internet to sync and find available work.';
 
-export const MILESTONES_EMPTY_MESSAGE =
-  'No milestones are available right now. Connect to the internet to sync and find available work.';
-
-export const MY_WORK_EMPTY_MESSAGE =
-  "You don't have any chapters to work on right now. Check the Milestones tab to find available work.";
-
 /** Next Home has no Milestones tab to point to. */
 export const HOME_EMPTY_MESSAGE =
   "You don't have any chapters to work on right now. Connect to the internet to sync and find available work.";
@@ -60,6 +54,25 @@ export const TRANSLATION_NOTE_EMPTY_BODY = 'No note text available.';
 
 export const TRANSLATION_QUESTIONS_LOAD_ERROR =
   'Unable to load Translation Questions.';
+
+export const TRANSLATION_QUESTION_NO_ANSWER =
+  'No answer available for this question.';
+
+/** Next passage Translation Questions (#911). */
+export const PASSAGE_QUESTIONS_TITLE = 'Translation Questions';
+export const PASSAGE_QUESTIONS_OPEN_DETAIL =
+  'Questions and answers to check the meaning';
+export const PASSAGE_QUESTIONS_LOADING = 'Loading Translation Questions';
+export const PASSAGE_QUESTIONS_EMPTY = 'No Translation Questions here.';
+export const PASSAGE_QUESTIONS_UNPREPARED =
+  "Translation Questions aren't on this phone yet. Download them from Prepare for Offline while you're online.";
+export const PASSAGE_QUESTIONS_NO_TEXT =
+  "Translation Questions show once this chapter's text is on the phone.";
+export const PASSAGE_QUESTIONS_RETRY = 'Retry';
+export const TRANSLATION_QUESTIONS_RETRY_LABEL =
+  'Retry loading Translation Questions';
+export const PASSAGE_QUESTION_SHOW_ANSWER = 'Shows the answer';
+export const PASSAGE_QUESTION_HIDE_ANSWER = 'Hides the answer';
 
 /** One label for drawer Sign Out and More Settings Log out (#622). */
 export const ACCOUNT_SIGN_OUT_LABEL = 'Log out';
@@ -104,7 +117,7 @@ export const PREPARE_OFFLINE_NO_RESOURCES_FOR_SELECTION =
 export const PREPARE_OFFLINE_MANIFEST_LOADING =
   'Loading resources for the selected chapters…';
 
-/** Record tab warning banners (issue #269). */
+/** Passage banners for a chapter someone else holds, or a take conflict (#269). */
 export const RECORD_TAKEN_CHAPTER_WARNING =
   'This chapter is assigned to another translator.';
 export const RECORD_AUDIO_CONFLICT_WARNING =
@@ -148,7 +161,7 @@ export const RECORD_STAGE_ADVANCE_UNUPLOADABLE_WARNING =
 export const PERICOPE_UNAVAILABLE_WARNING =
   "Pericopes aren't available for this project. Showing verses instead.";
 
-/** Record tab when local `bible_texts` row is missing (#448). */
+/** Passage Record when the local `bible_texts` row is missing (#448). */
 export const RECORD_SOURCE_TEXT_SYNCING =
   'Source text still syncing for this verse — recording will unlock when ready.';
 export const RECORD_SOURCE_TEXT_UNAVAILABLE =
@@ -176,24 +189,24 @@ export const RECORD_NOT_OPEN =
   "Recording isn't open on this chapter right now.";
 export const RECORD_MAX_TAKES =
   'This passage has 5 takes. Delete one to record another.';
-/** The cap counts verse-by-verse takes too (#623), which the player doesn't show. */
+/** The cap counts verse-by-verse takes too (#623), which passage mode doesn't show. */
 export const RECORD_MAX_VERSE_TAKES =
-  'A verse here has 5 takes. Delete one in classic drafting to record.';
+  'A verse here has 5 takes. Switch to verse by verse in Settings and delete one to record.';
 export const RECORD_MAX_IN_PASSAGE_TAKES =
   'This verse is in 5 passage takes. Switch to Pericope in Settings and delete one to record it on its own.';
 export const RECORD_MAX_WITH_PASSAGE_TAKES =
   'This verse has 5 takes, counting passage takes over it. Delete one to record.';
 export const RECORD_NO_PERICOPE =
-  "This chapter isn't split into pericopes. Record it in classic drafting.";
+  "This chapter isn't split into pericopes. Switch to verse by verse in Settings to record it.";
 /** Choosing this take would replace an official take recorded as a verse or passage the other way (#896). */
 export const RECORD_REPLACEMENT_BLOCKED_TITLE = "Can't use this take yet";
 export const RECORD_REPLACEMENT_BLOCKED_MESSAGE =
   "An official take overlaps it, recorded as a verse or passage the other way. Replacing that isn't supported yet, so nothing changed. You can still listen to every take.";
 export const RECORD_OBSERVER =
   "You're observing this project, so you can listen but not record.";
-/** Another translator's take is official; the player only lists yours. */
+/** Another translator's take is official; this one is not taken over unseen. */
 export const RECORD_OTHERS_OFFICIAL =
-  "Another translator's take is official. Change it in classic drafting.";
+  "Another translator's take is official. In Everyone's takes, listen to it, then make yours official.";
 export const RECORD_VERSE_BY_VERSE = 'Recorded verse by verse';
 export const recordedOnTheirOwn = (count: number, total: number) =>
   `${count} of ${total} verses recorded on their own`;
@@ -232,12 +245,6 @@ export const swapPassageMessage = (take: RangedTake) =>
   )} anymore.`;
 export const RECORD_OVER_PASSAGE_CANCEL = 'Cancel';
 export const RECORD_OVER_PASSAGE_CONFIRM = 'Record';
-/**
- * Legacy drafting, opened from the Next player for what it has no design for
- * yet: resources.
- */
-export const OPEN_CLASSIC_DRAFTING = 'Open in classic drafting';
-export const OPEN_CLASSIC_DRAFTING_DETAIL = 'Resources';
 /** Next's review of every account's takes here (#910). */
 export const TAKE_REVIEW_TITLE = "Everyone's takes";
 export const TAKE_REVIEW_OPEN_DETAIL = 'Listen to the takes others recorded';
@@ -245,6 +252,7 @@ export const TAKE_REVIEW_EMPTY = 'No takes here yet.';
 export const TAKE_REVIEW_MISSING = "This take's audio isn't on this phone.";
 export const TAKE_REVIEW_PLAY_FAILED = "Couldn't play this take. Try again.";
 export const TAKE_REVIEW_OFFICIAL = 'Official';
+export const TAKE_REVIEW_MAKE_OFFICIAL = 'Make official';
 export const TAKE_REVIEW_YOU = '(you)';
 /** One line on the take card, so these stay short. */
 export const RECORD_RECOVERED_TAKE = 'Take recovered. Eject finishes it.';

@@ -1,5 +1,5 @@
 import React, { type RefObject } from 'react';
-import type { ScrollView } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import {
   GestureDetector,
   type GestureType,
@@ -60,7 +60,6 @@ export function PassageHero({
   onClose,
   sync,
   onDownload,
-  onOpenClassic,
   onTitlePress,
   covered = false,
 }: {
@@ -84,7 +83,7 @@ export function PassageHero({
   layout: HeroLayout;
   openGesture: GestureType;
   closeGesture: GestureType;
-  scriptRef: RefObject<ScrollView | null>;
+  scriptRef: RefObject<ScrollViewInstance | null>;
   onHeaderLayout: (height: number) => void;
   onActionsLayout: (height: number) => void;
   /** The passage's translation notes, as chips in the script. */
@@ -95,7 +94,6 @@ export function PassageHero({
   onClose: () => void;
   sync: HeaderSync;
   onDownload: () => void;
-  onOpenClassic?: () => void;
   onTitlePress?: () => void;
   /** Under a note; TalkBack skips it. */
   covered?: boolean;
@@ -143,7 +141,6 @@ export function PassageHero({
           onListen={() => onOpen(false)}
           onRecord={() => onOpen(true)}
           onDownload={onDownload}
-          onOpenClassic={onOpenClassic}
         />
         <HeroHeader
           title={title}

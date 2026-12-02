@@ -82,7 +82,7 @@ export interface MyWorkChapter {
   assignedUserId: number | null;
   peerCheckerId: number | null;
   /**
-   * Assigned → mutable verse-detail; observer → guarded read-only destination.
+   * Assigned → the passage; observer → guarded read-only destination.
    * Set only after verified eligibility (not status alone).
    */
   listAccess: MyWorkListAccess;
@@ -462,6 +462,11 @@ export interface PendingRecording {
   isSelected: boolean;
   /** Incremented atomically when selection/canonical intent changes. */
   uploadIntentVersion?: number;
+  /**
+   * Last upload error. On a pending take it is only ever the released-from-hold
+   * marker (#855), which lets a still-denied upload return to `held`.
+   */
+  uploadError?: string | null;
 }
 
 /** A take deleted on device whose server copy is still to be removed (#716). */

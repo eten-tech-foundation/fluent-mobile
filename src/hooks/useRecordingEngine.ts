@@ -90,14 +90,16 @@ export function useRecordingEngine({
     [recorder],
   );
 
-  // Dual-mount Record tab keeps this hook alive across Bible/Resources. On
-  // true unmount (leave drafting), force-stop so the SharedObject release
+  // The hook stays alive while the passage does. On unmount, force-stop so
+  // the SharedObject release
   // isn't the only path that drops the mic.
   useEffect(() => {
     return () => {
       const current = engine.getStatus();
       if (current === 'recording' || current === 'paused') {
-        void engine.stop().catch(() => {
+        // Teardown: skip the minimum-run hold (#979). The recorder is about to
+        // be released and a take nobody asked to keep needs no file.
+        void engine.stop({ immediate: true }).catch(() => {
           void releaseRecordingAudioMode();
         });
       } else {

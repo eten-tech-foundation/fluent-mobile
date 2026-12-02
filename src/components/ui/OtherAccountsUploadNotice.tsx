@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Users } from 'lucide-react-native';
 import { theme, iconSizes, listIconStrokeWidth } from '../../theme';
-import { WarningBanner } from './WarningBanner';
+import { Banner } from './Banner';
 
 export const OTHER_ACCOUNT_SIGN_IN_MESSAGE =
   'Another account on this device must sign in to finish uploading.';
@@ -47,9 +47,7 @@ export function OtherAccountsUploadNotice({
         </View>
       ) : null}
       {needsSignIn ? (
-        <WarningBanner
-          variant="amber"
-          icon={Users}
+        <Banner
           message={OTHER_ACCOUNT_SIGN_IN_MESSAGE}
           testID="sync-other-accounts-sign-in"
         />

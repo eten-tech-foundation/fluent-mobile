@@ -7,10 +7,10 @@ import React, {
 } from 'react';
 import {
   BackHandler,
-  ScrollView,
   StyleSheet,
   View,
   type LayoutChangeEvent,
+  type ScrollViewInstance,
 } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,6 +51,7 @@ import { Footer } from './Footer';
 import { NoteScreen } from './NoteScreen';
 import { hasNotesStatus, NotesStatus } from './NotesStatus';
 import { PassageHero } from './PassageHero';
+import { PassageQuestions } from './PassageQuestions';
 import { PlayerChrome } from './PlayerChrome';
 import { PlayerKeys, type KeyAction, type ListenKeys } from './PlayerKeys';
 import { type Ready } from './ready';
@@ -62,6 +63,7 @@ import { TakeReview } from './TakeReview';
 import { TitleSheet } from './TitleSheet';
 import { usePassageImages } from './usePassageImages';
 import { usePassageNotes } from './usePassageNotes';
+import { usePassageQuestions } from './usePassageQuestions';
 import { useRecorder } from './useRecorder';
 import { useStageSend } from './useStageSend';
 import { useTakeReview } from './useTakeReview';
@@ -181,7 +183,6 @@ export function Sheet({
   milestoneName,
   onBack,
   onOpenBook,
-  onOpenClassic,
   sync,
   onDownload,
   downloadState,
@@ -203,8 +204,6 @@ export function Sheet({
   milestoneName: string;
   onBack: () => void;
   onOpenBook: () => void;
-  /** Legacy drafting for this chapter, for what Next can't do yet. */
-  onOpenClassic: () => void;
   sync: HeaderSync;
   onDownload: () => void;
   downloadState: ReturnType<typeof usePassage>['downloadState'];
@@ -234,7 +233,7 @@ export function Sheet({
   const [panel, setPanel] = useState(0);
   const [keys, setKeys] = useState(0);
   const progress = useSharedValue(0);
-  const scriptRef = useRef<ScrollView>(null);
+  const scriptRef = useRef<ScrollViewInstance>(null);
 
   const headerBottom = insets.top + header;
   const scriptTop = headerBottom + spacing.sm;
@@ -267,6 +266,7 @@ export function Sheet({
     audio: recorder.review,
     userId,
     open: reviewOpen,
+    onMakeOfficial: recorder.makeOfficial,
   });
   // A sheet left up would sit over a screen pushed on top.
   useEffect(() => {
@@ -345,11 +345,22 @@ export function Sheet({
         : undefined,
     [atRest, notes, lastNote, showRecord, openNote],
   );
-  // Leaving mid-take would ask first; the bridge waits until it's done.
-  const openClassic = capturing ? undefined : onOpenClassic;
   const { isOnline, hasResolved } = useConnectivity();
   const [playingVerse, setPlayingVerse] = useState<number | null>(null);
   const steps = recorder.verse;
+  const scopeLabel = steps ? `Verse ${steps.current}` : passage.reference;
+  const [questionsOpen, setQuestionsOpen] = useState(false);
+  // Like the notes, they load the first time they're asked for, then stay.
+  const [questionsAsked, setQuestionsAsked] = useState(false);
+  const questions = usePassageQuestions({
+    passage,
+    userId,
+    verse: steps?.current ?? null,
+    enabled: questionsAsked,
+  });
+  useEffect(() => {
+    if (!focused) setQuestionsOpen(false);
+  }, [focused]);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   // The full list loads the first time the card opens, or in the background
   // once the previews settle, then stays.
@@ -568,7 +579,7 @@ export function Sheet({
     [animateTo, capturing],
   );
 
-  // A take in progress asks first, like leaving a verse in the Record tab.
+  // A take in progress asks first, the same leave prompt as backing out.
   const { discardCapture } = recorder;
   const [leaving, setLeaving] = useState(false);
   // Nothing to leave once the take ends on its own.
@@ -700,7 +711,6 @@ export function Sheet({
           onClose={close}
           sync={sync}
           onDownload={onDownload}
-          onOpenClassic={openClassic}
           // Its book link would leave without asking, unlike Close.
           onTitlePress={capturing ? undefined : () => setTitleSheetOpen(true)}
           covered={noteOpen}
@@ -747,7 +757,10 @@ export function Sheet({
             recorder.releaseReview();
             onOpenBook();
           }}
-          onOpenClassic={onOpenClassic}
+          onOpenQuestions={() => {
+            setQuestionsAsked(true);
+            setQuestionsOpen(true);
+          }}
           onOpenReview={
             review.available && !capturing
               ? () => {
@@ -759,9 +772,17 @@ export function Sheet({
         />
         <TakeReview
           visible={reviewOpen}
-          scopeLabel={steps ? `Verse ${steps.current}` : passage.reference}
+          scopeLabel={scopeLabel}
           owners={review.owners}
           onClose={() => setReviewOpen(false)}
+        />
+        <PassageQuestions
+          visible={questionsOpen}
+          scopeLabel={scopeLabel}
+          scope={questions.scope}
+          state={questions.state}
+          onRetry={() => void questions.retry()}
+          onClose={() => setQuestionsOpen(false)}
         />
       </ColorModeScope>
       <PlayerChrome
@@ -796,7 +817,6 @@ export function Sheet({
                 <NotesStatus status={notes.status} onRetry={notes.retry} />
               ) : null
             }
-            onOpenClassic={openClassic}
             dimmed={lifted}
           />
         }

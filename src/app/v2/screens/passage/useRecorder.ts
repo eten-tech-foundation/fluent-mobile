@@ -59,15 +59,10 @@ import type { ReviewAudio } from './useTakeReview';
 
 const log = logger.create('useRecorder');
 
-/**
- * Something about this passage Legacy's Record tab would show as a banner.
- * `classic`: what it points at is only in classic drafting, so the notice
- * carries the way there.
- */
+/** Something about this passage the player shows as a banner. */
 export interface RecordNotice {
   id: string;
   message: string;
-  classic?: boolean;
 }
 
 /**
@@ -98,15 +93,15 @@ export interface VerseSteps {
   next: number | null;
   /** A take is in progress or saving, so the verse stays put. */
   locked: boolean;
-  /** Asks first mid-take, like leaving a verse in the Record tab. */
+  /** Asks first mid-take, the same leave prompt as backing out. */
   go: (verseNumber: number) => void;
 }
 
 /**
- * Record mode's state for the passage player. Recording works as in Legacy's
- * Record tab: the shared session holds the capture unit, the chapter claim
- * and the rules for who can record here. This turns it into what the fan,
- * the take card and the keys show. In verse mode it records one verse at a
+ * Record mode's state for the passage player. The shared session holds the
+ * capture unit, the chapter claim and the rules for who can record here.
+ * This turns it into what the fan, the take card and the keys show. In verse
+ * mode it records one verse at a
  * time, inside the passage.
  */
 export function useRecorder({
@@ -200,13 +195,14 @@ export function useRecorder({
     onChange: setVerse,
     audioState: verseAudio.state,
     discardCapture: verseAudio.discardCapture,
+    isStopPending: verseAudio.isStopPending,
     resetCapture: session.resetCapture,
   });
   // The passage's own assignment row, reloaded with it on focus and sync.
   const hasConflict =
     isDevPreviewChapterConflictEnabled() || assignment.hasConflict === true;
   const observerOnly = isObserverOnly(assignment, userId);
-  const classicReason =
+  const noPericope =
     !verseMode && session.pericopeUnavailable ? RECORD_NO_PERICOPE : null;
 
   // A saved, deleted or newly picked take re-reads the passage, so its recorded state and send line stay current.
@@ -227,7 +223,7 @@ export function useRecorder({
     reloadRef.current();
   }, [takesKey, textId, verseMode]);
 
-  // Legacy's Record tab warns when a selected take here can't upload (#585).
+  // Warn when a selected take here can't upload (#585).
   const { bibleId, bookId, chapterNumber } = assignment;
   const [unuploadable, setUnuploadable] = useState(false);
   useEffect(() => {
@@ -246,6 +242,23 @@ export function useRecorder({
   const capturing = session.captureActive;
   const live = verseAudio.state === 'recording';
   const paused = verseAudio.state === 'paused';
+  const saving = verseAudio.state === 'saving';
+  const held = capturing || saving;
+  // The take being saved joins the list before saving settles. Hold it back
+  // from the moment saving starts, so the in-progress tile neither renumbers
+  // nor doubles beside its own saved tile for a moment (#979). Snapshotting at
+  // `saving` rather than at record start keeps a late initial load of existing
+  // takes visible while recording; Record waits on that load (`takesLoaded`),
+  // so the snapshot is always taken from a complete list.
+  const savingTakeIds = useRef<Set<string> | null>(null);
+  if (!saving) {
+    savingTakeIds.current = null;
+  } else if (savingTakeIds.current === null) {
+    savingTakeIds.current = new Set(verseAudio.takes.map(t => t.id));
+  }
+  const savingIds = savingTakeIds.current;
+  const listedBeforeSave = (id: string) =>
+    savingIds === null || savingIds.has(id);
   // A take found paused without recording here was recovered after a crash.
   // A failed save also lands on paused, so saving keeps what came before.
   const [wentLive, setWentLive] = useState(false);
@@ -275,6 +288,11 @@ export function useRecorder({
   // record() awaits a commit, then starts from the session as it is by then.
   const latestAudio = useRef(verseAudio);
   latestAudio.current = verseAudio;
+  const takeListReady = (audio: typeof verseAudio) => {
+    if (audio.takesLoaded) return true;
+    if (audio.state === 'error') audio.retryTakesLoad();
+    return false;
+  };
   // Capture can become active while the sheet is still in Listen. Treat that
   // as Record showing so a pending delete is not committed and Eject can run.
   const shown = showing || capturing;
@@ -313,6 +331,7 @@ export function useRecorder({
     (verseMode
       ? t.granularity !== 'pericope'
       : session.effectiveUnit !== 'pericope' || t.granularity === 'pericope') &&
+    listedBeforeSave(t.id) &&
     !deletion.hiddenIds.has(t.id);
   const coverTakes = verseMode
     ? verseAudio.takes
@@ -416,6 +435,11 @@ export function useRecorder({
   const versesSelected =
     !verseMode &&
     verseAudio.takes.some(t => t.granularity !== 'pericope' && t.isSelected);
+  // What a new take would replace, for record() to tell, after its awaits,
+  // whether the replacement the user confirmed is still the one at stake.
+  const replacementKey = `${coveringTake?.id ?? ''}|${versesSelected}`;
+  const replacementRef = useRef(replacementKey);
+  replacementRef.current = replacementKey;
   const first = passage.verses[0];
   const last = passage.verses[passage.verses.length - 1];
   const othersOfficial =
@@ -439,7 +463,6 @@ export function useRecorder({
   const [stepping, setStepping] = useState(false);
   const steppingRef = useRef(false);
   const steps = useRef(0);
-  const held = capturing || verseAudio.state === 'saving';
   const pendingId = deletion.pending?.id ?? null;
   // Only while that take's undo is open; after that the selected take leads.
   const overrideId = frontOverride === pendingId ? frontOverride : null;
@@ -619,7 +642,7 @@ export function useRecorder({
   // A take waiting on undo is deleted first when Record is pressed.
   const atCap =
     !held &&
-    classicReason === null &&
+    noPericope === null &&
     !deletion.pending &&
     !verseAudio.canRecordNewTake;
   // Our own download doesn't go through sync, so say it's on its way.
@@ -636,7 +659,7 @@ export function useRecorder({
       ? RECORD_NOT_OPEN
       : observerOnly
       ? RECORD_OBSERVER
-      : classicReason);
+      : noPericope);
   const blockedReason = recovered
     ? RECORD_RECOVERED_TAKE
     : paused
@@ -671,14 +694,13 @@ export function useRecorder({
   } else if (observerOnly) {
     notices.push({ id: 'observer', message: RECORD_OBSERVER });
   }
-  if (classicReason !== null && !session.stageLocked) {
-    notices.push({ id: 'classic', message: classicReason, classic: true });
+  if (noPericope !== null && !session.stageLocked) {
+    notices.push({ id: 'no-pericope', message: noPericope });
   }
   if (othersOfficial) {
     notices.push({
       id: 'others-official',
       message: RECORD_OTHERS_OFFICIAL,
-      classic: true,
     });
   }
 
@@ -849,16 +871,26 @@ export function useRecorder({
       await verseAudio.resume();
       return;
     }
+    // A new take waits for the verse's takes to load, so its tile number and
+    // the take cap are counted from the full list (#979).
+    if (!takeListReady(latestAudio.current)) {
+      // A failed initial query leaves Record available as a retry affordance;
+      // never begin a capture from its incomplete result.
+      return;
+    }
     if (
       session.stageLocked ||
       session.drafterCaptureBlocked ||
       session.isTaken ||
       observerOnly ||
-      classicReason !== null
+      noPericope !== null
     ) {
       return;
     }
     const stepsBefore = steps.current;
+    // The replacement the confirms below are about. A save deselects what it
+    // overlaps, so a start must not go ahead on one the user has not seen.
+    const confirmedReplacement = replacementKey;
     if (
       coveringTake &&
       !(await confirmRecordOver(
@@ -879,6 +911,12 @@ export function useRecorder({
     }
     // A denied mic shows its own Settings alert and resolves false.
     if (!(await explainSetupFailure(() => session.ensureMic()))) return;
+    // Permission can remain open while pericope capture metadata resolves and
+    // starts a wider take query. Recheck the latest query before proceeding.
+    if (!takeListReady(latestAudio.current)) return;
+    // A wider take query may have listed takes to replace during the prompt.
+    // Stop here: the next Record tap asks about them.
+    if (replacementRef.current !== confirmedReplacement) return;
     // A new take counts toward the limit, so a pending delete goes first.
     await deletion.commit();
     // The player may have closed while the delete ran; don't record hidden.
@@ -889,6 +927,8 @@ export function useRecorder({
     ) {
       return;
     }
+    if (!takeListReady(latestAudio.current)) return;
+    if (replacementRef.current !== confirmedReplacement) return;
     session.setElapsedMs(0);
     // start() reports recorder failures itself (Audio error); only its take
     // count, read before the recorder starts, rejects.
@@ -1065,9 +1105,10 @@ export function useRecorder({
       !capturing &&
       (held ||
         stepping ||
+        (!verseAudio.takesLoaded && verseAudio.state !== 'error') ||
         observerOnly ||
-        classicReason !== null ||
-        atCap ||
+        noPericope !== null ||
+        (verseAudio.takesLoaded && atCap) ||
         session.captureDisabled ||
         session.isTaken),
     onRecord: () => void oneAtATime(record),
@@ -1116,7 +1157,19 @@ export function useRecorder({
     /** Stops review before leaving for another screen, e.g. Book. */
     releaseReview,
     discardCapture: verseAudio.discardCapture,
-    /** Everyone's takes on this verse or passage, for review only. */
+    /**
+     * Makes one of this account's takes official. Only while someone else's
+     * take is official, and only from Everyone's takes, where that take is
+     * on screen. The card's check stays off so it is not taken over unseen.
+     */
+    makeOfficial:
+      othersOfficial && !session.stageLocked
+        ? async (id: string) => {
+            const target = verseAudio.takes.find(t => t.id === id);
+            if (target) await chooseTake(target);
+          }
+        : undefined,
+    /** Everyone's takes on this verse or passage. */
     review: {
       allTakes: verseAudio.allTakes,
       hasMultipleRecorders: verseAudio.hasMultipleRecorders,

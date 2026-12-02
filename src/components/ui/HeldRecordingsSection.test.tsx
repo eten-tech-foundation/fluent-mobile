@@ -47,6 +47,7 @@ jest.mock('lucide-react-native', () => {
 function held(overrides: Partial<HeldRecording> = {}): HeldRecording {
   return {
     id: 'held-1',
+    reason: 'removed',
     projectId: 100,
     projectName: 'Alpha',
     bookId: 1,
@@ -71,7 +72,7 @@ describe('HeldRecordingsSection (#855)', () => {
     mockPlay.mockImplementation(async () => undefined);
   });
 
-  it('labels verse and pericope takes', () => {
+  it('labels verse and pericope takes', async () => {
     expect(formatHeldRecordingLabel(held())).toBe('v. 5');
     expect(
       formatHeldRecordingLabel(
@@ -113,7 +114,7 @@ describe('HeldRecordingsSection (#855)', () => {
     ).toBe('vv. 5–7 · Take 3');
   });
 
-  it('groups by project and chapter in query order', () => {
+  it('groups by project and chapter in query order', async () => {
     const groups = groupHeldRecordings([
       held(),
       held({ id: 'held-2', chapterNumber: 2 }),
@@ -131,29 +132,31 @@ describe('HeldRecordingsSection (#855)', () => {
   });
 
   it('plays a held recording from the device and pauses it again', async () => {
-    render(<HeldRecordingsSection recordings={[held()]} />);
+    await render(<HeldRecordingsSection recordings={[held()]} />);
 
-    fireEvent.press(screen.getByTestId('record-play-button-held-1'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-1'));
     await waitFor(() => {
       expect(mockPlay).toHaveBeenCalledWith('file:///mock-document/held-1.m4a');
     });
 
-    fireEvent.press(screen.getByTestId('record-play-button-held-1'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-1'));
     await waitFor(() => {
       expect(mockPause).toHaveBeenCalledTimes(1);
     });
   });
 
   it('stops playback when the playing row leaves the list', async () => {
-    const { rerender } = render(
+    const { rerender } = await render(
       <HeldRecordingsSection recordings={[held(), held({ id: 'held-2' })]} />,
     );
-    fireEvent.press(screen.getByTestId('record-play-button-held-1'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-1'));
     await waitFor(() => {
       expect(mockPlay).toHaveBeenCalledTimes(1);
     });
 
-    rerender(<HeldRecordingsSection recordings={[held({ id: 'held-2' })]} />);
+    await rerender(
+      <HeldRecordingsSection recordings={[held({ id: 'held-2' })]} />,
+    );
 
     await waitFor(() => {
       expect(mockPause).toHaveBeenCalledTimes(1);
@@ -161,15 +164,15 @@ describe('HeldRecordingsSection (#855)', () => {
   });
 
   it('keeps playing while its row stays in the list', async () => {
-    const { rerender } = render(
+    const { rerender } = await render(
       <HeldRecordingsSection recordings={[held(), held({ id: 'held-2' })]} />,
     );
-    fireEvent.press(screen.getByTestId('record-play-button-held-1'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-1'));
     await waitFor(() => {
       expect(mockPlay).toHaveBeenCalledTimes(1);
     });
 
-    rerender(<HeldRecordingsSection recordings={[held()]} />);
+    await rerender(<HeldRecordingsSection recordings={[held()]} />);
 
     expect(mockPause).not.toHaveBeenCalled();
   });
@@ -186,10 +189,10 @@ describe('HeldRecordingsSection (#855)', () => {
       id: 'held-2',
       localFilePath: 'file:///mock-document/held-2.m4a',
     });
-    render(<HeldRecordingsSection recordings={[held(), second]} />);
+    await render(<HeldRecordingsSection recordings={[held(), second]} />);
 
-    fireEvent.press(screen.getByTestId('record-play-button-held-1'));
-    fireEvent.press(screen.getByTestId('record-play-button-held-2'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-1'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-2'));
     await waitFor(() => expect(mockPlay).toHaveBeenCalledTimes(2));
     // The newer play finishes first; the superseded one resolves after it.
     await act(async () => {
@@ -198,13 +201,89 @@ describe('HeldRecordingsSection (#855)', () => {
     });
 
     // Row 2 is still the selected one: pressing it pauses, it does not replay.
-    fireEvent.press(screen.getByTestId('record-play-button-held-2'));
+    await fireEvent.press(screen.getByTestId('record-play-button-held-2'));
     await waitFor(() => expect(mockPause).toHaveBeenCalledTimes(1));
     expect(mockPlay).toHaveBeenCalledTimes(2);
   });
 
-  it('renders nothing when there are no held recordings', () => {
-    render(<HeldRecordingsSection recordings={[]} />);
+  it('says the chapter is not assigned when the account was added back', async () => {
+    await render(
+      <HeldRecordingsSection
+        recordings={[
+          held({ reason: 'unassigned' }),
+          held({ id: 'held-2', reason: 'unassigned' }),
+        ]}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        '2 recordings were not sent. 2 are in chapters not assigned to you.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('sync-held-help')).toHaveTextContent(
+      'Ask your project manager to assign the chapter to you. Then these recordings will upload on their own. These recordings stay on this device.',
+    );
+    expect(screen.queryByText(/You were removed/)).toBeNull();
+  });
+
+  it('names both causes when removed and unassigned takes are held', async () => {
+    await render(
+      <HeldRecordingsSection
+        recordings={[
+          held(),
+          held({
+            id: 'held-2',
+            reason: 'unassigned',
+            projectId: 200,
+            projectName: 'Beta',
+          }),
+        ]}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        'You were removed from Alpha. 2 recordings were not sent. 1 is in a chapter not assigned to you.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('sync-held-help')).toHaveTextContent(
+      /Contact your project manager if the removal seems wrong\. Ask your project manager to assign the chapter/,
+    );
+  });
+
+  it('says Fluent did not accept a take the server denied', async () => {
+    await render(
+      <HeldRecordingsSection recordings={[held({ reason: 'denied' })]} />,
+    );
+
+    expect(
+      screen.getByText(
+        '1 recording was not sent. Fluent did not accept it for its chapter.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('sync-held-help')).toHaveTextContent(
+      'Ask your project manager to check your chapter assignment. These recordings stay on this device.',
+    );
+  });
+
+  it('says a take waiting on its claim will upload by itself', async () => {
+    await render(
+      <HeldRecordingsSection recordings={[held({ reason: 'waiting' })]} />,
+    );
+
+    expect(
+      screen.getByText(
+        '1 recording was not sent. It will upload on the next sync.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('sync-held-help')).toHaveTextContent(
+      /^These recordings stay on this device\.$/,
+    );
+  });
+
+  it('renders nothing when there are no held recordings', async () => {
+    await render(<HeldRecordingsSection recordings={[]} />);
     expect(screen.queryByTestId('sync-held-section')).toBeNull();
   });
 });

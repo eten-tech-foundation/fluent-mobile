@@ -71,6 +71,7 @@ import {
   refreshUserOrgGrants,
 } from './userOrgGrants';
 import { getTranslatorProjectIds } from '../utils/myWorkDraftDownload';
+import { BUNDLED_PERICOPE_BOOK_CODES } from '../../assets/pericope-sets/pericopeSetVersions';
 import { getPericopeBookVersion, setPericopeBookVersion } from './storage';
 import { runKvBatchSync } from './kvBatch';
 import {
@@ -1750,7 +1751,7 @@ export async function syncBibleTexts(
         cursorForSync = undefined;
       }
 
-      // Bare UI callers (e.g. DraftingScreen ensure) omit eligibleUserIds — scope
+      // Bare UI callers (e.g. the passage page) omit eligibleUserIds — scope
       // to the active account only. Multi-account syncAllUsers must pass the
       // known-user union explicitly; do not fall back to snapshotKnownUserIds().
       // getActiveUserId() returns '' when unset — reject before Number('') → 0.
@@ -2363,19 +2364,38 @@ export async function syncPericopes(
               continue;
             }
 
-            const verses = loadBundledPericopeSet(pericopeSetId, bookCode);
-            if (verses) {
-              if (await upsertPericopeSet(pericopeSetId, bookCode, verses)) {
-                setPericopeBookVersion(pericopeSetId, bookCode, bundledVersion);
-                pericopeBookCounts.reseeded += 1;
+            if (BUNDLED_PERICOPE_BOOK_CODES.has(bookCode)) {
+              const verses = await loadBundledPericopeSet(
+                pericopeSetId,
+                bookCode,
+              ).catch((error: unknown) => {
+                log.warn(
+                  'Bundled pericope asset read failed — falling back to GET /pericope-sets/{id}',
+                  {
+                    pericopeSetId,
+                    bookCode,
+                    error: getErrorMessage(error),
+                  },
+                );
+                return null;
+              });
+              if (verses) {
+                if (await upsertPericopeSet(pericopeSetId, bookCode, verses)) {
+                  setPericopeBookVersion(
+                    pericopeSetId,
+                    bookCode,
+                    bundledVersion,
+                  );
+                  pericopeBookCounts.reseeded += 1;
+                }
+                continue;
               }
-              continue;
-            }
 
-            log.debug(
-              'Book missing from bundled set — falling back to GET /pericope-sets/{id}',
-              { pericopeSetId, bookCode },
-            );
+              log.debug(
+                'Book missing from bundled set — falling back to GET /pericope-sets/{id}',
+                { pericopeSetId, bookCode },
+              );
+            }
           }
 
           const result = await FluentAPI.getPericopeSet(
@@ -2419,6 +2439,13 @@ export async function syncPericopes(
       }
 
       log.info('Pericope books checked', pericopeBookCounts);
+      if (!(globalThis as { __DEV__?: boolean }).__DEV__) {
+        // The dev logger drops info on a release APK. QA reads this from logcat.
+        // eslint-disable-next-line no-console
+        console.log(
+          `[Pericope] Pericope books checked bundledCurrent: ${pericopeBookCounts.bundledCurrent}, reseeded: ${pericopeBookCounts.reseeded}, notModified: ${pericopeBookCounts.notModified}, fetched: ${pericopeBookCounts.fetched}`,
+        );
+      }
     },
     failingUserId,
   );
@@ -3489,7 +3516,7 @@ export async function refreshChapterMetadataIfOnline(
         sessionToken,
       );
       // One-shot ISO backfill for devices that synced languages before
-      // mapApiLanguage. Verse text stays on Sync Now / DraftingScreen ensure.
+      // mapApiLanguage. Verse text stays on Sync Now / the passage page.
       // NULL/blank ISO only — wrong non-empty codes need #679 by-id seed below.
       await maybeBackfillMasterDataOnRefresh(sessionToken);
       await refreshUserOrgGrants(userIdStr, sessionToken);
@@ -3546,7 +3573,7 @@ export async function refreshChapterMetadataIfOnline(
         stageResult.deferred === 0;
       // New chapters from this light refresh need set-level pericope hydrate
       // (#438 / #766). Warm All-synced sessions have no Sync Now; bible text
-      // already has a DraftingScreen ensure — pericopes must not wait for login.
+      // already has a passage-page ensure — pericopes must not wait for login.
       // Pass the captured session token so unbundled set GETs keep #294 isolation.
       await syncPericopes(sessionToken, userIdStr);
       if (refreshComplete && drainsClean) {

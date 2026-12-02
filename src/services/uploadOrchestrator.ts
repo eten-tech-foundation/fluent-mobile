@@ -7,6 +7,7 @@ import {
 } from '../db/queries';
 import {
   getRecordingOwnerIds,
+  hasHeldRecordingsForUser,
   hasRecordingsAffectedByMembership,
   reconcileHeldRecordings,
 } from '../db/repositories/heldRecordingsRepository';
@@ -151,6 +152,12 @@ async function pushPendingClaimsBeforeUpload(
       const result = await syncPendingChapterClaimsForUser(userId, token);
       deferred += result.deferred ?? 0;
       failed += result.failed;
+      // Held takes on a chapter claimed back stay held until the claim lands,
+      // and this session already reconciled. Ask for a follow-up session so
+      // they release and upload with no user step (#855).
+      if (result.synced > 0 && (await hasHeldRecordingsForUser(userId))) {
+        notifyPendingUploads();
+      }
       continue;
     }
     // Another account: drain its rows directly, so its outcome never lands in

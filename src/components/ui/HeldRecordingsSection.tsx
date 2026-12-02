@@ -6,12 +6,13 @@ import React, {
   useState,
 } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { CircleAlert } from 'lucide-react-native';
 import { theme } from '../../theme';
 import { usePlaybackEngine } from '../../hooks/usePlaybackEngine';
 import type { HeldRecording } from '../../db/repositories/heldRecordingsRepository';
-import { WarningBanner } from './WarningBanner';
-import { DraftTakeRow } from './DraftTakeRow';
+import { Banner } from './Banner';
+import { PauseFill, PlayFill } from './icons';
+import { PlaybackProgressBar } from './PlaybackProgressBar';
+import { RoundButton } from './RoundButton';
 
 export type HeldRecordingChapterGroup = {
   key: string;
@@ -88,14 +89,23 @@ function formatHeldRecordingRange(recording: HeldRecording): string {
   return `v. ${recording.verseNumber}`;
 }
 
+/** Timer as `0:13`, matching the recording screens. */
+function formatDuration(ms: number): string {
+  const totalSec = Math.floor(Math.max(0, ms) / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 type HeldRecordingsSectionProps = {
   recordings: HeldRecording[];
 };
 
 /**
- * Held work on the Sync page (#855): says the account was removed from the
- * project, how many takes were kept on the device, and lets the user play each
- * one. Rows disappear once they upload (the query only returns `held` takes).
+ * Held work on the Sync page (#855): says why takes were kept on the device
+ * (the account was removed from the project, is not the chapter's drafter, or
+ * the server did not accept them), how many, and lets the user play each one.
+ * Rows disappear once they upload (the query only returns `held` takes).
  */
 export function HeldRecordingsSection({
   recordings,
@@ -154,27 +164,87 @@ export function HeldRecordingsSection({
     return null;
   }
 
-  const projectCount = groups.length;
+  const removedProjects = groups.filter(group =>
+    group.chapters.some(chapter =>
+      chapter.recordings.some(record => record.reason === 'removed'),
+    ),
+  );
+  const unassignedCount = recordings.filter(
+    record => record.reason === 'unassigned',
+  ).length;
+  const deniedCount = recordings.filter(
+    record => record.reason === 'denied',
+  ).length;
+  const waitingCount = recordings.filter(
+    record => record.reason === 'waiting',
+  ).length;
   const recordingCount = recordings.length;
   const removedFrom =
-    projectCount === 1
-      ? `You were removed from ${groups[0]!.projectName}.`
-      : `You were removed from ${projectCount} projects.`;
+    removedProjects.length === 0
+      ? null
+      : removedProjects.length === 1
+      ? `You were removed from ${removedProjects[0]!.projectName}.`
+      : `You were removed from ${removedProjects.length} projects.`;
   const notSent = `${recordingCount} ${
     recordingCount === 1 ? 'recording was' : 'recordings were'
   } not sent.`;
+  // Added back to the project, but the chapter has no drafter or another one
+  // (#855): only a reassignment lets these upload.
+  const unassigned =
+    unassignedCount === 0
+      ? null
+      : recordingCount === 1
+      ? 'Its chapter is not assigned to you.'
+      : unassignedCount === 1
+      ? '1 is in a chapter not assigned to you.'
+      : `${unassignedCount} are in chapters not assigned to you.`;
+  // Member and drafter as far as this device knows, but Fluent still denied
+  // the upload; it is retried once the chapter's assignment changes.
+  const denied =
+    deniedCount === 0
+      ? null
+      : recordingCount === 1
+      ? 'Fluent did not accept it for its chapter.'
+      : deniedCount === 1
+      ? 'Fluent did not accept 1 for its chapter.'
+      : `Fluent did not accept ${deniedCount} for their chapters.`;
+  // A claim sent from this device has not landed yet, or nothing stands in the
+  // way: these leave the list on their own.
+  const waiting =
+    waitingCount === 0
+      ? null
+      : recordingCount === 1
+      ? 'It will upload on the next sync.'
+      : waitingCount === 1
+      ? '1 will upload on the next sync.'
+      : `${waitingCount} will upload on the next sync.`;
+  const message = [removedFrom, notSent, unassigned, denied, waiting]
+    .filter(Boolean)
+    .join(' ');
+  const help = [
+    removedFrom
+      ? 'Contact your project manager if the removal seems wrong.'
+      : null,
+    unassigned
+      ? 'Ask your project manager to assign the chapter to you. Then these recordings will upload on their own.'
+      : null,
+    denied
+      ? 'Ask your project manager to check your chapter assignment.'
+      : null,
+    'These recordings stay on this device.',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <View style={styles.section} testID="sync-held-section">
-      <WarningBanner
-        variant="amber"
-        icon={CircleAlert}
-        message={`${removedFrom} ${notSent}`}
+      <Banner
+        message={message}
+        style={styles.banner}
         testID="sync-held-banner"
       />
       <Text style={styles.help} testID="sync-held-help">
-        Contact your project manager if the removal seems wrong. These
-        recordings stay on this device.
+        {help}
       </Text>
       {playbackError ? (
         <Text style={styles.error} testID="sync-held-playback-error">
@@ -199,25 +269,58 @@ export function HeldRecordingsSection({
               {chapter.recordings.map(recording => {
                 const isCurrent = playingId === recording.id;
                 const isPlaying = isCurrent && playback.status === 'playing';
+                const durationMs =
+                  isCurrent && playback.durationMs > 0
+                    ? playback.durationMs
+                    : recording.durationMs ?? 0;
+                const positionMs = isCurrent ? playback.positionMs : 0;
+                const label = formatHeldRecordingLabel(recording);
+                const timeLabel =
+                  durationMs > 0
+                    ? `${formatDuration(positionMs)} / ${formatDuration(
+                        durationMs,
+                      )}`
+                    : formatDuration(positionMs);
                 return (
-                  <DraftTakeRow
+                  <View
                     key={recording.id}
-                    takeId={recording.id}
-                    takeNumber={recording.takeNumber}
-                    label={formatHeldRecordingLabel(recording)}
-                    positionMs={isCurrent ? playback.positionMs : 0}
-                    durationMs={
-                      isCurrent && playback.durationMs > 0
-                        ? playback.durationMs
-                        : recording.durationMs ?? 0
-                    }
-                    isPlaying={isPlaying}
-                    isSelected={false}
-                    leadingIndicator="none"
-                    onPlayPause={() => {
-                      void handlePlayPause(recording);
-                    }}
-                  />
+                    style={styles.take}
+                    testID={`sync-held-take-${recording.id}`}
+                  >
+                    <RoundButton
+                      icon={isPlaying ? PauseFill : PlayFill}
+                      accessibilityLabel={`${
+                        isPlaying ? 'Pause' : 'Play'
+                      } ${label}`}
+                      onPress={() => {
+                        void handlePlayPause(recording);
+                      }}
+                      testID={`record-play-button-${recording.id}`}
+                    />
+                    <View style={styles.takeBody}>
+                      <View style={styles.takeTopRow}>
+                        <Text
+                          style={styles.takeLabel}
+                          testID={`record-take-badge-${recording.id}`}
+                        >
+                          {label}
+                        </Text>
+                        <Text
+                          style={styles.takeTime}
+                          numberOfLines={1}
+                          accessibilityLabel={`Take time ${timeLabel}`}
+                        >
+                          {timeLabel}
+                        </Text>
+                      </View>
+                      <PlaybackProgressBar
+                        positionMs={positionMs}
+                        durationMs={durationMs}
+                        barCount={24}
+                        accentColor={theme.colors.waveformActive}
+                      />
+                    </View>
+                  </View>
                 );
               })}
             </View>
@@ -229,6 +332,10 @@ export function HeldRecordingsSection({
 }
 
 const styles = StyleSheet.create({
+  banner: {
+    marginHorizontal: theme.spacing.lg,
+    marginTop: theme.spacing.md,
+  },
   section: {
     width: '100%',
     paddingBottom: theme.spacing.md,
@@ -264,6 +371,31 @@ const styles = StyleSheet.create({
   chapterName: {
     fontSize: theme.typography.sizes.sm,
     fontWeight: theme.typography.weights.medium,
+    color: theme.colors.mutedForeground,
+  },
+  take: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    paddingVertical: theme.spacing.xs,
+  },
+  takeBody: {
+    flex: 1,
+    gap: theme.spacing.xs,
+  },
+  takeTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: theme.spacing.sm,
+  },
+  takeLabel: {
+    flexShrink: 1,
+    fontSize: theme.typography.sizes.sm,
+    fontWeight: theme.typography.weights.medium,
+    color: theme.colors.foreground,
+  },
+  takeTime: {
+    fontSize: theme.typography.sizes.sm,
     color: theme.colors.mutedForeground,
   },
 });

@@ -1,8 +1,6 @@
 import {
   getUploadOverCellular,
-  getUiVersion,
   getUserPreferences,
-  setUiVersion,
   setUploadOverCellular,
   setUserPreferences,
   subscribeToPreference,
@@ -28,7 +26,6 @@ describe('userPreferences', () => {
   it('returns default preferences when nothing is stored', () => {
     expect(getUserPreferences()).toEqual({
       uploadOverCellular: false,
-      uiVersion: 'next',
     });
   });
 
@@ -36,7 +33,6 @@ describe('userPreferences', () => {
     mockPreferenceStore({ pref_upload_over_cellular: 'true' });
     expect(getUserPreferences()).toEqual({
       uploadOverCellular: true,
-      uiVersion: 'next',
     });
     expect(getUploadOverCellular()).toBe(true);
   });
@@ -63,31 +59,10 @@ describe('userPreferences', () => {
     );
   });
 
-  it('persists uiVersion via setUserPreferences', () => {
-    setUserPreferences({ uiVersion: 'next' });
-    expect(mockSetItemSync).toHaveBeenCalledWith('pref_ui_version', 'next');
-    expect(getUiVersion()).toBe('next');
-  });
-
-  it('persists uiVersion via setUiVersion', () => {
-    setUiVersion('next');
-    expect(mockSetItemSync).toHaveBeenCalledWith('pref_ui_version', 'next');
-    expect(getUiVersion()).toBe('next');
-  });
-
-  it('falls back to Next when stored uiVersion is invalid', () => {
-    mockPreferenceStore({ pref_ui_version: 'dark' });
-    expect(getUiVersion()).toBe('next');
-  });
-
-  it('keeps a stored legacy uiVersion', () => {
-    mockPreferenceStore({ pref_ui_version: 'legacy' });
-    expect(getUiVersion()).toBe('legacy');
-  });
-
-  it('reads a stored next uiVersion', () => {
-    mockPreferenceStore({ pref_ui_version: 'next' });
-    expect(getUiVersion()).toBe('next');
+  it('does not write a UI version key', () => {
+    setUserPreferences({ uploadOverCellular: true });
+    const keys = mockSetItemSync.mock.calls.map(call => call[0]);
+    expect(keys).not.toContain('pref_ui_version');
   });
 
   it('notifies key-specific subscribers when a value changes', () => {
@@ -100,19 +75,6 @@ describe('userPreferences', () => {
     expect(listener).toHaveBeenCalledWith(true);
 
     setUserPreferences({ uploadOverCellular: true });
-    expect(listener).toHaveBeenCalledTimes(1);
-  });
-
-  it('notifies uiVersion subscribers when the version changes', () => {
-    const listener = jest.fn();
-
-    subscribeToPreference('uiVersion', listener);
-    setUiVersion('legacy');
-
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenCalledWith('legacy');
-
-    setUiVersion('legacy');
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });

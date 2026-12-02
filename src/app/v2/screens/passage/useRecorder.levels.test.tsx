@@ -9,15 +9,29 @@ type Take = {
   takeNumber: number;
   granularity: string;
   isSelected: boolean;
+  isCanonical?: boolean;
+  recordedByUserId?: number;
+  startChapter?: number;
+  startVerse?: number;
+  endChapter?: number;
+  endVerse?: number;
   durationMs: number;
   syncStatus: string;
   createdAt: string;
 };
 
+const mockSelectTake = jest.fn(async (_id: string) => true);
+const mockSetCanonical = jest.fn(
+  async (_id: string, _options?: unknown) => undefined,
+);
+const mockBlockReplacement = jest.fn(async (_id: string) => false);
+
 const mockSession = {
   state: 'idle',
   captureActive: false,
   takes: [] as Take[],
+  allTakes: null as Take[] | null,
+  stageLocked: false,
   deleteTake: jest.fn(async (_id: string) => undefined),
   db: 0,
   meter: null as null | (() => number),
@@ -40,7 +54,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
       durationMs: 0,
       stitchPositionMs: 0,
       selectedTake: mockSession.takes.find(t => t.isSelected) ?? null,
-      allTakes: mockSession.takes,
+      get allTakes() {
+        return mockSession.allTakes ?? mockSession.takes;
+      },
       canRecordNewTake: true,
       pausePlayback: jest.fn(async () => undefined),
       discardCapture: jest.fn(async () => undefined),
@@ -48,8 +64,10 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
       playStitched: jest.fn(async () => undefined),
       seek: jest.fn(async () => undefined),
       seekStitched: jest.fn(async () => undefined),
-      selectTake: jest.fn(async () => undefined),
-      setCanonical: jest.fn(async () => undefined),
+      selectTake: (id: string) => mockSelectTake(id),
+      setCanonical: (id: string, options?: { overlapChecked?: boolean }) =>
+        mockSetCanonical(id, options),
+      blockUnsupportedReplacement: (id: string) => mockBlockReplacement(id),
       pause: jest.fn(async () => undefined),
       resume: jest.fn(async () => undefined),
       stop: jest.fn(async () => undefined),
@@ -63,7 +81,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
     },
     syncingMessage: null,
     isTaken: false,
-    stageLocked: false,
+    get stageLocked() {
+      return mockSession.stageLocked;
+    },
     drafterCaptureBlocked: false,
     captureDisabled: false,
     pericopeUnavailable: false,
@@ -131,6 +151,11 @@ describe('useRecorder take envelopes', () => {
     mockSession.state = 'idle';
     mockSession.captureActive = false;
     mockSession.takes = [];
+    mockSession.allTakes = null;
+    mockSession.stageLocked = false;
+    mockSelectTake.mockClear();
+    mockSetCanonical.mockClear();
+    mockBlockReplacement.mockClear();
     mockSession.db = 0;
     mockSession.meter = null;
     mockSession.deleteTake.mockClear();
@@ -159,18 +184,18 @@ describe('useRecorder take envelopes', () => {
   async function recordAndSave(id: string, n: number) {
     mockSession.state = 'recording';
     mockSession.captureActive = true;
-    const { result, rerender } = renderRecorder();
+    const { result, rerender } = await renderRecorder();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    act(() => jest.advanceTimersByTime(300));
+    await act(() => jest.advanceTimersByTime(300));
     mockSession.state = 'saving';
     mockSession.captureActive = false;
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.state = 'idle';
     mockSession.takes = [take(id, n)];
-    rerender({ passage });
+    await rerender({ passage });
     return { result, rerender };
   }
 
@@ -186,20 +211,20 @@ describe('useRecorder take envelopes', () => {
   it('does not give a failed save its wave to a later take (#904)', async () => {
     mockSession.state = 'recording';
     mockSession.captureActive = true;
-    const { result, rerender } = renderRecorder();
+    const { result, rerender } = await renderRecorder();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    act(() => jest.advanceTimersByTime(300));
+    await act(() => jest.advanceTimersByTime(300));
     mockSession.state = 'saving';
     mockSession.captureActive = false;
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.state = 'paused';
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.state = 'idle';
     mockSession.takes = [take('other', 1)];
-    rerender({ passage });
+    await rerender({ passage });
 
     expect(result.current.footer.take.levels).toEqual([]);
   });
@@ -208,18 +233,18 @@ describe('useRecorder take envelopes', () => {
     const { result, rerender } = await recordAndSave('a', 1);
     const saved = result.current.footer.take.levels.slice();
 
-    act(() => result.current.fan.onDelete?.('a'));
+    await act(() => result.current.fan.onDelete?.('a'));
     expect(result.current.footer.take.levels).toEqual(saved);
 
-    act(() => result.current.footer.take.onUndo?.());
+    await act(() => result.current.footer.take.onUndo?.());
     expect(result.current.footer.take.levels).toEqual(saved);
     expect(mockSession.deleteTake).not.toHaveBeenCalled();
 
-    act(() => result.current.fan.onDelete?.('a'));
+    await act(() => result.current.fan.onDelete?.('a'));
     await act(async () => {
       jest.advanceTimersByTime(UNDO_MS);
     });
-    rerender({ passage });
+    await rerender({ passage });
 
     expect(mockSession.deleteTake).toHaveBeenCalledWith('a');
     expect(result.current.footer.take.levels).toEqual([]);
@@ -230,7 +255,7 @@ describe('useRecorder take envelopes', () => {
     const saved = result.current.footer.take.levels.slice();
     mockSession.deleteTake.mockRejectedValueOnce(new Error('db'));
 
-    act(() => result.current.fan.onDelete?.('a'));
+    await act(() => result.current.fan.onDelete?.('a'));
     await act(async () => {
       jest.advanceTimersByTime(UNDO_MS);
     });
@@ -243,11 +268,11 @@ describe('useRecorder take envelopes', () => {
     const { result, rerender } = await recordAndSave('a', 1);
     const saved = result.current.footer.take.levels.slice();
 
-    act(() => result.current.fan.onDelete?.('a'));
+    await act(() => result.current.fan.onDelete?.('a'));
     mockSession.takes = [take('b', 1)];
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.takes = [take('a', 1)];
-    rerender({ passage });
+    await rerender({ passage });
 
     expect(result.current.footer.take.levels).toEqual(saved);
     expect(mockSession.deleteTake).not.toHaveBeenCalled();
@@ -258,12 +283,12 @@ describe('useRecorder take envelopes', () => {
     const saved = result.current.footer.take.levels.slice();
 
     mockSession.takes = [take('b', 1)];
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.takes = [take('a', 1)];
-    rerender({ passage });
+    await rerender({ passage });
     expect(result.current.footer.take.levels).toEqual(saved);
 
-    rerender({
+    await rerender({
       passage: {
         ...passage,
         assignment: { ...passage.assignment, id: 99 },
@@ -277,23 +302,109 @@ describe('useRecorder take envelopes', () => {
     mockSession.meter = () => (sample++ === 0 ? 0 : -32);
     mockSession.state = 'recording';
     mockSession.captureActive = true;
-    const { result, rerender } = renderRecorder();
+    const { result, rerender } = await renderRecorder();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    act(() => jest.advanceTimersByTime((LIVE_LEVEL_BARS + 10) * 100));
+    await act(() => jest.advanceTimersByTime((LIVE_LEVEL_BARS + 10) * 100));
 
     expect(result.current.footer.take.levels).toHaveLength(LIVE_LEVEL_BARS);
     expect(result.current.footer.take.levels.includes(1)).toBe(false);
 
     mockSession.state = 'saving';
     mockSession.captureActive = false;
-    rerender({ passage });
+    await rerender({ passage });
     mockSession.state = 'idle';
     mockSession.takes = [take('a', 1)];
-    rerender({ passage });
+    await rerender({ passage });
 
     expect(Math.max(...result.current.footer.take.levels)).toBe(1);
+  });
+
+  it("makes this account's take official from review when someone else's is", async () => {
+    const own: Take = {
+      ...take('mine', 1),
+      isSelected: false,
+      isCanonical: false,
+      recordedByUserId: 7,
+      startChapter: 2,
+      startVerse: 1,
+      endChapter: 2,
+      endVerse: 1,
+    };
+    const theirs: Take = {
+      ...take('theirs', 1),
+      isCanonical: true,
+      recordedByUserId: 9,
+      startChapter: 2,
+      startVerse: 1,
+      endChapter: 2,
+      endVerse: 1,
+    };
+    mockSession.takes = [own];
+    mockSession.allTakes = [own, theirs];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.footer.take.onToggleOfficial).toBeUndefined();
+    await act(async () => {
+      await result.current.makeOfficial?.('theirs');
+    });
+    expect(mockSetCanonical).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.makeOfficial?.('mine');
+    });
+    expect(mockSelectTake).toHaveBeenCalledWith('mine');
+    expect(mockSetCanonical).toHaveBeenCalledWith('mine', {
+      overlapChecked: true,
+    });
+  });
+
+  it('keeps the card check when no other account has the official take', async () => {
+    mockSession.takes = [take('mine', 1)];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.makeOfficial).toBeUndefined();
+    expect(result.current.footer.take.onToggleOfficial).toEqual(
+      expect.any(Function),
+    );
+  });
+
+  it('does not offer make official while the stage is locked', async () => {
+    mockSession.stageLocked = true;
+    mockSession.takes = [
+      {
+        ...take('mine', 1),
+        recordedByUserId: 7,
+        startChapter: 2,
+        startVerse: 1,
+        endChapter: 2,
+        endVerse: 1,
+      },
+    ];
+    mockSession.allTakes = [
+      {
+        ...take('theirs', 1),
+        isCanonical: true,
+        recordedByUserId: 9,
+        startChapter: 2,
+        startVerse: 1,
+        endChapter: 2,
+        endVerse: 1,
+      },
+    ];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.makeOfficial).toBeUndefined();
   });
 });

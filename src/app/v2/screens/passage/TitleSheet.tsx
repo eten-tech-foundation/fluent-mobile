@@ -2,8 +2,8 @@ import React from 'react';
 import { BottomSheet } from '../../../../components/ui/BottomSheet';
 import { ListRow } from '../../../../components/ui/ListRow';
 import {
-  OPEN_CLASSIC_DRAFTING,
-  OPEN_CLASSIC_DRAFTING_DETAIL,
+  PASSAGE_QUESTIONS_OPEN_DETAIL,
+  PASSAGE_QUESTIONS_TITLE,
   PEER_CHECK_SENT_DETAIL,
   PEER_CHECK_SENT_TITLE,
   STAGE_QUEUED_DETAIL,
@@ -13,9 +13,8 @@ import {
 import type { StageSendRow } from './useStageSend';
 
 /**
- * The title's sheet: the book page, Send to the chapter's next stage,
- * everyone's takes when others have recorded here, and classic drafting for
- * remaining resources.
+ * The title's sheet: the book page, sending to the chapter's next stage,
+ * everyone's takes, and Translation Questions.
  */
 export function TitleSheet({
   visible,
@@ -26,7 +25,7 @@ export function TitleSheet({
   onSend,
   onClose,
   onOpenBook,
-  onOpenClassic,
+  onOpenQuestions,
   onOpenReview,
 }: {
   visible: boolean;
@@ -39,7 +38,7 @@ export function TitleSheet({
   onSend: () => void;
   onClose: () => void;
   onOpenBook: () => void;
-  onOpenClassic: () => void;
+  onOpenQuestions: () => void;
   /** Absent when no other account has takes here. */
   onOpenReview?: () => void;
 }) {
@@ -100,14 +99,14 @@ export function TitleSheet({
         />
       ) : null}
       <ListRow
-        title={OPEN_CLASSIC_DRAFTING}
-        subtitle={OPEN_CLASSIC_DRAFTING_DETAIL}
+        title={PASSAGE_QUESTIONS_TITLE}
+        subtitle={PASSAGE_QUESTIONS_OPEN_DETAIL}
         trailing="chevron"
         onPress={() => {
           onClose();
-          onOpenClassic();
+          onOpenQuestions();
         }}
-        testID="passage-classic"
+        testID="passage-open-questions"
       />
     </BottomSheet>
   );

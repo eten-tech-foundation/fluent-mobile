@@ -1,11 +1,9 @@
 import React from 'react';
 import { StyleSheet, Text } from 'react-native';
-import { act, render, screen } from '@testing-library/react-native';
+import { render, screen } from '@testing-library/react-native';
 import { KeyDeck } from './KeyDeck';
-import { setUiVersion } from '../../services/userPreferences';
-import { legacyTheme, resolveTheme } from '../../theme';
-import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
-import { UiVersionPreferenceProvider } from '../../theme/UiVersionPreferenceProvider';
+import { resolveTheme } from '../../theme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: {
@@ -14,17 +12,9 @@ jest.mock('../../services/storage', () => ({
   },
 }));
 
-const renderWithPreferences = (ui: React.ReactElement) =>
-  render(ui, { wrapper: UiVersionPreferenceProvider });
-
 describe('KeyDeck', () => {
-  beforeEach(() => {
-    mockPreferenceStore();
-  });
-
-  it('frames its keys in surface/inverse with 2pt seams', () => {
-    act(() => setUiVersion('legacy'));
-    renderWithPreferences(
+  it('frames its keys in surface/inverse with 2pt seams', async () => {
+    await render(
       <KeyDeck testID="deck">
         <Text>Play</Text>
       </KeyDeck>,
@@ -33,34 +23,32 @@ describe('KeyDeck', () => {
     expect(
       StyleSheet.flatten(screen.getByTestId('deck').props.style),
     ).toMatchObject({
-      backgroundColor: legacyTheme.roles.surfaceInverse,
+      backgroundColor: resolveTheme().roles.surfaceInverse,
       padding: 2,
       gap: 2,
     });
     expect(screen.getByText('Play')).toBeTruthy();
   });
 
-  it('follows independently scoped Next deck color and returns to Legacy', () => {
-    const roles = resolveTheme('next').roles as { surfaceInverse: string };
-    const original = roles.surfaceInverse;
-    try {
-      roles.surfaceInverse = '#123456';
-      act(() => setUiVersion('legacy'));
-      renderWithPreferences(
-        <KeyDeck testID="deck">
-          <Text>Play</Text>
-        </KeyDeck>,
-      );
-      const background = () =>
-        StyleSheet.flatten(screen.getByTestId('deck').props.style)
-          .backgroundColor;
-      expect(background()).toBe(legacyTheme.roles.surfaceInverse);
-      act(() => setUiVersion('next'));
-      expect(background()).toBe('#123456');
-      act(() => setUiVersion('legacy'));
-      expect(background()).toBe(legacyTheme.roles.surfaceInverse);
-    } finally {
-      roles.surfaceInverse = original;
-    }
+  it('follows a color mode and returns to Hardware', async () => {
+    const hardware = resolveTheme('hardware').roles.surfaceInverse;
+    const canvas = resolveTheme('canvas').roles.surfaceInverse;
+    expect(hardware).not.toBe(canvas);
+    const deck = (
+      <KeyDeck testID="deck">
+        <Text>Play</Text>
+      </KeyDeck>
+    );
+    const { rerender } = await render(
+      <ColorModeScope value="hardware">{deck}</ColorModeScope>,
+    );
+    const background = () =>
+      StyleSheet.flatten(screen.getByTestId('deck').props.style)
+        .backgroundColor;
+    expect(background()).toBe(hardware);
+    await rerender(<ColorModeScope value="canvas">{deck}</ColorModeScope>);
+    expect(background()).toBe(canvas);
+    await rerender(<ColorModeScope value="hardware">{deck}</ColorModeScope>);
+    expect(background()).toBe(hardware);
   });
 });

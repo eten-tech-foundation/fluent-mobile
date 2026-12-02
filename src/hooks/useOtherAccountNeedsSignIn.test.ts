@@ -25,7 +25,7 @@ beforeEach(() => {
 
 describe('useOtherAccountNeedsSignIn (#854)', () => {
   it('is false without checking when no other account has work', async () => {
-    const { result } = renderHook(() => useOtherAccountNeedsSignIn([]));
+    const { result } = await renderHook(() => useOtherAccountNeedsSignIn([]));
 
     await act(async () => undefined);
     expect(result.current).toBe(false);
@@ -35,19 +35,21 @@ describe('useOtherAccountNeedsSignIn (#854)', () => {
   it('checks the accounts that have work', async () => {
     mockAnyNeedsSignIn.mockResolvedValue(true);
 
-    const { result } = renderHook(() => useOtherAccountNeedsSignIn([20, 30]));
+    const { result } = await renderHook(() =>
+      useOtherAccountNeedsSignIn([20, 30]),
+    );
 
     await waitFor(() => expect(result.current).toBe(true));
     expect(mockAnyNeedsSignIn).toHaveBeenCalledWith([20, 30]);
   });
 
   it("re-checks when an upload session ends, which is when another account's token is rejected", async () => {
-    const { result } = renderHook(() => useOtherAccountNeedsSignIn([20]));
+    const { result } = await renderHook(() => useOtherAccountNeedsSignIn([20]));
     await waitFor(() => expect(mockAnyNeedsSignIn).toHaveBeenCalledTimes(1));
     expect(result.current).toBe(false);
 
     mockAnyNeedsSignIn.mockResolvedValue(true);
-    act(() => {
+    await act(() => {
       sessionListener?.({
         type: 'progress',
         completedChapters: 0,
@@ -56,7 +58,7 @@ describe('useOtherAccountNeedsSignIn (#854)', () => {
     });
     expect(mockAnyNeedsSignIn).toHaveBeenCalledTimes(1);
 
-    act(() => {
+    await act(() => {
       sessionListener?.({ type: 'idle' });
     });
 

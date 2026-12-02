@@ -47,10 +47,6 @@ jest.mock('../app/appStyles', () => ({ appStyles: { appRoot: {} } }));
 jest.mock('../theme/useTheme', () => ({
   useTheme: () => ({ colors: { background: '#ffffff' } }),
 }));
-jest.mock('../theme/UiVersionPreferenceProvider', () => ({
-  UiVersionPreferenceProvider: ({ children }: { children: React.ReactNode }) =>
-    children,
-}));
 jest.mock('../config/componentGallery', () => ({
   isComponentGalleryEnabled: () => false,
 }));
@@ -74,47 +70,79 @@ beforeEach(() => {
 });
 
 describe('root layout launch entry (#886)', () => {
-  it('enters saved Home from the launch route without a screen transition', () => {
-    const view = render(<RootLayout />);
+  it('enters saved Home from the launch route without a screen transition', async () => {
+    const view = await render(<RootLayout />);
     expect(mockScreens['(app)']).toBeUndefined();
 
     mockAuth = { isAuthenticated: true, isLoading: false };
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(app)']).toEqual(NO_ANIMATION);
 
     mockSegments = ['(app)', '(stack)'];
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(app)']).toEqual(NO_ANIMATION);
 
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(app)']).toBeUndefined();
   });
 
-  it('keeps the default transition after the first group has been shown', () => {
+  it('keeps the default transition after the first group has been shown', async () => {
     mockAuth = { isAuthenticated: true, isLoading: false };
     mockSegments = ['(app)', '(stack)'];
-    const view = render(<RootLayout />);
+    const view = await render(<RootLayout />);
 
     mockSegments = ['(app)', '(stack)', 'sync'];
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(app)']).toBeUndefined();
   });
 
-  it('keeps the default transition into Home after signing in', () => {
+  it('keeps a signed-out verse-detail link on login', async () => {
+    mockAuth = { isAuthenticated: false, isLoading: false };
+    mockSegments = ['(app)', '(stack)', 'verse-detail'];
+    await render(<RootLayout />);
+    expect(mockRedirects).toEqual(['/(auth)/login']);
+    expect(mockScreens['(app)']).toBeUndefined();
+  });
+
+  it('keeps a signed-out observer link on login', async () => {
+    mockAuth = { isAuthenticated: false, isLoading: false };
+    mockSegments = ['(app)', '(stack)', 'observer-draft'];
+    await render(<RootLayout />);
+    expect(mockRedirects).toEqual(['/(auth)/login']);
+    expect(mockScreens['(app)']).toBeUndefined();
+  });
+
+  it('does not open the app while a protected link is still restoring', async () => {
+    mockAuth = { isAuthenticated: true, isLoading: true };
+    mockSegments = ['(app)', '(stack)', 'verse-detail'];
+    await render(<RootLayout />);
+    expect(mockRedirects).toEqual([]);
+    expect(mockScreens['(app)']).toBeUndefined();
+  });
+
+  it('restores an authenticated session into the app group', async () => {
+    mockAuth = { isAuthenticated: true, isLoading: false };
+    await render(<RootLayout />);
+    expect(mockRedirects).toEqual([]);
+    expect(mockScreens['(app)']).toEqual(NO_ANIMATION);
+    expect(mockScreens['(auth)']).toBeUndefined();
+  });
+
+  it('keeps the default transition into Home after signing in', async () => {
     mockAuth = { isAuthenticated: false, isLoading: false };
     mockSegments = ['(auth)', 'login'];
-    const view = render(<RootLayout />);
+    const view = await render(<RootLayout />);
     expect(mockScreens['(auth)']).toEqual(NO_ANIMATION);
 
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(auth)']).toBeUndefined();
 
     mockAuth = { isAuthenticated: true, isLoading: false };
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockRedirects).toEqual(['/(app)/(stack)']);
 
     mockSegments = ['(app)', '(stack)'];
-    view.rerender(<RootLayout />);
+    await view.rerender(<RootLayout />);
     expect(mockScreens['(app)']).toBeUndefined();
   });
 });

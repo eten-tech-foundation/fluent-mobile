@@ -5,15 +5,16 @@ alwaysApply: true
 
 # Fluent Mobile — project overview
 
-Offline-first **Expo SDK 57** (React Native **0.86**, React **19.2.3**) companion for Bible translation recording. **Android-only permanently** — no iOS app (see [android-only.mdc](./android-only.mdc)). Uses **CNG** — native `android/` is generated via `expo prebuild --platform android`, not committed. Syncs Fluent API data into local SQLite (`op-sqlite`); UI reads from DB after sync.
+Offline-first **Expo SDK 58** (React Native **0.88**, React **19.3.0**) companion for Bible translation recording. **Android-only permanently** — no iOS app (see [android-only.mdc](./android-only.mdc)). Uses **CNG** — native `android/` is generated via `expo prebuild --platform android`, not committed. Syncs Fluent API data into local SQLite (`op-sqlite`); UI reads from DB after sync.
 
 ## Key paths
 
 - Entry: `index.js` → Expo Router `src/routes/` + `AuthSessionProvider` (DB init, session restore; sync post-login / via hooks)
 - Routes: `src/routes/` (auth + app groups; settings Drawer)
 - App config: `app.config.ts` (EAS project ID, plugins, package id)
-- Stack screens: `src/app/screens/` (Home, Settings, Sync, Drafting, PrepareForOffline)
-- Nested UI: `src/app/tabs/` (ProjectsTab, MyWorkTab, BibleTab, RecordTab, auth/legal)
+- Product screens: `src/app/v2/screens/` (Home, book, passage, Observer)
+- Stack screens: `src/app/screens/` (Settings, Sync, Prepare for offline)
+- Nested UI: `src/app/tabs/` (login, forgot-password, Privacy Policy, Terms of Use)
 - Navigation helpers: `src/navigation/` (auth session, hrefs, auth gate)
 - Theme: `src/theme/` (canonical tokens for new UI)
 - API: `src/services/api.ts` (`FluentAPI`)

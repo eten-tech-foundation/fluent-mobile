@@ -1,12 +1,37 @@
 import 'react-native-gesture-handler/jestSetup';
 import React from 'react';
-import { act, render, screen } from '@testing-library/react-native';
-import { Image } from 'expo-image';
+import { act, render } from '@testing-library/react-native';
 import {
   fireGestureHandler,
   getByGestureTestId,
 } from 'react-native-gesture-handler/jest-utils';
 import { clampScale, clampTranslate, ZoomableImage } from './ZoomableImage';
+
+/** Builder internals the v3 types don't expose; the legacy `Gesture.*()` API keeps them. */
+type LegacyGestureInternals = {
+  handlers: {
+    onTouchesDown: (
+      event: { numberOfTouches: number },
+      manager: { fail: () => void },
+    ) => void;
+  };
+  config: { maxDist?: number };
+};
+const legacyInternals = (gesture: unknown) => gesture as LegacyGestureInternals;
+
+// The shared expo-image mock fires onLoad itself with a 1 × 1 source; this file
+// keeps the handler so it can report the image's own size.
+let mockImageOnLoad: ((event: unknown) => void) | undefined;
+jest.mock('expo-image', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  return {
+    Image: (props: { source?: unknown; onLoad?: (event: unknown) => void }) => {
+      mockImageOnLoad = props.onLoad;
+      return React.createElement(View, { source: props.source });
+    },
+  };
+});
 
 describe('ZoomableImage limits', () => {
   it('holds a pinch between 1x and 4x', () => {
@@ -32,13 +57,13 @@ describe('ZoomableImage limits', () => {
 });
 
 describe('ZoomableImage', () => {
-  it("hands onLoad the image's own size", () => {
+  it("hands onLoad the image's own size", async () => {
     const onLoad = jest.fn();
-    render(
+    await render(
       <ZoomableImage uri="file:///map.jpg" onLoad={onLoad} testID="zoom" />,
     );
-    act(() => {
-      screen.UNSAFE_getByType(Image).props.onLoad({
+    await act(() => {
+      mockImageOnLoad?.({
         cacheType: 'none',
         source: { url: 'file:///map.jpg', width: 800, height: 600 },
       });
@@ -48,7 +73,7 @@ describe('ZoomableImage', () => {
 
   it('taps with one still finger only, so a quick pinch never taps', async () => {
     const onPress = jest.fn();
-    render(<ZoomableImage uri="file:///map.jpg" onPress={onPress} />);
+    await render(<ZoomableImage uri="file:///map.jpg" onPress={onPress} />);
     const tap = getByGestureTestId('zoomable-image-tap');
 
     fireGestureHandler(tap);
@@ -57,10 +82,7 @@ describe('ZoomableImage', () => {
     expect(onPress).toHaveBeenCalledTimes(1);
 
     // A second finger, a pinch starting, fails the tap; one finger doesn't.
-    const touchesDown = tap.handlers.onTouchesDown as unknown as (
-      event: { numberOfTouches: number },
-      manager: { fail: () => void },
-    ) => void;
+    const touchesDown = legacyInternals(tap).handlers.onTouchesDown;
     const fail = jest.fn();
     touchesDown({ numberOfTouches: 1 }, { fail });
     expect(fail).not.toHaveBeenCalled();
@@ -68,21 +90,18 @@ describe('ZoomableImage', () => {
     expect(fail).toHaveBeenCalledTimes(1);
 
     // A finger that moves past a small slop isn't a tap either.
-    expect((tap.config as { maxDist?: number }).maxDist).toBe(10);
+    expect(legacyInternals(tap).config.maxDist).toBe(10);
   });
 
-  it('never reads two quick pinches as a double tap that resets the zoom', () => {
-    render(<ZoomableImage uri="file:///map.jpg" />);
+  it('never reads two quick pinches as a double tap that resets the zoom', async () => {
+    await render(<ZoomableImage uri="file:///map.jpg" />);
     const doubleTap = getByGestureTestId('zoomable-image-double-tap');
-    const touchesDown = doubleTap.handlers.onTouchesDown as unknown as (
-      event: { numberOfTouches: number },
-      manager: { fail: () => void },
-    ) => void;
+    const touchesDown = legacyInternals(doubleTap).handlers.onTouchesDown;
     const fail = jest.fn();
     touchesDown({ numberOfTouches: 1 }, { fail });
     expect(fail).not.toHaveBeenCalled();
     touchesDown({ numberOfTouches: 2 }, { fail });
     expect(fail).toHaveBeenCalledTimes(1);
-    expect((doubleTap.config as { maxDist?: number }).maxDist).toBe(10);
+    expect(legacyInternals(doubleTap).config.maxDist).toBe(10);
   });
 });
