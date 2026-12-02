@@ -3,7 +3,7 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { RangeMarker } from './RangeMarker';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
@@ -15,11 +15,7 @@ jest.mock('../../hooks/useHaptics', () => ({
 }));
 
 function inAccent(node: React.ReactElement) {
-  return render(
-    <UiVersionOverride value="next">
-      <ColorModeScope value="accent">{node}</ColorModeScope>
-    </UiVersionOverride>,
-  );
+  return render(<ColorModeScope value="accent">{node}</ColorModeScope>);
 }
 
 describe('RangeMarker', () => {
@@ -36,17 +32,15 @@ describe('RangeMarker', () => {
     expect(screen.queryByRole('button')).toBeNull();
 
     await rerender(
-      <UiVersionOverride value="next">
-        <ColorModeScope value="accent">
-          <RangeMarker
-            author="Naomi"
-            width={120}
-            selected
-            onPress={jest.fn()}
-            accessibilityLabel="Naomi's comment"
-          />
-        </ColorModeScope>
-      </UiVersionOverride>,
+      <ColorModeScope value="accent">
+        <RangeMarker
+          author="Naomi"
+          width={120}
+          selected
+          onPress={jest.fn()}
+          accessibilityLabel="Naomi's comment"
+        />
+      </ColorModeScope>,
     );
     expect(
       screen.getByRole('button', { name: "Naomi's comment" }).props

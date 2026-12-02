@@ -12,6 +12,9 @@ describe('resetNavigationAfterAccountSwitch', () => {
     expect(canDismiss).toHaveBeenCalled();
     expect(dismissAll).toHaveBeenCalled();
     expect(replace).toHaveBeenCalledWith(hrefs.home({ newUserLoading: false }));
+    expect(replace.mock.calls[0]?.[0]).toMatchObject({
+      pathname: hrefs.home().pathname,
+    });
   });
 
   it('skips dismissAll when the stack cannot dismiss', () => {

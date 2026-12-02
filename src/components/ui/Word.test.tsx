@@ -3,7 +3,7 @@ import { StyleSheet, Text } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
 import { Word, type WordStyle } from './Word';
 import { resolveTheme } from '../../theme';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 
 jest.mock('../../services/storage', () => ({
@@ -99,14 +99,12 @@ describe('Word', () => {
   });
 
   describe('Lead size, for Review', () => {
-    const accent = resolveTheme('next', 'accent');
+    const accent = resolveTheme('accent');
     const renderLead = (variant: WordStyle) =>
       render(
-        <UiVersionOverride value="next">
-          <ColorModeScope value="accent">
-            <Word word="betray" variant={variant} size="lead" testID="w" />
-          </ColorModeScope>
-        </UiVersionOverride>,
+        <ColorModeScope value="accent">
+          <Word word="betray" variant={variant} size="lead" testID="w" />
+        </ColorModeScope>,
       );
     const box = () => StyleSheet.flatten(screen.getByTestId('w').props.style);
     const text = () =>

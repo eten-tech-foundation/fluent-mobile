@@ -21,7 +21,6 @@ import {
   type ReviewRange,
 } from './RangeWaveform';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
-import { UiVersionOverride } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
@@ -66,25 +65,23 @@ function Controlled({
   const [range, setRange] = useState(initial);
   const [selected, setSelected] = useState<string | null>(null);
   return (
-    <UiVersionOverride value="next">
-      <RangeWaveform
-        levels={LEVELS}
-        duration={DURATION}
-        range={range}
-        onRangeChange={r => {
-          onRange?.(r);
-          setRange(r);
-        }}
-        mode={mode}
-        playhead={playhead}
-        comments={comments}
-        selectedId={selected}
-        onSelectComment={setSelected}
-        onPlay={onPlay}
-        scale={scale}
-        testID="range"
-      />
-    </UiVersionOverride>
+    <RangeWaveform
+      levels={LEVELS}
+      duration={DURATION}
+      range={range}
+      onRangeChange={r => {
+        onRange?.(r);
+        setRange(r);
+      }}
+      mode={mode}
+      playhead={playhead}
+      comments={comments}
+      selectedId={selected}
+      onSelectComment={setSelected}
+      onPlay={onPlay}
+      scale={scale}
+      testID="range"
+    />
   );
 }
 
@@ -390,16 +387,14 @@ describe('RangeWaveform', () => {
 
   describe('handed a range, like an opened comment', () => {
     const zone = (range: ReviewRange) => (
-      <UiVersionOverride value="next">
-        <RangeWaveform
-          levels={LEVELS}
-          duration={DURATION}
-          range={range}
-          onRangeChange={jest.fn()}
-          comments={[COMMENTS[0]]}
-          testID="range"
-        />
-      </UiVersionOverride>
+      <RangeWaveform
+        levels={LEVELS}
+        duration={DURATION}
+        range={range}
+        onRangeChange={jest.fn()}
+        comments={[COMMENTS[0]]}
+        testID="range"
+      />
     );
     // The window stays centered at 146; the strip moves under it, so
     // Naomi's marker at 0:10 sits at 146 + (10 - start) * 12.
@@ -461,17 +456,15 @@ describe('RangeWaveform', () => {
     const zone = (
       props: Partial<React.ComponentProps<typeof RangeWaveform>>,
     ) => (
-      <UiVersionOverride value="next">
-        <RangeWaveform
-          levels={LEVELS}
-          duration={DURATION}
-          range={{ start: 30, end: 40 }}
-          onRangeChange={jest.fn()}
-          comments={[COMMENTS[0]]}
-          testID="range"
-          {...props}
-        />
-      </UiVersionOverride>
+      <RangeWaveform
+        levels={LEVELS}
+        duration={DURATION}
+        range={{ start: 30, end: 40 }}
+        onRangeChange={jest.fn()}
+        comments={[COMMENTS[0]]}
+        testID="range"
+        {...props}
+      />
     );
     const measure = () =>
       fireEvent(screen.getByTestId('range'), 'layout', {

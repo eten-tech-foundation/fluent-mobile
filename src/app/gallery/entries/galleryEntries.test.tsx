@@ -19,7 +19,6 @@ import { HOLD_TO_PASS_MS } from '../../../components/ui/PassButton';
 import { UNDO_MS } from '../../../hooks/usePendingDelete';
 import { mockPreferenceStore } from '../../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../../theme';
-import { UiVersionOverride } from '../../../theme/useTheme';
 
 jest.mock('../../../assets/icons/trash-open.svg', () => {
   const MockReact = require('react');
@@ -40,7 +39,7 @@ function renderNext(node: React.ReactElement) {
         insets: { top: 0, left: 0, right: 0, bottom: 0 },
       }}
     >
-      <UiVersionOverride value="next">{node}</UiVersionOverride>
+      {node}
     </SafeAreaProvider>,
   );
 }
@@ -310,7 +309,7 @@ describe('RangeReviewEntry', () => {
     for (let t = 0; t < 2000; t += 100) {
       await act(() => jest.advanceTimersByTime(100));
     }
-    const { roles } = resolveTheme('next', 'accent');
+    const { roles } = resolveTheme('accent');
     const box = (i: number) =>
       StyleSheet.flatten(
         screen.getByTestId(`gallery-review-word-${i}`).props.style,
@@ -352,7 +351,7 @@ describe('RangeReviewEntry', () => {
     await measure();
     await fireEvent.press(screen.getByTestId('gallery-review-telugu'));
     await fireEvent.press(screen.getByTestId('gallery-review-play'));
-    const { roles } = resolveTheme('next', 'accent');
+    const { roles } = resolveTheme('accent');
     const color = () =>
       StyleSheet.flatten(screen.getByText('సాయంకాలం').props.style as TextStyle)
         ?.color;

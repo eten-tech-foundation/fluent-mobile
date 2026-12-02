@@ -3,21 +3,19 @@ import { render, screen } from '@testing-library/react-native';
 import { RangeChip } from './RangeChip';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
 }));
 
-const accent = resolveTheme('next', 'accent').roles;
+const accent = resolveTheme('accent').roles;
 
 function renderChip(kind: 'limit' | 'locked', text: string) {
   return render(
-    <UiVersionOverride value="next">
-      <ColorModeScope value="accent">
-        <RangeChip kind={kind} text={text} testID="chip" />
-      </ColorModeScope>
-    </UiVersionOverride>,
+    <ColorModeScope value="accent">
+      <RangeChip kind={kind} text={text} testID="chip" />
+    </ColorModeScope>,
   );
 }
 

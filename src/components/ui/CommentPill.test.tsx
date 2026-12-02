@@ -5,7 +5,7 @@ import { getAnimatedStyle } from 'react-native-reanimated';
 import { COMMENT_MAX_BARS, CommentPill } from './CommentPill';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
@@ -23,15 +23,11 @@ jest.mock('../../hooks/useHaptics', () => ({
   useHaptics: () => mockHaptics,
 }));
 
-const accent = resolveTheme('next', 'accent').roles;
+const accent = resolveTheme('accent').roles;
 const LEVELS = Array.from({ length: 40 }, (_, i) => (i % 5) / 5);
 
 function inAccent(node: React.ReactElement) {
-  return render(
-    <UiVersionOverride value="next">
-      <ColorModeScope value="accent">{node}</ColorModeScope>
-    </UiVersionOverride>,
-  );
+  return render(<ColorModeScope value="accent">{node}</ColorModeScope>);
 }
 
 type Node = { children: (Node | string)[]; props: { style?: unknown } };
@@ -99,17 +95,15 @@ describe('CommentPill', () => {
     expect(onPlay).toHaveBeenCalledTimes(1);
 
     await rerender(
-      <UiVersionOverride value="next">
-        <ColorModeScope value="accent">
-          <CommentPill
-            levels={LEVELS}
-            selected
-            playing
-            onPlay={onPlay}
-            accessibilityLabel="Naomi's comment"
-          />
-        </ColorModeScope>
-      </UiVersionOverride>,
+      <ColorModeScope value="accent">
+        <CommentPill
+          levels={LEVELS}
+          selected
+          playing
+          onPlay={onPlay}
+          accessibilityLabel="Naomi's comment"
+        />
+      </ColorModeScope>,
     );
     expect(screen.getByLabelText('Pause the comment')).toBeTruthy();
   });
@@ -161,17 +155,15 @@ describe('CommentPill', () => {
 
   describe('opening and closing', () => {
     const pill = (selected: boolean) => (
-      <UiVersionOverride value="next">
-        <ColorModeScope value="accent">
-          <CommentPill
-            levels={LEVELS}
-            selected={selected}
-            onPlay={jest.fn()}
-            accessibilityLabel="Naomi's comment"
-            testID="pill"
-          />
-        </ColorModeScope>
-      </UiVersionOverride>
+      <ColorModeScope value="accent">
+        <CommentPill
+          levels={LEVELS}
+          selected={selected}
+          onPlay={jest.fn()}
+          accessibilityLabel="Naomi's comment"
+          testID="pill"
+        />
+      </ColorModeScope>
     );
     // At rest the play slot is hidden from TalkBack, and so from queries.
     const animated = (id: string, key: 'height' | 'opacity' | 'width') =>

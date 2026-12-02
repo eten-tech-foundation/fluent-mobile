@@ -9,13 +9,13 @@ import {
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
 import { nextPrimitives } from '../../theme/nextPrimitives';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
 }));
 
-const theme = resolveTheme('next', 'accent');
+const theme = resolveTheme('accent');
 // Unlabeled faces hide from TalkBack, so their parts are hidden elements.
 const HIDDEN = { includeHiddenElements: true };
 const flat = (style: unknown) =>
@@ -23,17 +23,15 @@ const flat = (style: unknown) =>
 
 function renderAvatar(ring: ReviewerAvatarRing, label?: string) {
   return render(
-    <UiVersionOverride value="next">
-      <ColorModeScope value="accent">
-        <ReviewerAvatar
-          name="Naomi"
-          size={48}
-          ring={ring}
-          accessibilityLabel={label}
-          testID="face"
-        />
-      </ColorModeScope>
-    </UiVersionOverride>,
+    <ColorModeScope value="accent">
+      <ReviewerAvatar
+        name="Naomi"
+        size={48}
+        ring={ring}
+        accessibilityLabel={label}
+        testID="face"
+      />
+    </ColorModeScope>,
   );
 }
 
@@ -132,11 +130,9 @@ describe('ReviewerAvatar', () => {
     const fill = (hex: string) =>
       `"payload":${0xff000000 + parseInt(hex.slice(1), 16)}`;
     const face = (
-      <UiVersionOverride value="next">
-        <ColorModeScope value="accent">
-          <ReviewerAvatar name="Naomi" />
-        </ColorModeScope>
-      </UiVersionOverride>
+      <ColorModeScope value="accent">
+        <ReviewerAvatar name="Naomi" />
+      </ColorModeScope>
     );
     await render(
       <ReviewerTurnOrder.Provider value={['Joseph', 'Naomi']}>
@@ -159,11 +155,9 @@ describe('ReviewerAvatar', () => {
     const order = ['Naomi', 'Joseph', 'Grace', 'Amani'];
     const face = (name: string) => (
       <ReviewerTurnOrder.Provider value={order}>
-        <UiVersionOverride value="next">
-          <ColorModeScope value="accent">
-            <ReviewerAvatar name={name} />
-          </ColorModeScope>
-        </UiVersionOverride>
+        <ColorModeScope value="accent">
+          <ReviewerAvatar name={name} />
+        </ColorModeScope>
       </ReviewerTurnOrder.Provider>
     );
     await render(face('Naomi'));

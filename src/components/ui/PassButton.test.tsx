@@ -2,7 +2,6 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { HOLD_TO_PASS_MS, PassButton } from './PassButton';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
-import { UiVersionOverride } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
@@ -15,9 +14,7 @@ jest.mock('../../hooks/useHaptics', () => ({
 
 function renderPass(onPass: () => void) {
   return render(
-    <UiVersionOverride value="next">
-      <PassButton nextReviewer="Grace" onPass={onPass} testID="pass" />
-    </UiVersionOverride>,
+    <PassButton nextReviewer="Grace" onPass={onPass} testID="pass" />,
   );
 }
 

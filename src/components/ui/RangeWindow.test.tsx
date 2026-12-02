@@ -4,20 +4,16 @@ import { render, screen } from '@testing-library/react-native';
 import { RangeWindow, type RangeWindowState } from './RangeWindow';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
-import { ColorModeScope, UiVersionOverride } from '../../theme/useTheme';
+import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
   kvStorage: { getItemSync: jest.fn(), setItemSync: jest.fn() },
 }));
 
-const accent = resolveTheme('next', 'accent').roles;
+const accent = resolveTheme('accent').roles;
 
 function inAccent(node: React.ReactElement) {
-  return render(
-    <UiVersionOverride value="next">
-      <ColorModeScope value="accent">{node}</ColorModeScope>
-    </UiVersionOverride>,
-  );
+  return render(<ColorModeScope value="accent">{node}</ColorModeScope>);
 }
 
 describe('RangeWindow', () => {
