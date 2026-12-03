@@ -22,8 +22,7 @@ jest.mock('expo-asset', () => ({
       const localUri = id === 101 ? mockFcbhUri : mockFiaUri;
       const asset = {
         localUri: (mockPericopeAsset.presetLocalUri ? localUri : null) as
-          | string
-          | null,
+          string | null,
         downloadAsync: async () => {
           mockPericopeAsset.downloadCount += 1;
           asset.localUri = mockPericopeAsset.omitLocalUri ? null : localUri;
