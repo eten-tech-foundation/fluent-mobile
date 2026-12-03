@@ -127,7 +127,7 @@ books / Next up / Book gallery, not a fake two-tab bar.
 
 ### Slice 4 — Capture, recovery, leave guards
 
-- [x] `flows/recording/record-stop-play-delete.yaml` — Device: Blocked 2026-11-26 — record → Pause → eject → fan → play/pause Pass on Psalms 3. Delete stays Blocked: Maestro 2.10 has no hold-then-drag (`longPressOn` then `swipe` is two gestures; `direction:UP` overshoots the 86dp bin). Keep asserting `passage-take-undo`
+- [x] `flows/recording/record-stop-play-delete.yaml` — Device: Pass 2026-12-02 on Small_Phone. Record, pause, eject, play, then one 10s swipe UP from the enabled selected chip (`.*, selected$`) onto the bin. `passage-take-undo` shows. Maestro stays 2.10; `longPressOn` then `swipe` is still two gestures. `waitToSettleTimeoutMs: 0` because undo lasts 5s.
 - [x] `flows/recording/recording-nav-guard.yaml` — Device: Pass 2026-11-25 — live take → system Back → "Recording in progress" / `passage-confirm` → Resume (`passage-confirm-cancel`) keeps recording → Back → Discard (`passage-confirm-confirm`). Close in the hero is the same `close()`; Maestro tap on `passage-close` does not fire through the header GestureDetector
 - [x] `flows/recording/take-view-toggle.yaml` — Device: Pass 2026-11-25 — Legacy mine/all toggle → title sheet `passage-open-review` → `passage-review`; Account A has one recorder, so the Review branch was not offered (same gate as Legacy)
 - [x] `flows/recording/take-view-existing-session.yaml` — Device: Pass 2026-12-02 — Ruth 2 (`50299`) on milestone `635` (Project Ruth A). Opens `MAESTRO_FIXTURE_TAKE_VIEW_CHAPTER_ID` / `_MILESTONE_ID`, not the shared draft chapter. Hard `passage-open-review` → `passage-review-owner-*` + `MAESTRO_FIXTURE_TAKE_VIEW_ALL_MARKER` (Rafael Rafael Translator), hidden again after close. The other recorder's take has to already be on the phone. Sibling `take-view-toggle` Pass
@@ -306,7 +306,6 @@ These are **not** ticket-level waivers. YAML still asserts the Next control.
 | Observer | `observer-existing-session` | Account A opens Passage, not `observer-screen` | Observer assignment fixture |
 | Send | `send-title-sheet` | Psalms 3 is 0/7 recorded — no `passage-send*` | Takes on the draft fixture |
 | Terms overflow | `settings-terms-scroll-existing-session` | Last paragraph already in viewport | Longer copy / overflow precondition |
-| Capture delete drag | `record-stop-play-delete` | Record/play/eject Pass; Maestro 2.10 has no hold-then-drag onto `passage-bin` | Maestro drag, or TalkBack Delete |
 | Empty assignments | `empty-assignments` | Account B has Next up (Genesis 1 hero), not `home-next-up-empty` | Member-without-assignments account |
 | Sibling pending | logged-out existing-session | YAML retargeted; needs `MAESTRO_LOGGED_OUT_FRESH_STATE` | Re-run on a signed-out session |
 
@@ -365,7 +364,7 @@ Fill allowlisted labels; do not mutate shared fixtures.
 | Flow | Last assert | Note |
 | --- | --- | --- |
 | `recording/complete-idle-lock-existing-session` | `passage-header` visible after tap project name | Opened Book, not Passage (Complete **49575**) |
-| `recording/record-stop-play-delete` | `passage-take-undo` after long-press + swipe up | Record/play/eject passed; Maestro 2.10 has no hold-then-drag onto bin |
+| `recording/record-stop-play-delete` | `passage-take-undo` after the delete swipe | 2026-11-26 long-press then swipe missed the bin. 2026-12-02 Pass: one 10s swipe UP from the selected chip |
 | `drafting/observer-existing-session` | `observer-screen` | Account A opens Passage |
 | `drafting/send-title-sheet` | `passage-send\|passage-send-queued\|passage-send-sent` | Psalms 3 is 0/7 recorded |
 | `offline/d0702-ee-gospel-ch1-download-persist-existing-session` | `home-account-9` | Dedicated PM9 account not on this device |

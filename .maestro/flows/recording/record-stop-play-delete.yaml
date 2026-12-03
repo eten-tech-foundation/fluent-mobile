@@ -70,19 +70,23 @@ tags:
     timeout: 10000
 - assertVisible:
     id: 'passage-player'
-# Delete: long-press drag the front take up onto the bin.
-# Next delete is Pan.activateAfterLongPress(300) onto passage-bin
-# (center 202dp above the front chip, 86dp hit radius). Maestro 2.10 has no
-# hold-then-drag: longPressOn then swipe is two gestures (chip drops);
-# direction:UP overshoots the bin; a 12s percent swipe never activates the
-# pan. Device 2026-11-26: record/play/eject Pass; this undo assert Blocked.
-- longPressOn:
-    id: 'passage-fan-[0-9]+'
+# Delete: one slow swipe up from the selected chip onto the bin.
+# The dashed slot matches passage-fan-[0-9]+ first and is disabled (no pan).
+# The selected chip is enabled. AndroidDriver swipe is one `input swipe`
+# (pointer stays down). Pan.activateAfterLongPress(300) fails if the finger
+# leaves touch slop (~8dp) before 300ms, so 2s direction:UP never lifts the
+# chip. 10s over ~174dp stays inside slop, then releases inside the bin
+# (center 202dp up, 86dp radius). longPressOn is a separate 3s hold that
+# lifts, so it cannot drag. Undo is a 5s animation; the default settle
+# wait runs it out, so do not wait for settle before the undo assert.
 - swipe:
     from:
       id: 'passage-fan-[0-9]+'
+      text: '.*, selected$'
+      enabled: true
     direction: UP
-    duration: 2000
+    duration: 10000
+    waitToSettleTimeoutMs: 0
 - extendedWaitUntil:
     visible:
       id: 'passage-take-undo'
