@@ -97,6 +97,21 @@ describe('fixture chapter row exporters', () => {
     assertExact(out.homeNextIdRe, 'home-next-12:x');
     assert.ok(!new RegExp(out.homeNextIdRe).test('home-next-120:x'));
     assertExact(out.takeViewAllMarkerRe, 'All takes');
+    assert.equal(out.takeViewChapterId, '');
+    assert.equal(out.takeViewMilestoneId, '');
+  });
+
+  it('take-view-values prefers the dedicated chapter over the shared draft', () => {
+    const out = run('take-view-values', {
+      MAESTRO_FIXTURE_CHAPTER_ID: '12',
+      MAESTRO_FIXTURE_TAKE_VIEW_CHAPTER_ID: ' 34 ',
+      MAESTRO_FIXTURE_TAKE_VIEW_MILESTONE_ID: '56',
+      MAESTRO_FIXTURE_TAKE_VIEW_ALL_MARKER: 'All takes',
+    });
+    assert.equal(out.takeViewChapterId, '34');
+    assert.equal(out.takeViewMilestoneId, '56');
+    assert.equal(out.fixtureChapterId, '34');
+    assertExact(out.homeNextIdRe, 'home-next-34:x');
   });
 
   it('verse-bounds-values escapes verse references', () => {
