@@ -104,7 +104,7 @@ that signoff.
 
 1. #907 is this checklist.
 2. #908, #909, #910, #911, #912, #913, and #914 implement the passage workflows.
-3. #915 proves those journeys and can close before #916 and #917. Slices: [915-maestro-next-plan.md](915-maestro-next-plan.md).
+3. #915 proves those journeys and can close before #916 and #917.
 4. #916 migrates saved UI choices.
 5. #917 points startup and existing links at Next only.
 6. #918 removes the second theme system.

@@ -11,7 +11,6 @@ no UI version switch and no classic drafting screen.
 | --- | --- |
 | [Theme](../../guides/ui-version-theming.md) | Hardware, Canvas, Accent, script type, large text |
 | [Retirement checklist](retirement-checklist.md) | Route map and workflow owners after #916–#920 |
-| [Maestro Next plan](915-maestro-next-plan.md) | #915 migrate E2E journeys to Next |
 | [QA process](../../guides/qa-process.md#next-nightly-scenarios) | Upgrade, offline, role, accessibility, and recovery on the nightly |
 | [Figma to component](../../guides/figma-to-component.md) | How a Figma component becomes code |
 | [Theme and Figma audit](theme-figma-audit.md) | How code tokens line up with Figma Foundations. Dated audit. |
