@@ -1,6 +1,8 @@
 # Read-only: Home drawer -> Terms of Use -> header back -> Home.
-# Requires an existing logged-in session on an unblocked Home. Uses the
-# terms-of-use-scroll-back header control; never accepts agreements or changes accounts.
+# No clearState. The previous flow may be sitting on Settings, or on a
+# login form that still holds a rejected attempt. Uses the
+# terms-of-use-scroll-back header control; never accepts agreements or
+# changes accounts.
 appId: com.eten.fluent
 tags:
   - edges
@@ -8,12 +10,49 @@ tags:
   - read-only
   - ordered-readonly
 ---
+- runFlow:
+    when:
+      visible:
+        id: 'login-email-input'
+    commands:
+      # Put the cursor at the end and delete one character at a time.
+      # A partial selection makes the next type replace only that piece.
+      - tapOn:
+          id: 'login-email-input'
+          point: '98%,50%'
+      - repeat:
+          times: 50
+          commands:
+            - eraseText: 1
+      - inputText: ${MAESTRO_EMAIL}
+      # 98% hits the show-password icon, so the field never receives the deletes.
+      - tapOn:
+          id: 'login-password-input'
+          point: '20%,50%'
+      - longPressOn:
+          id: 'login-password-input'
+          point: '20%,50%'
+      - tapOn:
+          text: 'Select all'
+          optional: true
+      - eraseText
+      - inputText: ${MAESTRO_PASSWORD}
+      - hideKeyboard
+      - tapOn:
+          id: 'login-submit-button'
+      - runFlow: ../../shared/ensure/ensure-home-settled.yaml
+- runFlow:
+    when:
+      notVisible:
+        id: 'home-header'
+    commands:
+      - runFlow: ../../shared/nav/goto-home.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 # Wait for full drawer geometry; a mid-slide node was clipped to x0..62.
 - waitForAnimationToEnd:
     timeout: 3000
@@ -22,20 +61,28 @@ tags:
       text: '^Terms of Use$'
     timeout: 5000
 - tapOn:
-    id: 'settings-menu-terms-of-use'
+    id: 'home-accounts-terms'
 - extendedWaitUntil:
     visible:
       id: 'terms-of-use-scroll'
     timeout: 15000
-# Body rendering only.
+# Body rendering only. On a short screen the third-party paragraph starts
+# below the fold; scroll the document until it is on screen.
 - assertVisible:
     text: '(?s).*Fluent provides optional tools that use artificial intelligence.*'
+- scrollUntilVisible:
+    element:
+      text: '(?s).*If AI services are provided by third parties.*'
+      childOf:
+        id: 'terms-of-use-scroll'
+    direction: DOWN
+    timeout: 20000
 - assertVisible:
     text: '(?s).*If AI services are provided by third parties.*'
 - tapOn:
     id: 'terms-of-use-scroll-back'
 - runFlow: ../../shared/nav/goto-home.yaml
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertNotVisible:
     id: 'login-email-input'

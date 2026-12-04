@@ -21,6 +21,7 @@
  * Commands:
  *   verify  — assert configured labels match expected ownership baseline
  *   seed    — apply baseline roles on the disposable project
+ *   seed --verify — seed, then verify with that same signed-in session
  *   reset   - alias of seed (restores baseline; prefers reset-selected)
  *
  * Origin note: Better Auth requires a non-null Origin (use API base or web app).
@@ -260,16 +261,37 @@ async function apiMultipart(baseUrl, path, { token, form }) {
 }
 
 async function signIn(baseUrl, email, password) {
-  const { data, response } = await apiJson(baseUrl, '/api/auth/sign-in/email', {
-    method: 'POST',
-    body: { email, password },
-  });
-  const headerToken = response.headers.get('set-auth-token');
-  const token = headerToken || data.token;
-  if (!token) {
-    throw new Error('Sign-in succeeded but no session token was returned');
+  // Three accounts sign in back to back. A 429 on one of them should wait
+  // and retry instead of failing the seed that already reached the API.
+  const retryWaitsMs = [10_000, 20_000, 40_000];
+  let attempt = 0;
+  for (;;) {
+    try {
+      const { data, response } = await apiJson(
+        baseUrl,
+        '/api/auth/sign-in/email',
+        {
+          method: 'POST',
+          body: { email, password },
+        },
+      );
+      const headerToken = response.headers.get('set-auth-token');
+      const token = headerToken || data.token;
+      if (!token) {
+        throw new Error('Sign-in succeeded but no session token was returned');
+      }
+      return token;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const waitMs = retryWaitsMs[attempt];
+      if (!message.includes('→ 429') || waitMs == null) throw error;
+      attempt += 1;
+      console.warn(
+        `Sign-in rate limited. Waiting ${waitMs / 1000}s before retry ${attempt}…`,
+      );
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
   }
-  return token;
 }
 
 function mapAssignmentRow(a, bookNames, translatorId, progressById) {
@@ -892,6 +914,14 @@ async function seed() {
       conflict: conflictLabel,
       openPeerCheck: openPeerCheckLabel,
     },
+    chapterIds: {
+      mine: mine.id,
+      other: other.id,
+      unassigned: unassigned.id,
+      claim: claim.id,
+      conflict: conflict.id,
+      openPeerCheck: openPeerCheck.id,
+    },
   };
   writeFileSync(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`);
 
@@ -914,22 +944,32 @@ async function seed() {
     );
   }
   console.log(`\nWrote ${STATE_PATH}`);
+  if (process.argv.includes('--verify')) {
+    console.log('Verifying with the seed session…');
+    await verify(ctx);
+    return;
+  }
   console.log('Next: npm run maestro:fixtures:verify');
 }
 
-async function verify() {
-  const ctx = await loadContext();
+async function verify(existingCtx) {
+  const ctx = existingCtx ?? (await loadContext());
+  if (existingCtx) await refreshRows(ctx);
   const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'));
   const roles = manifest.roles;
   const errors = [];
   const warnings = [];
 
   let claimLabel = optionalEnv('MAESTRO_FIXTURE_CLAIM_LABEL');
+  let seededIds = {};
   if (existsSync(STATE_PATH)) {
     try {
       const state = JSON.parse(readFileSync(STATE_PATH, 'utf8'));
       if (state?.roles?.claim) {
         claimLabel = state.roles.claim;
+      }
+      if (state?.chapterIds && typeof state.chapterIds === 'object') {
+        seededIds = state.chapterIds;
       }
     } catch {
       // ignore
@@ -954,6 +994,36 @@ async function verify() {
         `role ${role}: no assignment labeled "${label}" in project ${ctx.projectId}`,
       );
       continue;
+    }
+
+    if (
+      seededIds[role] != null &&
+      Number(seededIds[role]) !== Number(row.id)
+    ) {
+      errors.push(
+        `role ${role} ("${label}"): id=${row.id}, seeded chapter id=${seededIds[role]}`,
+      );
+    }
+    const chapterEnv = {
+      mine: 'MAESTRO_FIXTURE_MINE_CHAPTER_ID',
+      other: 'MAESTRO_FIXTURE_OTHER_CHAPTER_ID',
+      unassigned: 'MAESTRO_FIXTURE_UNASSIGNED_CHAPTER_ID',
+      claim: 'MAESTRO_FIXTURE_CLAIM_CHAPTER_ID',
+      conflict: 'MAESTRO_FIXTURE_CONFLICT_CHAPTER_ID',
+      openPeerCheck: 'MAESTRO_FIXTURE_OPEN_PEER_CHECK_CHAPTER_ID',
+    }[role];
+    // seed --verify still holds the pre-seed env. The ownership shell exports
+    // the new chapter ids only after this process exits. A rotated claim
+    // would fail here on the old id. A later standalone verify still checks.
+    const envChapterId = chapterEnv ? optionalEnv(chapterEnv) : '';
+    if (
+      !existingCtx &&
+      envChapterId &&
+      Number(envChapterId) !== Number(row.id)
+    ) {
+      errors.push(
+        `role ${role} ("${label}"): id=${row.id}, ${chapterEnv}=${envChapterId}`,
+      );
     }
 
     if (

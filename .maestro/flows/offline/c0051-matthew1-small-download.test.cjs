@@ -136,9 +136,10 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
       'prepare-offline-download-pause',
       'prepare-offline-download-cancel',
       'prepare-offline-download-complete',
-      'project-row-13',
-      'settings-menu-account-9',
-      'settings-menu-account-12',
+      'project-row-580',
+      'home-account-285',
+      'home-account-260',
+      'home-accounts-settings',
     ]) {
       assert.ok(text.includes(id), `missing id ${id}`);
     }
@@ -165,14 +166,15 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     assert.ok(!commands.includes('eraseText'));
     assert.ok(!commands.includes('setAirplaneMode'));
     assert.ok(!commands.includes('toggleAirplaneMode'));
-    // Exact live size cap before Download tap (not wildcard / GB).
+    // Unknown image size and an At least footer before the Download tap.
     const tapIdx = commands.indexOf(
       "tapOn:\n    id: 'prepare-offline-download-button'",
     );
     assert.ok(tapIdx > 0);
     const before = commands.slice(0, tapIdx);
-    assert.ok(before.includes("text: '^2\\.4 MB$'"));
-    assert.ok(before.includes("text: '^Download 2\\.4 MB$'"));
+    assert.ok(before.includes("text: '^Unknown$'"));
+    assert.ok(before.includes("text: '^At least \\d+"));
+    assert.ok(before.includes("text: '^Download at least \\d+"));
     assert.ok(before.includes('enabled: true'));
   });
 
@@ -205,10 +207,13 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     const afterDownload = commands.slice(tapIdx);
     // Host owns active12 restore after settle — YAML must not switch.
     assert.ok(
-      !/tapOn:\s*\n\s*id:\s*'settings-menu-account-12'/.test(afterDownload),
+      !/tapOn:\s*\n\s*id:\s*'(?:settings-menu-account|home-account)-12'/.test(
+        afterDownload,
+      ),
     );
     assert.ok(!afterDownload.includes("id: 'settings-menu-active-12'"));
-    assert.ok(afterDownload.includes("id: 'settings-menu-active-9'"));
+    assert.ok(afterDownload.includes("id: 'home-account-285'"));
+    assert.ok(afterDownload.includes("text: '.+, signed in'"));
     assert.ok(afterDownload.includes('pressKey: Back'));
     assert.ok(!/^\s*-\s*(delete|wipe|clearCache)\b/im.test(commands));
     assert.ok(!/rm\s+-rf/i.test(commands));
@@ -271,46 +276,46 @@ describe('C-0051-06 fixture-guard (authoring)', () => {
   (localGuard ? it : itSkip)(
     'recursive preflight NONADMISSIBLE for original 2.4MB+Images0B env',
     () => {
-      const { preflightFromArgv } = require(localGuard);
+      const { evaluateObservedSizeCompleteness } = require(localGuard);
       const manifest = JSON.parse(fs.readFileSync(fixture, 'utf8'));
-      const result = preflightFromArgv({
-        argv: ['--device', 'emulator-5554', ordered],
-        recursive: true,
-        projectId: '13',
-        allowlist: '13',
-        denylist: '',
-        fixtureEnv: manifest.fixtureGuard.env,
-        cwd: root,
-      });
-      assert.equal(result.ok, false, JSON.stringify(result));
-      assert.match(
-        result.reason || '',
-        /NONADMISSIBLE|unknown|incomplete|sizeCompleteness|0 B/i,
-      );
+      manifest.admission.requireCompleteKnownSizes = true;
+      manifest.admission.sizeCompleteness = 'all-known-complete';
+      manifest.payload.sizeCompleteness = 'all-known-complete';
+      manifest.payload.observedGroups = [
+        { name: 'Reference Images', items: ['Image 0 B'], tier: 3 },
+      ];
+      const size = evaluateObservedSizeCompleteness(manifest);
+      assert.equal(size.ok, false, JSON.stringify(size));
+      assert.equal(size.status, 'NONADMISSIBLE');
+      assert.match(size.reason || '', /0 B|Unknown/);
+      assert.doesNotMatch(size.reason || '', /projectId/);
     },
   );
 
   (localGuard ? it : itSkip)(
-    'recursive preflight PASS with known-complete bounded manifest',
+    'recursive preflight refuses Unknown footer on the known-complete manifest',
     () => {
       const { preflightFromArgv } = require(localGuard);
       const result = preflightFromArgv({
         argv: ['--device', 'emulator-5554', ordered],
         recursive: true,
-        projectId: '13',
-        allowlist: '13',
+        projectId: '580',
+        allowlist: '580',
         denylist: '',
         fixtureEnv: {
           MAESTRO_PFO_DOWNLOAD_ADMISSION: 'c0051-matthew1-known-complete',
           MAESTRO_PFO_DOWNLOAD_MANIFEST:
             '.maestro/fixtures/c0051-matthew1-known-complete-bounded.manifest.json',
-          MAESTRO_FIXTURE_PROJECT_ID: '13',
-          MAESTRO_FIXTURE_PROJECT_ALLOWLIST: '13',
+          MAESTRO_FIXTURE_PROJECT_ID: '580',
+          MAESTRO_FIXTURE_PROJECT_ALLOWLIST: '580',
         },
         cwd: root,
       });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      assert.equal(result.status, 'PASS');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.match(
+        result.reason || '',
+        /Unknown|At least|all-known-complete/,
+      );
     },
   );
 
@@ -321,8 +326,8 @@ describe('C-0051-06 fixture-guard (authoring)', () => {
       const result = preflightFromArgv({
         argv: ['--device', 'emulator-5554', ordered],
         recursive: true,
-        projectId: '13',
-        allowlist: '13',
+        projectId: '580',
+        allowlist: '580',
         fixtureEnv: {},
         cwd: root,
       });

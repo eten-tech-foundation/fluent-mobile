@@ -1,20 +1,20 @@
-# D-0702-01 durable wrapper — project13 English→English gospels (Matthew/Mark/Luke).
-# Authors permanent automation for ALREADY-OBSERVED Android behavior (PM9 / A5554).
+# D-0702-01 durable wrapper — QA Offline 915 (project 580), Matthew/Mark/Luke.
+# Opens as seehagendev (285), the only member. 249 is cached. Restores to 260.
 # Does NOT claim a new Maestro runtime PASS. Does NOT re-run device behavior here.
 #
 # Why not runFlow pfo-download-button-persist.yaml:
 #   That flow requires Assigned-chapters chrome + Select-all book toggle via
-#   pfo-selector-values.js. Observed project13/PM9 hierarchy uses Selected chapters
+#   pfo-selector-values.js. QA Offline 915 uses Selected chapters
 #   + chapter-1 circles + unavailable footer hint. Adapting the shared helper would
 #   require .maestro/shared/scripts/pfo-selector-values.js (out of allowlist) — STOP.
 #
 # Criterion map (issue #702 / D-0702-01):
-#   - open disposable project13 PFO as cached PM9
+#   - open QA Offline 915 as cached seehagendev (285)
 #   - each of Matthew/Mark/Luke: chapter1 select 0→1→0
 #   - selected count + Total download + Download (size suffix OK) remain visible
-#   - unavailable: "Couldn't load downloadable resources..." + Download disabled
+#   - unavailable: "Connect to the internet to upload and download." + Download disabled
 #   - no bare ^Download$; no available-download arithmetic; no Download tap
-#   - restore selections 0; Home; active12 with cache 10/9/12
+#   - restore selections 0; Home; active 260 with cache 249/285/260
 #
 # Forbidden: clearState, login, permission/network toggle, Download tap, record/
 # playback/delete, blind sleep timeouts, Maestro-hook-only restore.
@@ -29,31 +29,31 @@ tags:
 ---
 - assertNotVisible:
     id: 'login-email-input'
-# Drawer must be closed — Home IDs remain visible behind an open drawer; tapping
-# gear coords then hits settings-menu-more-settings (root live route 2026-10-21).
+# Accounts sheet must be closed — Home IDs remain visible behind it.
 - assertNotVisible:
-    id: 'settings-drawer-content'
-- assertNotVisible:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertVisible:
-    id: 'home-settings-button'
-# Cached switch → PM9 (matches retained runtime actor on project13).
+    id: 'home-account'
+# The last commit pinned home-account-9 (actor), home-account-10 (visible on
+# the sheet), and home-account-12 (restore). To run this test here those pins
+# are home-account-285, home-account-249, and home-account-260. 285 is the
+# account that opens project 580.
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-account-9'
+    id: 'home-account-285'
 - assertVisible:
-    id: 'settings-menu-account-10'
+    id: 'home-account-249'
 - assertVisible:
-    id: 'settings-menu-account-12'
+    id: 'home-account-260'
 - tapOn:
-    id: 'settings-menu-account-9'
+    id: 'home-account-285'
 - repeat:
     times: 4
     while:
@@ -66,23 +66,22 @@ tags:
           timeout: 2000
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 90000
-# Home ids stay visible behind an open drawer — require drawer closed before gear.
+# Home ids stay visible behind an open sheet — require it closed before avatar.
 - assertNotVisible:
-    id: 'settings-drawer-content'
-- assertNotVisible:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts'
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-active-9'
+    id: 'home-account-285'
+    text: '.+, signed in'
 - tapOn:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts-settings'
 - scrollUntilVisible:
     element:
       id: 'settings-prepare-offline'
@@ -94,13 +93,15 @@ tags:
     visible:
       id: 'prepare-offline-screen'
     timeout: 15000
+# The last commit opened project-row-13. This run uses project-row-580
+# (QA Offline 915).
 - scrollUntilVisible:
     element:
-      id: '^project-row-13$'
+      id: '^project-row-580$'
     direction: DOWN
     timeout: 30000
 - tapOn:
-    id: '^project-row-13$'
+    id: '^project-row-580$'
 # Project-detail readiness at zero selection: resources-section is conditional
 # (appears only after selection+hydration — see step-066 available hierarchy).
 # Zero-selection oracle = footer + Selected chapters (0) + gospel book rows.
@@ -147,7 +148,12 @@ tags:
       D0702_BOOK_ONE: '^Luke, 1 of 24 chapters selected$'
       D0702_EXPAND: '^Expand Luke$'
       D0702_COLLAPSE: '^Collapse Luke$'
-# All books back at zero selection.
+# All books back at zero selection. Luke's grid leaves the title above the fold.
+- scrollUntilVisible:
+    element:
+      text: '^Selected chapters \(0\)$'
+    direction: UP
+    timeout: 15000
 - assertVisible:
     text: '^Selected chapters \(0\)$'
 - assertVisible:
@@ -156,6 +162,11 @@ tags:
     text: '^Mark, 0 of 16 chapters selected$'
 - assertVisible:
     text: '^Luke, 0 of 24 chapters selected$'
+- scrollUntilVisible:
+    element:
+      id: 'prepare-offline-download-footer'
+    direction: DOWN
+    timeout: 15000
 - assertVisible:
     id: 'prepare-offline-download-footer'
 - assertVisible:
@@ -173,21 +184,22 @@ tags:
     id: 'stack-header-back'
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 90000
 - assertVisible:
-    id: 'home-tab-my-work'
-# Happy-path active12 restore (EXTERNAL host finally still required on failure).
+    id: 'home-header'
+# Happy-path restore. The last commit restored home-account-12; this run
+# restores home-account-260. EXTERNAL host finally still required on failure.
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-account-12'
+    id: 'home-account-260'
 - tapOn:
-    id: 'settings-menu-account-12'
+    id: 'home-account-260'
 - repeat:
     times: 4
     while:
@@ -200,36 +212,34 @@ tags:
           timeout: 2000
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 90000
-# Same: closed drawer before gear after switch back to account 12.
+# Same: closed sheet before avatar after switch back to account 260.
 - assertNotVisible:
-    id: 'settings-drawer-content'
-- assertNotVisible:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts'
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-active-12'
+    id: 'home-account-260'
+    text: '.+, signed in'
 - assertVisible:
-    id: 'settings-menu-account-10'
+    id: 'home-account-249'
 - assertVisible:
-    id: 'settings-menu-account-9'
+    id: 'home-account-285'
 - assertVisible:
-    id: 'settings-menu-account-12'
-# Identity proven while drawer open. Dismiss with Android Back (root-proven) —
-# do NOT tap home-tab-my-work behind the drawer (retained 71999: tap fails to
-# dismiss; assertNotVisible drawer fails). Do not reopen drawer after Back.
+    id: 'home-account-260'
+# Identity proven while sheet open. Dismiss with Android Back — do not tap
+# Home chrome behind the sheet. Do not reopen the sheet after Back.
 - pressKey: Back
 - assertNotVisible:
-    id: 'settings-drawer-content'
+    id: 'home-accounts'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertVisible:
-    id: 'home-settings-button'
+    id: 'home-account'
 - assertNotVisible:
     id: 'login-email-input'

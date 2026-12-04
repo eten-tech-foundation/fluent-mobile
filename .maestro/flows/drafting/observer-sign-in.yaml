@@ -1,0 +1,37 @@
+# Local setup for observer-existing-session. Adds Account C when that
+# account is not on the device, then switches to it. The observer journey
+# itself stays existing-session and does not log in.
+# Tag accounts: the default lane excludes it. Account C is not part of that lane.
+appId: com.eten.fluent
+tags:
+  - accounts
+---
+- assertTrue: ${typeof MAESTRO_EMAIL_3 === 'string' && MAESTRO_EMAIL_3.length > 0}
+- assertTrue: ${typeof MAESTRO_PASSWORD_3 === 'string' && MAESTRO_PASSWORD_3.length > 0}
+- runFlow: ../../shared/nav/open-drawer.yaml
+- runFlow:
+    when:
+      notVisible: ${MAESTRO_EMAIL_3}
+    commands:
+      - tapOn:
+          id: 'home-accounts-add'
+      - extendedWaitUntil:
+          visible:
+            id: 'login-email-input'
+          timeout: 30000
+      - runFlow:
+          file: ../../shared/auth/login-as.yaml
+          env:
+            EMAIL: ${MAESTRO_EMAIL_3}
+            PASSWORD: ${MAESTRO_PASSWORD_3}
+- runFlow:
+    when:
+      visible: ${MAESTRO_EMAIL_3}
+    commands:
+      - tapOn: ${MAESTRO_EMAIL_3}
+- extendedWaitUntil:
+    visible:
+      id: 'home-header'
+    timeout: 180000
+- runFlow: ../../shared/ensure/ensure-no-modal.yaml
+- runFlow: ../../shared/nav/sync-now-and-return.yaml

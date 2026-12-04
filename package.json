@@ -35,7 +35,7 @@
     "maestro:test:drafting": "bash ./scripts/maestro-test.sh --config .maestro/config.yaml --include-tags drafting --exclude-tags fixture-blocked .maestro",
     "maestro:test:record": "bash ./scripts/maestro-test.sh --config .maestro/config.yaml --include-tags record --exclude-tags fixture-blocked .maestro",
     "maestro:test:sync": "bash ./scripts/maestro-test.sh --config .maestro/config.yaml --include-tags sync --exclude-tags fixture-blocked .maestro",
-    "maestro:test:edges": "bash ./scripts/maestro-test.sh --config .maestro/config.yaml --include-tags edges --exclude-tags offline,permissions,fixture-blocked .maestro",
+    "maestro:test:edges": "bash ./scripts/maestro-test-edges.sh",
     "maestro:test:empty-assignments": "bash ./scripts/maestro-test-pm.sh",
     "maestro:test:pm": "bash ./scripts/maestro-test-pm.sh",
     "maestro:test:multi-account": "bash ./scripts/maestro-test-multi-account.sh",
