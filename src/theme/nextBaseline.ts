@@ -56,7 +56,7 @@ export const nextBaseline = {
     status: ['#022468', '#043692', '#0B50D0', '#2A70F4', '#538EFB'],
   },
   avatar: {
-    /** The shape only: next.ts draws the faces from `nextPrimitives.cat`. */
+    /** The shape only: next.ts applies `nextAvatarColors` from the roles. */
     colors: [
       { face: '#117C48', tint: '#A9C6AE' },
       { face: '#E652A3', tint: '#F2BCD0' },

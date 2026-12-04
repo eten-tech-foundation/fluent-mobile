@@ -62,18 +62,6 @@ export const nextPrimitives = {
     purple: '#8A4ADA',
     pink: '#E652A3',
   },
-  /**
-   * Tints of the category hues: 35% of each mixed into bone/50 in OKLab, as
-   * the registry mixes its tone tints. Blue's is of blue/500.
-   */
-  catTint: {
-    green: '#A9C6AE',
-    pink: '#F2BCD0',
-    purple: '#C9B8E8',
-    yellow: '#EDE6B5',
-    orange: '#F5C3A8',
-    blue: '#B8CFF3',
-  },
   /** Figma `color/yellow/*`. */
   yellow: {
     400: '#FFC21A',

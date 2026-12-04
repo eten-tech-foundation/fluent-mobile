@@ -12,6 +12,7 @@ import {
   resolveTheme,
 } from './next';
 import { nextBaseline } from './nextBaseline';
+import { nextAvatarColors } from './nextRoles';
 
 function expectIndependentGroups(left: unknown, right: unknown): void {
   if (left === null || typeof left !== 'object') return;
@@ -166,37 +167,52 @@ describe('nextTheme (Figma Foundations / Hardware)', () => {
     expect(nextColorRoles.accent.accentRecord).toBe(nextPrimitives.red[300]);
   });
 
-  it("draws reviewers' faces from the category hues, not copies of them", () => {
-    const { blue, bone } = nextPrimitives;
-    // Each hue and tint swapped for its own name, so a face can only match
-    // if the theme reads the primitive.
-    const named = (group: Record<string, string>) =>
-      Object.fromEntries(Object.keys(group).map(hue => [hue, `#${hue}`]));
-    jest.isolateModules(() => {
-      jest.doMock('./nextPrimitives', () => ({
-        nextPrimitives: {
-          ...nextPrimitives,
-          cat: named(nextPrimitives.cat),
-          catTint: named(nextPrimitives.catTint),
-        },
-      }));
-      const fresh = jest.requireActual<typeof import('./next')>('./next');
-      for (const mode of ['canvas', 'hardware', 'accent'] as const) {
-        expect(fresh.resolveTheme(mode).avatar).toEqual({
-          colors: [
-            { face: '#green', tint: '#green' },
-            { face: '#pink', tint: '#pink' },
-            { face: '#purple', tint: '#purple' },
-            { face: '#yellow', tint: '#yellow' },
-            { face: '#orange', tint: '#orange' },
-            { face: blue[500], tint: '#blue' },
-          ],
-          ink: bone[950],
-          inkOnDark: bone[50],
-        });
-      }
+  it("mixes reviewers' faces over Figma's tints, the same in every mode", () => {
+    const { cat, blue, bone } = nextPrimitives;
+    // Each tint is 35% of its face in bone/50, worked out in OKLab: these are
+    // Figma Avatar's tints.
+    expect(nextAvatarColors).toEqual({
+      colors: [
+        { face: cat.green, tint: '#A9C6AE' },
+        { face: cat.pink, tint: '#F2BCD0' },
+        { face: cat.purple, tint: '#C9B8E8' },
+        { face: cat.yellow, tint: '#EDE6B5' },
+        { face: cat.orange, tint: '#F5C3A8' },
+        { face: blue[500], tint: '#B8CFF3' },
+      ],
+      ink: bone[950],
+      inkOnDark: bone[50],
     });
-    jest.dontMock('./nextPrimitives');
+    for (const mode of ['canvas', 'hardware', 'accent'] as const) {
+      expect(resolveTheme(mode).avatar).toEqual(nextAvatarColors);
+    }
+  });
+
+  it("follows a category hue through the roles to a reviewer's face", () => {
+    // Primitives changed underneath reach the faces, tints and ink, so none
+    // of them can be a copy.
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('./nextPrimitives', () => ({
+          nextPrimitives: {
+            ...nextPrimitives,
+            bone: { ...nextPrimitives.bone, 950: '#010101' },
+            cat: { ...nextPrimitives.cat, green: '#000000', pink: '#FF0033' },
+          },
+        }));
+        const fresh = jest.requireActual<typeof import('./next')>('./next');
+        const { avatar } = fresh.resolveTheme('hardware');
+        const [green, pink] = avatar.colors;
+        expect(green.face).toBe('#000000');
+        // 35% black over bone/50.
+        expect(green.tint).toBe('#868682');
+        // Past sRGB's red, the mix clips to a color that exists.
+        expect(pink.tint).toBe('#FFB4AB');
+        expect(avatar.ink).toBe('#010101');
+      });
+    } finally {
+      jest.dontMock('./nextPrimitives');
+    }
   });
 
   it('resolves a distinct theme per color mode', () => {
