@@ -74,14 +74,9 @@ export const nextPrimitives = {
     orange: '#F5C3A8',
     blue: '#B8CFF3',
   },
-  /** Figma `color/yellow/*` and `color/green/*`. */
+  /** Figma `color/yellow/*`. */
   yellow: {
-    200: '#FFE38A',
     400: '#FFC21A',
-  },
-  green: {
-    100: '#CFF5DA',
-    300: '#7FE3A0',
   },
   /** Opacity stops from Foundations (percent of black/white as noted in Figma). */
   opacity: {

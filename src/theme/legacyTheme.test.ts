@@ -166,6 +166,39 @@ describe('nextTheme (Figma Foundations / Hardware)', () => {
     expect(nextColorRoles.accent.accentRecord).toBe(nextPrimitives.red[300]);
   });
 
+  it("draws reviewers' faces from the category hues, not copies of them", () => {
+    const { blue, bone } = nextPrimitives;
+    // Each hue and tint swapped for its own name, so a face can only match
+    // if the theme reads the primitive.
+    const named = (group: Record<string, string>) =>
+      Object.fromEntries(Object.keys(group).map(hue => [hue, `#${hue}`]));
+    jest.isolateModules(() => {
+      jest.doMock('./nextPrimitives', () => ({
+        nextPrimitives: {
+          ...nextPrimitives,
+          cat: named(nextPrimitives.cat),
+          catTint: named(nextPrimitives.catTint),
+        },
+      }));
+      const fresh = jest.requireActual<typeof import('./next')>('./next');
+      for (const mode of ['canvas', 'hardware', 'accent'] as const) {
+        expect(fresh.resolveTheme(mode).avatar).toEqual({
+          colors: [
+            { face: '#green', tint: '#green' },
+            { face: '#pink', tint: '#pink' },
+            { face: '#purple', tint: '#purple' },
+            { face: '#yellow', tint: '#yellow' },
+            { face: '#orange', tint: '#orange' },
+            { face: blue[500], tint: '#blue' },
+          ],
+          ink: bone[950],
+          inkOnDark: bone[50],
+        });
+      }
+    });
+    jest.dontMock('./nextPrimitives');
+  });
+
   it('resolves a distinct theme per color mode', () => {
     for (const mode of ['canvas', 'hardware', 'accent'] as const) {
       const resolved = resolveTheme(mode);

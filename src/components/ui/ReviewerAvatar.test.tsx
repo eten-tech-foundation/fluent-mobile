@@ -8,7 +8,6 @@ import {
 } from './ReviewerAvatar';
 import { mockPreferenceStore } from '../../test/mocks/preferenceStore';
 import { resolveTheme } from '../../theme';
-import { nextPrimitives } from '../../theme/nextPrimitives';
 import { ColorModeScope } from '../../theme/useTheme';
 
 jest.mock('../../services/storage', () => ({
@@ -69,10 +68,11 @@ describe('beamFace', () => {
   });
 
   it('draws the eyes and mouth in whichever ink reads on the face', () => {
-    const { ink, inkOnDark } = theme.avatar;
-    expect(inkFor(nextPrimitives.cat.orange, ink, inkOnDark)).toBe(ink);
-    expect(inkFor(nextPrimitives.cat.green, ink, inkOnDark)).toBe(inkOnDark);
-    expect(inkFor(nextPrimitives.cat.purple, ink, inkOnDark)).toBe(inkOnDark);
+    const { ink, inkOnDark, colors } = theme.avatar;
+    const [green, , purple, , orange] = colors.map(c => c.face);
+    expect(inkFor(orange, ink, inkOnDark)).toBe(ink);
+    expect(inkFor(green, ink, inkOnDark)).toBe(inkOnDark);
+    expect(inkFor(purple, ink, inkOnDark)).toBe(inkOnDark);
   });
 
   it('gives different names different faces', () => {

@@ -13,6 +13,7 @@ import {
   nextTypeStyles,
   nextTypography,
 } from './nextFoundation';
+import { nextPrimitives } from './nextPrimitives';
 import {
   NEXT_DEFAULT_COLOR_MODE,
   nextColorRoles,
@@ -157,6 +158,23 @@ export function mapRolesToThemeColors(
   };
 }
 
+/**
+ * Reviewer faces: green, pink, purple, yellow and orange category hues, then
+ * blue/500, each over its tint; eyes and mouth in bone/950 or bone/50.
+ */
+function buildAvatar(): ThemeShape['avatar'] {
+  const { cat, catTint, blue, bone } = nextPrimitives;
+  const hues = ['green', 'pink', 'purple', 'yellow', 'orange'] as const;
+  return {
+    colors: [
+      ...hues.map(hue => ({ face: cat[hue], tint: catTint[hue] })),
+      { face: blue[500], tint: catTint.blue },
+    ],
+    ink: bone[950],
+    inkOnDark: bone[50],
+  };
+}
+
 function buildNextOverrides(mode: NextColorRoleMode): ThemeOverrides {
   const roles = nextColorRoles[mode];
   const colors = mapRolesToThemeColors(roles);
@@ -166,6 +184,7 @@ function buildNextOverrides(mode: NextColorRoleMode): ThemeOverrides {
     roles: { ...roles },
     elevation: buildElevation(roles),
     fade: buildFades(roles),
+    avatar: buildAvatar(),
     motion: { ...nextMotion, easeStandard: { ...nextMotion.easeStandard } },
     opacity: { ...nextOpacity },
     controlSizes: { ...nextControlSizes },

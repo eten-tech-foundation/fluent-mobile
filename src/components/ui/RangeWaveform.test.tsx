@@ -53,6 +53,7 @@ function Controlled({
   onRange,
   initial = { start: 30, end: 40 },
   scale,
+  duration = DURATION,
 }: {
   mode?: RangeWaveformMode;
   playhead?: number;
@@ -61,13 +62,14 @@ function Controlled({
   onRange?: (r: ReviewRange) => void;
   initial?: ReviewRange;
   scale?: number;
+  duration?: number;
 }) {
   const [range, setRange] = useState(initial);
   const [selected, setSelected] = useState<string | null>(null);
   return (
     <RangeWaveform
-      levels={LEVELS}
-      duration={DURATION}
+      levels={LEVELS.slice(0, duration * 2)}
+      duration={duration}
       range={range}
       onRangeChange={r => {
         onRange?.(r);
@@ -118,6 +120,16 @@ describe('range helpers', () => {
     expect(clampRange(10, 60, 120)).toEqual({ start: 10, end: 10 + MAX_RANGE });
     expect(clampRange(-5, 5, 120)).toEqual({ start: 0, end: 10 });
     expect(clampRange(115, 125, 120)).toEqual({ start: 110, end: 120 });
+  });
+
+  it('keeps a range no longer than a take shorter than 30 seconds', () => {
+    expect(clampRange(0, 40, 20)).toEqual({ start: 0, end: 20 });
+    // TalkBack's "longer" on a range that already fills the take.
+    expect(clampRange(0, 21, 20)).toEqual({ start: 0, end: 20 });
+    // A pinch out from 5–15s, past the take at both ends.
+    expect(clampRange(-5, 25, 20, MAX_RANGE)).toEqual({ start: 0, end: 20 });
+    // A take shorter than the 3s minimum is the whole range.
+    expect(clampRange(0, 5, 2)).toEqual({ start: 0, end: 2 });
   });
 
   it('stacks overlapping markers in lanes and raises the selected one', () => {
@@ -203,6 +215,60 @@ describe('RangeWaveform', () => {
     );
     const [grown] = onRange.mock.calls[onRange.mock.calls.length - 1];
     expect(grown.end - grown.start).toBeCloseTo(25);
+  });
+
+  describe('when a pinch shrinks a long range', () => {
+    // 25s fits the 364pt frame at about 1.21×, and the pinch holds that zoom
+    // while it shrinks the range to 10s; at rest, 10s zooms to the full 1.5×.
+    const heldWidth = 10 * (364 / 25);
+    const restWidth = 10 * 12 * 1.5;
+    const pinchTo10s = async () => {
+      jest.useFakeTimers();
+      await renderMeasured(
+        <Controlled scale={1.5} initial={{ start: 30, end: 55 }} />,
+      );
+      fireGestureHandler(getByGestureTestId('range-pinch'), [
+        { state: State.BEGAN, scale: 1 },
+        { state: State.ACTIVE, scale: 1 },
+        { state: State.ACTIVE, scale: 0.4 },
+        { state: State.END, scale: 0.4 },
+      ]);
+      await frame();
+    };
+
+    it('eases to the zoom it rests at when the fingers lift', async () => {
+      await pinchTo10s();
+      // About a quarter of the ease's 380ms: partway, the bars with it.
+      await act(() => jest.advanceTimersByTime(100));
+      const partway = look('range-window').width;
+      expect(partway).toBeGreaterThan(heldWidth + 5);
+      expect(partway).toBeLessThan(restWidth - 5);
+      expect(shift('range-strip', 'scaleX')).toBeCloseTo(partway / 10 / 12);
+
+      await act(() => jest.advanceTimersByTime(500));
+      expect(look('range-window').width).toBeCloseTo(restWidth);
+    });
+
+    it('holds the zoom a new drag finds partway through the ease', async () => {
+      await pinchTo10s();
+      await act(() => jest.advanceTimersByTime(100));
+      const partway = look('range-window').width;
+      // Scrolling keeps the range's length; held, the zoom stays put too.
+      fireGestureHandler(getByGestureTestId('range-pan'), [
+        { state: State.BEGAN, x: 40, translationX: 0 },
+        { state: State.ACTIVE, x: 30, translationX: -10 },
+        { state: State.ACTIVE, x: 20, translationX: -20 },
+      ]);
+      await frame();
+      // Within the frame the ease ran on before the drag took hold.
+      expect(look('range-window').width).toBeCloseTo(partway, 0);
+    });
+
+    it('lands there at once with reduced motion', async () => {
+      mockReduceMotion = true;
+      await pinchTo10s();
+      expect(look('range-window').width).toBeCloseTo(restWidth);
+    });
   });
 
   it('stops a zoomed drag or pinch at the longest range that fits', async () => {
@@ -313,6 +379,31 @@ describe('RangeWaveform', () => {
     expect(mockHaptics.tick).not.toHaveBeenCalled();
   });
 
+  it('keeps a take under 3s as the whole range when its edge is dragged', async () => {
+    const onRange = jest.fn();
+    await renderMeasured(
+      <Controlled
+        duration={2}
+        initial={{ start: 0, end: 2 }}
+        onRange={onRange}
+      />,
+    );
+
+    // The 2s window is 24pt wide, centered: its left edge is at x 194.
+    fireGestureHandler(getByGestureTestId('range-pan'), [
+      { state: State.BEGAN, x: 194, translationX: 0 },
+      { state: State.ACTIVE, x: 188, translationX: -6 },
+      { state: State.ACTIVE, x: 170, translationX: -24 },
+      { state: State.END, x: 170, translationX: -24 },
+    ]);
+    await act(async () => {});
+
+    expect(onRange).toHaveBeenCalled();
+    for (const [range] of onRange.mock.calls) {
+      expect(range).toEqual({ start: 0, end: 2 });
+    }
+  });
+
   it('judges the edge grab where the finger came down', async () => {
     const onRange = jest.fn();
     await renderMeasured(<Controlled onRange={onRange} />);
@@ -345,6 +436,9 @@ describe('RangeWaveform', () => {
     expect(marker.props.accessibilityRole).toBeUndefined();
     const range = screen.getByLabelText('Range 0:30 to 0:40 of 2:00');
     expect(range.props.accessibilityActions).toEqual([]);
+    // Not announced as a control TalkBack can swipe to adjust.
+    expect(range.props.accessibilityRole).toBeUndefined();
+    expect(range.props.accessibilityHint).toBeUndefined();
   });
 
   it('keeps the window while the range plays, the knob pausing in its ring', async () => {

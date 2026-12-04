@@ -152,7 +152,10 @@ const clamp = (v: number, lo: number, hi: number) => {
   return Math.min(hi, Math.max(lo, v));
 };
 
-/** Keep a range 3–30s long, or up to `longest`, and inside the take. */
+/**
+ * Keep a range 3–30s long, or up to `longest`, and inside the take: never
+ * longer than the take itself.
+ */
 export function clampRange(
   start: number,
   end: number,
@@ -161,24 +164,19 @@ export function clampRange(
 ): ReviewRange {
   'worklet';
   // In the body, not a default: a worklet doesn't capture defaults.
-  const most = longest ?? MAX_RANGE;
+  const most = Math.min(longest ?? MAX_RANGE, duration);
   const length = clamp(end - start, Math.min(MIN_RANGE, duration), most);
   const s = clamp(start, 0, Math.max(0, duration - length));
   return { start: s, end: s + length };
 }
 
 /**
- * How far time widens: `scale`, unless the range wouldn't fit the frame. A
- * drag or pinch holds the zoom it started at (`held`, 0 when none).
+ * How far time widens at rest: `scale`, unless the range wouldn't fit the
+ * frame.
  */
-function zoomFor(
-  length: number,
-  held: number,
-  scale: number,
-  fitSeconds: number,
-) {
+function zoomFor(length: number, scale: number, fitSeconds: number) {
   'worklet';
-  return held > 0 ? held : Math.min(scale, Math.max(1, fitSeconds / length));
+  return Math.min(scale, Math.max(1, fitSeconds / length));
 }
 
 /** Zoomed in, a range can only grow as long as the frame shows. */
@@ -236,8 +234,15 @@ interface Drawn {
   start: SharedValue<number>;
   end: SharedValue<number>;
   held: SharedValue<number>;
+  settle: SharedValue<number>;
   head: SharedValue<number>;
-  place: (start: number, end: number, held: number, head: number) => Strip;
+  place: (
+    start: number,
+    end: number,
+    held: number,
+    settle: number,
+    head: number,
+  ) => Strip;
 }
 
 /** Placed along the strip by their transforms. */
@@ -275,12 +280,18 @@ function MarkerLane({
   testID?: string;
 }) {
   const eased = useOpenEase(lane);
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   // The lane lives only in this transform, never in layout, so a re-render
   // can't paint the marker in its new lane before the ease starts. Touches
   // follow the transform.
   const lift = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     return {
       width: Math.max(size, (to - from) * g.px),
       transform: [
@@ -316,9 +327,15 @@ function BandLayer({
   height: number;
   children: React.ReactNode;
 }) {
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   const at = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     return {
       width: (to - from) * g.px,
       transform: [{ translateX: g.stripX + from * g.px }],
@@ -357,10 +374,16 @@ function BarsLayer({
   children: React.ReactNode;
   testID?: string;
 }) {
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   const middle = width / 2;
   const at = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     const x = fromRange ? -start.value * g.px : g.stripX;
     return {
       transform: [
@@ -400,9 +423,15 @@ function LitLayer({
   children: React.ReactNode;
   testID?: string;
 }) {
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   const at = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     const litTo =
       playing === 'range'
         ? clamp(head.value, start.value, end.value)
@@ -439,9 +468,15 @@ function WindowLayer({
   children: React.ReactNode;
   testID?: string;
 }) {
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   const at = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     return {
       width: g.windowWidth,
       transform: [{ translateX: g.windowLeft }],
@@ -472,9 +507,15 @@ function PlayheadLayer({
   children: React.ReactNode;
   testID?: string;
 }) {
-  const { start, end, held, head, place } = drawn;
+  const { start, end, held, settle, head, place } = drawn;
   const at = useAnimatedStyle(() => {
-    const g = place(start.value, end.value, held.value, head.value);
+    const g = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    );
     return {
       transform: [{ translateX: g.stripX + head.value * g.px - headSize / 2 }],
     };
@@ -553,7 +594,7 @@ export function RangeWaveform({
   const fitSeconds =
     frameWidth > 0 ? (frameWidth - 2 * FIT_MARGIN) / PX_PER_SECOND : Infinity;
   // At rest. While a drag or pinch holds its zoom, only the UI thread knows.
-  const zoom = zoomFor(length, 0, scale, fitSeconds);
+  const zoom = zoomFor(length, scale, fitSeconds);
   const longest = longestAt(zoom, fitSeconds);
 
   const center = frameWidth / 2;
@@ -581,11 +622,16 @@ export function RangeWaveform({
   const end = useSharedValue(target.end);
   const head = useSharedValue(playhead ?? 0);
   const held = useSharedValue(0);
+  const settle = useSharedValue(0);
   const place = useMemo(
     () =>
-      (s: number, e: number, h: number, hd: number): Strip => {
+      (s: number, e: number, h: number, st: number, hd: number): Strip => {
         'worklet';
-        const z = zoomFor(e - s, h, scale, fitSeconds);
+        // A drag or pinch holds the zoom it started at (`h`, 0 when none).
+        // Once it ends, `st` runs 0 to 1 to ease that to the zoom the range
+        // rests at.
+        const rest = zoomFor(e - s, scale, fitSeconds);
+        const z = h > 0 ? h + (rest - h) * st : rest;
         const px = PX_PER_SECOND * z;
         const windowWidth = (e - s) * px;
         const windowLeft = center - windowWidth / 2;
@@ -596,7 +642,7 @@ export function RangeWaveform({
       },
     [scale, fitSeconds, center, playing],
   );
-  const drawn: Drawn = { start, end, held, head, place };
+  const drawn: Drawn = { start, end, held, settle, head, place };
 
   // A range the zone didn't report itself, like opening a comment, eases
   // there; TalkBack's lands at once. A drag or pinch owns the drawn range
@@ -610,6 +656,10 @@ export function RangeWaveform({
   const glides = useRef(0);
   const easeMs = reduceMotion ? 0 : OPEN_MS;
   const { x1, y1, x2, y2 } = theme.motion.easeStandard;
+  const ease = useMemo(
+    () => ({ duration: easeMs, easing: Easing.bezier(x1, y1, x2, y2) }),
+    [easeMs, x1, y1, x2, y2],
+  );
   useLayoutEffect(() => {
     if (gesturing.current) return;
     const own = reported.current;
@@ -629,23 +679,11 @@ export function RangeWaveform({
     const landed = () => {
       if (glides.current === glide) setGlideFrom(null);
     };
-    const timing = { duration: easeMs, easing: Easing.bezier(x1, y1, x2, y2) };
-    start.value = withTiming(to.start, timing);
-    end.value = withTiming(to.end, timing, () => {
+    start.value = withTiming(to.start, ease);
+    end.value = withTiming(to.end, ease, () => {
       scheduleOnRN(landed);
     });
-  }, [
-    target.start,
-    target.end,
-    gestureEnds,
-    easeMs,
-    x1,
-    y1,
-    x2,
-    y2,
-    start,
-    end,
-  ]);
+  }, [target.start, target.end, gestureEnds, easeMs, ease, start, end]);
 
   // Playback reports every 100ms or so; the playhead runs on between them,
   // linear like Waveform's strip.
@@ -716,8 +754,17 @@ export function RangeWaveform({
     'worklet';
     cancelAnimation(start);
     cancelAnimation(end);
+    // Partway through easing back to rest, it holds the zoom it got to.
+    cancelAnimation(settle);
     from.value = { start: start.value, end: end.value };
-    held.value = place(start.value, end.value, 0, head.value).zoom;
+    held.value = place(
+      start.value,
+      end.value,
+      held.value,
+      settle.value,
+      head.value,
+    ).zoom;
+    settle.value = 0;
   };
   const apply = (next: ReviewRange, resizing: boolean) => {
     'worklet';
@@ -746,8 +793,14 @@ export function RangeWaveform({
     }
     if (dragKind.value !== NO_DRAG || pinching.value) return;
     limited.value = false;
-    // A range that no longer fits zooms back out.
-    held.value = 0;
+    // The gesture held its zoom, so a range it shrank may now rest zoomed
+    // further in: ease there rather than jump. Reduce motion lands it on the
+    // next frame.
+    settle.value = withTiming(1, ease, finished => {
+      if (!finished) return;
+      held.value = 0;
+      settle.value = 0;
+    });
     scheduleOnRN(finish);
   };
 
@@ -761,7 +814,13 @@ export function RangeWaveform({
       grab();
       // Judged where the finger came down, not where the drag activated.
       const x = e.x - e.translationX;
-      const g = place(start.value, end.value, held.value, head.value);
+      const g = place(
+        start.value,
+        end.value,
+        held.value,
+        settle.value,
+        head.value,
+      );
       const toStart = Math.abs(x - g.windowLeft);
       const toEnd = Math.abs(x - (g.windowLeft + g.windowWidth));
       // A short window has both edges in reach; take the nearer one.
@@ -786,19 +845,21 @@ export function RangeWaveform({
       // length changes; doubling keeps the edge, and the time under it, on
       // the finger.
       const edge = (2 * e.translationX) / px;
+      // A take under 3s is its own shortest range.
+      const shortest = Math.min(MIN_RANGE, duration);
       if (kind === SCROLL) {
         apply(clampRange(f.start - dt, f.end - dt, duration), false);
       } else if (kind === START_EDGE) {
         const s = clamp(
           f.start + edge,
           Math.max(0, f.end - most),
-          f.end - MIN_RANGE,
+          f.end - shortest,
         );
         apply({ start: s, end: f.end }, true);
       } else {
         const en = clamp(
           f.end + edge,
-          f.start + MIN_RANGE,
+          f.start + shortest,
           Math.min(duration, f.start + most),
         );
         apply({ start: f.start, end: en }, true);
@@ -887,7 +948,8 @@ export function RangeWaveform({
       >
         <View
           accessible
-          accessibilityRole="adjustable"
+          // Recording or playing, the range can't move: no swipe-to-adjust.
+          accessibilityRole={editable ? 'adjustable' : undefined}
           accessibilityLabel={`Range ${formatTime(
             target.start,
           )} to ${formatTime(target.end)} of ${formatTime(duration)}`}
