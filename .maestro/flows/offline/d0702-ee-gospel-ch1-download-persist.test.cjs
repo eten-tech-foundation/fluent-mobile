@@ -46,7 +46,7 @@ const guardPresent = fs.existsSync(guardPath);
 const allFlowYaml = [ordered, nested, availableAssert, unavailableAssert];
 
 const UNAVAILABLE =
-  "Couldn't load downloadable resources for the selected chapters. Check your connection and try again.";
+  'Connect to the internet to upload and download.';
 
 function loadYamlDocs(file) {
   let yaml;
@@ -157,7 +157,7 @@ describe('D-0702-01 durable wrapper static contract', () => {
         avail.indexOf("id: 'prepare-offline-download-button'"),
     );
     // Unavailable branch: exact message + disabled + 0 B + no resources section.
-    assert.ok(unavail.includes("Couldn''t load downloadable resources"));
+    assert.ok(unavail.includes('Connect to the internet to upload and download'));
     assert.ok(unavail.includes("id: 'prepare-offline-footer-hint'"));
     assert.ok(unavail.includes("'^Download 0 B$'"));
     assert.ok(unavail.includes("'^0 B$'"));
@@ -177,7 +177,7 @@ describe('D-0702-01 durable wrapper static contract', () => {
         else if (o && typeof o === 'object') Object.values(o).forEach(walk);
       })(docs);
       const msg = texts.find(t =>
-        t.includes('load downloadable resources for the selected chapters'),
+        t.includes('Connect to the internet to upload and download'),
       );
       assert.ok(msg);
       assert.ok(new RegExp(msg).test(UNAVAILABLE));
@@ -189,9 +189,9 @@ describe('D-0702-01 durable wrapper static contract', () => {
 
   it('ordered wrapper sequences Matthew/Mark/Luke + project13 + restore12', () => {
     const body = fs.readFileSync(ordered, 'utf8');
-    assert.ok(body.includes("id: '^project-row-13$'"));
-    assert.ok(body.includes('home-account-9'));
-    assert.ok(body.includes('home-account-12'));
+    assert.ok(body.includes("id: '^project-row-580$'"));
+    assert.ok(body.includes('home-account-285'));
+    assert.ok(body.includes('home-account-260'));
     assert.ok(body.includes('home-accounts-settings'));
     assert.ok(body.includes("id: 'home-accounts'"));
     assert.ok(
@@ -227,7 +227,7 @@ describe('D-0702-01 durable wrapper static contract', () => {
     assert.ok(backIdx > activeIdx, 'Back must follow active12/cache identity');
     const afterIdentity = body.slice(activeIdx);
     assert.ok(
-      /signed in[\s\S]*home-account-10[\s\S]*home-account-9[\s\S]*home-account-12[\s\S]*pressKey:\s*Back/m.test(
+      /signed in[\s\S]*home-account-249[\s\S]*home-account-285[\s\S]*home-account-260[\s\S]*pressKey:\s*Back/m.test(
         afterIdentity,
       ),
       'identity (active12+cache) then Back',
@@ -270,8 +270,8 @@ describe('D-0702-01 durable wrapper static contract', () => {
   it('fixture manifest pins project13 books and out-of-scope arithmetic', () => {
     const manifest = JSON.parse(fs.readFileSync(fixture, 'utf8'));
     assert.equal(manifest.criterion, 'D-0702-01');
-    assert.equal(manifest.project.id, '13');
-    assert.equal(manifest.project.milestoneId, 21);
+    assert.equal(manifest.project.id, '580');
+    assert.deepEqual(manifest.project.milestoneIds, [656, 657, 658]);
     assert.deepEqual(
       manifest.project.books.map(b => b.name),
       ['Matthew', 'Mark', 'Luke'],
@@ -358,7 +358,14 @@ describe('D-0702-01 durable wrapper static contract', () => {
       ['^TIER 1 — REQUIRED$', 'TIER 1 — REQUIRED'],
       ['^\\d+(\\.\\d+)? (KB|MB)$', '1.7 MB'],
       ['^\\d+(\\.\\d+)? (KB|MB)$', '70 KB'],
-      ['^(?!0 B$)\\d+(\\.\\d+)? (B|KB|MB|GB)$', '2.4 MB'],
+      [
+        '^(?:At least )?(?!0 B$)\\d+(\\.\\d+)? (B|KB|MB|GB)$',
+        '2.4 MB',
+      ],
+      [
+        '^(?:At least )?(?!0 B$)\\d+(\\.\\d+)? (B|KB|MB|GB)$',
+        'At least 2 MB',
+      ],
       [
         '^Loading resources for the selected chapters…$',
         'Loading resources for the selected chapters…',
@@ -383,7 +390,7 @@ describe('D-0702-01 durable wrapper static contract', () => {
       assert.ok(new RegExp(re).test(label), `${re} !~ ${JSON.stringify(label)}`);
     }
     const unavailablePat = patterns.find(p =>
-      p.includes('load downloadable resources for the selected chapters'),
+      p.includes('Connect to the internet to upload and download'),
     );
     assert.ok(unavailablePat);
     assert.ok(new RegExp(unavailablePat).test(UNAVAILABLE));

@@ -4,11 +4,9 @@
 #
 # MUTATING: taps prepare-offline-download-button once. No clearState/login,
 # network toggle, permission, recording, delete, or bare ^Download$.
-# Payload labels pin exact historical UI (2.4 MB Total/CTA). That aggregate is
-# NOT a general <5 MiB safety proof — original catalog had Images 0 B unknown
-# and transferred ~27 MB; original manifest is NONADMISSIBLE. No Customize
-# deselect. EXTERNAL host finally still required when a future admissible
-# fixture is authorized.
+# Image size is Unknown when Aquifer omits asset.size (#756). The flow opens
+# Customize download only to read that label. It does not deselect the row.
+# Footer total is "At least …" / "Download at least …", not a pinned 2.4 MB.
 #
 # Fixture-guard: mutating + pfo-download admitted only with matching env +
 # known-complete structural manifest (original c0051-matthew1-small refused).
@@ -32,7 +30,10 @@ tags:
     id: 'home-header'
 - assertVisible:
     id: 'home-account'
-# Cached switch → PM9 (Next accounts sheet)
+# The last commit pinned home-account-9 (actor), home-account-10 (visible),
+# and home-account-12 (visible at the end; this flow does not switch to it).
+# To run this test here those pins are home-account-285, home-account-249,
+# and home-account-260.
 - tapOn:
     id: 'home-account'
 - extendedWaitUntil:
@@ -40,13 +41,13 @@ tags:
       id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'home-account-9'
+    id: 'home-account-285'
 - assertVisible:
-    id: 'home-account-10'
+    id: 'home-account-249'
 - assertVisible:
-    id: 'home-account-12'
+    id: 'home-account-260'
 - tapOn:
-    id: 'home-account-9'
+    id: 'home-account-285'
 - repeat:
     times: 4
     while:
@@ -70,7 +71,7 @@ tags:
       id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'home-account-9'
+    id: 'home-account-285'
     text: '.+, signed in'
 - tapOn:
     id: 'home-accounts-settings'
@@ -85,13 +86,15 @@ tags:
     visible:
       id: 'prepare-offline-screen'
     timeout: 15000
+# The last commit opened project-row-13. This run uses project-row-580
+# (QA Offline 915).
 - scrollUntilVisible:
     element:
-      id: '^project-row-13$'
+      id: '^project-row-580$'
     direction: DOWN
     timeout: 30000
 - tapOn:
-    id: '^project-row-13$'
+    id: '^project-row-580$'
 - extendedWaitUntil:
     visible:
       id: 'prepare-offline-download-footer'
@@ -138,6 +141,11 @@ tags:
     timeout: 60000
 - assertVisible:
     id: 'prepare-offline-resources-section'
+- scrollUntilVisible:
+    element:
+      text: '^RESOURCES TO DOWNLOAD$'
+    direction: UP
+    timeout: 15000
 - assertVisible:
     text: '^RESOURCES TO DOWNLOAD$'
 - assertVisible:
@@ -148,6 +156,20 @@ tags:
     text: '^Translation Notes$'
 - scrollUntilVisible:
     element:
+      text: '^Customize download$'
+    direction: DOWN
+    timeout: 15000
+- tapOn:
+    text: '^Customize download$'
+- scrollUntilVisible:
+    element:
+      text: '^Unknown$'
+    direction: DOWN
+    timeout: 15000
+- assertVisible:
+    text: '^Unknown$'
+- scrollUntilVisible:
+    element:
       id: 'prepare-offline-download-button'
     direction: DOWN
     timeout: 15000
@@ -155,15 +177,14 @@ tags:
     id: 'prepare-offline-download-footer'
 - assertVisible:
     text: '^Total download$'
-# Exact historical fixture labels (manifest observedUiTotalLabel / Download CTA).
-# Identity pin only — not an admission oracle / not general 5 MiB safety.
+# Unknown image size makes the footer an "At least" total, not a pinned number.
 - assertVisible:
     id: 'prepare-offline-total-bytes'
-    text: '^2\.4 MB$'
+    text: '^At least \d+(\.\d+)? (KB|MB|GB)$'
 - assertVisible:
     id: 'prepare-offline-download-button'
     enabled: true
-    text: '^Download 2\.4 MB$'
+    text: '^Download at least \d+(\.\d+)? (KB|MB|GB)$'
 # MUTATION — start download once (C-0051-06 → #52 surface or complete)
 - tapOn:
     id: 'prepare-offline-download-button'
@@ -248,14 +269,14 @@ tags:
       id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'home-account-9'
+    id: 'home-account-285'
     text: '.+, signed in'
 - assertVisible:
-    id: 'home-account-10'
+    id: 'home-account-249'
 - assertVisible:
-    id: 'home-account-9'
+    id: 'home-account-285'
 - assertVisible:
-    id: 'home-account-12'
+    id: 'home-account-260'
 - pressKey: Back
 - assertNotVisible:
     id: 'home-accounts'

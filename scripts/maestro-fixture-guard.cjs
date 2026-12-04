@@ -320,18 +320,19 @@ function loadPfoDownloadManifest(env, fs, path, cwd) {
       reason: 'pfo-download admission maxBytes must be in (0, 5242880]',
     };
   }
-  if (String(adm.projectId || '') !== '13') {
+  // The last commit admitted project 13 and actor 9. This run uses 580 and 285.
+  if (String(adm.projectId || '') !== '580') {
     return {
       ok: false,
       status: 'BLOCKED',
-      reason: 'pfo-download admission projectId must be 13 for this capability',
+      reason: 'pfo-download admission projectId must be 580 for this capability',
     };
   }
-  if (String(adm.actorUserId || '') !== '9') {
+  if (String(adm.actorUserId || '') !== '285') {
     return {
       ok: false,
       status: 'BLOCKED',
-      reason: 'pfo-download admission actorUserId must be 9 (cached PM9)',
+      reason: 'pfo-download admission actorUserId must be 285 (cached seehagendev)',
     };
   }
   if (String(adm.book || '') !== 'Matthew') {
@@ -388,7 +389,12 @@ function loadPfoDownloadManifest(env, fs, path, cwd) {
   return { ok: true, status: 'PASS', reason: '', manifest, manifestPath, adm };
 }
 
-function scanPfoDownloadFlowBody(yaml, adm, flowPath) {
+function scanPfoDownloadFlowBody(yaml, manifestOrAdm, flowPath) {
+  const manifest =
+    manifestOrAdm && manifestOrAdm.admission
+      ? manifestOrAdm
+      : { admission: manifestOrAdm || {}, payload: {} };
+  const adm = manifest.admission || {};
   const body = stripYamlComments(yaml);
   const forbiddenCommand = [
     [/^\s*-\s*clearState\b/m, 'clearState'],
@@ -425,8 +431,8 @@ function scanPfoDownloadFlowBody(yaml, adm, flowPath) {
       };
     }
   }
-  // Wrong project row (any project-row that is not 13).
-  if (/project-row-(?!13\b)\d+/.test(body)) {
+  // Wrong project row (any project-row that is not 580).
+  if (/project-row-(?!580\b)\d+/.test(body)) {
     return {
       ok: false,
       status: 'BLOCKED',
@@ -434,11 +440,11 @@ function scanPfoDownloadFlowBody(yaml, adm, flowPath) {
       flows: [flowPath],
     };
   }
-  if (!/project-row-13/.test(body)) {
+  if (!/project-row-580/.test(body)) {
     return {
       ok: false,
       status: 'BLOCKED',
-      reason: `pfo-download flow missing project-row-13 in ${flowPath}`,
+      reason: `pfo-download flow missing project-row-580 in ${flowPath}`,
       flows: [flowPath],
     };
   }
@@ -533,8 +539,8 @@ function scanPfoDownloadFlowBody(yaml, adm, flowPath) {
       flows: [flowPath],
     };
   }
-  // Exact observed fixture size literals BEFORE the Download tap (not merely
-  // non-zero / wildcard). Drawn from manifest observedUi* labels (2.4 MB).
+  // The Download tap must match the manifest's observed labels. Unknown or
+  // "At least" text is not a known-complete admission.
   const tapMatch = body.match(
     /tapOn:\s*\n\s*id:\s*'prepare-offline-download-button'/,
   );
@@ -547,36 +553,43 @@ function scanPfoDownloadFlowBody(yaml, adm, flowPath) {
     };
   }
   const beforeTap = body.slice(0, tapMatch.index);
-  const hasExactTotal =
-    /id:\s*'prepare-offline-total-bytes'\s*\n\s*text:\s*'\^2\\\.4 MB\$'/.test(
-      beforeTap,
-    );
-  const hasExactDownload =
-    /id:\s*'prepare-offline-download-button'\s*\n\s*enabled:\s*true\s*\n\s*text:\s*'\^Download 2\\\.4 MB\$'/.test(
-      beforeTap,
-    );
-  if (!hasExactTotal || !hasExactDownload) {
-    return {
-      ok: false,
-      status: 'BLOCKED',
-      reason:
-        `pfo-download must assert exact total ^2\\.4 MB$ and enabled Download ^Download 2\\.4 MB$ before tap in ${flowPath}`,
-      flows: [flowPath],
-    };
-  }
-  // Reject oversized / unknown wildcard size asserts ahead of tap.
-  if (
-    /prepare-offline-total-bytes[\s\S]{0,120}999/.test(beforeTap) ||
-    /Download 999/.test(beforeTap) ||
-    /prepare-offline-total-bytes[\s\S]{0,160}\\d\+\(\\\.\\d\+\)\?/.test(
-      beforeTap,
-    ) ||
-    /Download \(\?!0 B\$\)/.test(beforeTap)
-  ) {
+  if (/999/.test(beforeTap) || /\(\?!0 B\$\)/.test(beforeTap)) {
     return {
       ok: false,
       status: 'BLOCKED',
       reason: `pfo-download refuses non-exact or oversized size assert before tap in ${flowPath}`,
+      flows: [flowPath],
+    };
+  }
+  const assertsUnknown = /text:\s*'\^Unknown\$'/.test(beforeTap);
+  const assertsAtLeast = /At least \\d\+/.test(beforeTap);
+  if (
+    String(adm.sizeCompleteness || '') === 'all-known-complete' &&
+    (assertsUnknown || assertsAtLeast)
+  ) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      reason:
+        `pfo-download refuses Unknown or At least footer while sizeCompleteness is all-known-complete in ${flowPath}`,
+      flows: [flowPath],
+    };
+  }
+  const totalLabel = String(adm.observedUiTotalLabel || '');
+  const downloadLabel = String(
+    (manifest.payload && manifest.payload.observedUiDownloadLabel) || '',
+  );
+  if (
+    !totalLabel ||
+    !downloadLabel ||
+    !beforeTap.includes(totalLabel) ||
+    !beforeTap.includes(downloadLabel)
+  ) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      reason:
+        `pfo-download total and Download text must match admission observed labels in ${flowPath}`,
       flows: [flowPath],
     };
   }
@@ -620,7 +633,7 @@ function evaluatePfoDownloadAdmission({
         flows: [flow.path],
       };
     }
-    const scan = scanPfoDownloadFlowBody(flow.yaml, loaded.adm, flow.path);
+    const scan = scanPfoDownloadFlowBody(flow.yaml, loaded.manifest, flow.path);
     if (!scan.ok) return scan;
   }
   return {

@@ -3,20 +3,20 @@
   "version": 1,
   "criterion": "D-0702-01",
   "sourceIssue": 702,
-  "description": "PM9 / cached 10,9,12 on A5554: project13 English→English (lang 5 both), milestone 21, Matthew/Mark/Luke (68 chapter assignments). Chapter-1 select 0→1→0 per book resolves to either available hydration (resources section + positive Total/Download) or exact unavailable explanation (0 B Download disabled + couldn't-load hint). Distinct from project12/1-Peter.",
+  "description": "seehagendev (285) / cached 249 and 260 on Small_Phone: QA Offline 915 (project 580), English→Portuguese, milestones 656 Matthew / 657 Mark / 658 Luke (68 chapter assignments, none assigned). Chapter-1 select 0→1→0 per book resolves to either available hydration (resources section + positive Total/Download) or the offline footer (0 B, Download disabled, Connect to the internet to upload and download.).",
   "actor": {
-    "cachedActive": "9",
-    "roleNote": "Retained runtime used PM9; issue narrative T1/user10 is not re-claimed here",
-    "cacheAccounts": ["10", "9", "12"],
-    "restoreActive": "12"
+    "cachedActive": "285",
+    "roleNote": "285 is the only user_projects member of project 580, so this account opens Prepare for Offline. 260 is the restore account. 249 only needs to be on the sheet.",
+    "cacheAccounts": ["249", "285", "260"],
+    "restoreActive": "260"
   },
   "project": {
-    "id": "13",
-    "rowId": "project-row-13",
+    "id": "580",
+    "rowId": "project-row-580",
+    "name": "QA Offline 915",
     "sourceLanguage": "English",
-    "targetLanguage": "English",
-    "languageIdBoth": 5,
-    "milestoneId": 21,
+    "targetLanguage": "Portuguese",
+    "milestoneIds": [656, 657, 658],
     "books": [
       { "name": "Matthew", "totalChapters": 28, "probeChapter": 1 },
       { "name": "Mark", "totalChapters": 16, "probeChapter": 1 },
@@ -29,7 +29,7 @@
     "notAssignedTranslatorAccordion": true,
     "resourcesSectionId": "prepare-offline-resources-section",
     "resourcesSectionWhen": "after-selection-hydration-only",
-    "unavailableHint": "Couldn't load downloadable resources for the selected chapters. Check your connection and try again.",
+    "unavailableHint": "Connect to the internet to upload and download.",
     "downloadButtonId": "prepare-offline-download-button",
     "downloadLabelRegex": "^Download .+$",
     "forbidBareDownload": "^Download$"

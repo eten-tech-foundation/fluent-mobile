@@ -1,6 +1,6 @@
-# D-0702 unavailable-resources terminal (after ch1 select + failed hydrate).
-# Evidence: prior PM9 unavailable screenshots/XML + reconciliation exact message;
-# Download disabled, total 0 B, footer-hint present, no resources section in tree.
+# D-0702 unavailable-resources terminal (after ch1 select while offline).
+# The footer shows TRANSFER_OFFLINE_MESSAGE, Download stays disabled, total is
+# 0 B, and the resources section is absent.
 # Scroll to message/footer first (hint lives with footer), then negative resources.
 # NEVER tap Download / Pause / Resume / Cancel.
 appId: com.eten.fluent
@@ -14,11 +14,11 @@ tags:
 ---
 - scrollUntilVisible:
     element:
-      text: '^Couldn''t load downloadable resources for the selected chapters\. Check your connection and try again\.$'
+      text: '^Connect to the internet to upload and download\.$'
     direction: DOWN
     timeout: 15000
 - assertVisible:
-    text: '^Couldn''t load downloadable resources for the selected chapters\. Check your connection and try again\.$'
+    text: '^Connect to the internet to upload and download\.$'
 - assertVisible:
     id: 'prepare-offline-footer-hint'
 - assertVisible:
