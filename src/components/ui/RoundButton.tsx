@@ -41,6 +41,17 @@ export interface RoundButtonProps {
    */
   label?: string;
   disabled?: boolean;
+  /**
+   * Figma Flat/Selected: surface/inverse with a fg/on-inverse icon. A toggle
+   * that's on (Review's text pane), or the main action on a blue screen
+   * (the range play knob).
+   */
+  selected?: boolean;
+  /**
+   * Set false when Selected only marks the main action, so TalkBack doesn't
+   * say "selected" for a plain button.
+   */
+  announceSelected?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -68,6 +79,8 @@ function RoundButtonBody({
   variant,
   label,
   disabled = false,
+  selected = false,
+  announceSelected = true,
   style,
   testID,
 }: RoundButtonProps & { variant: 'soft' | 'flat' }) {
@@ -102,6 +115,10 @@ function RoundButtonBody({
     },
     flatRaised: { backgroundColor: t.roles.surfaceDefault },
     flatSunken: { backgroundColor: t.roles.surfaceSunken },
+    selectedRaised: { backgroundColor: t.roles.surfaceInverse },
+    // Pressed, Selected keeps its fg/on-inverse icon readable, as the
+    // Dialog's inverse button does.
+    selectedSunken: { backgroundColor: t.roles.surfaceInverseMuted },
     rim: {
       position: 'absolute',
       top: -t.spacing.xxs,
@@ -150,18 +167,27 @@ function RoundButtonBody({
         />
       ) : null}
       <Animated.View
-        style={[styles.face, soft ? styles.softSunken : styles.flatSunken]}
+        style={[
+          styles.face,
+          soft ? styles.softSunken : styles.flatSunken,
+          selected && styles.selectedSunken,
+        ]}
+        testID={testID ? `${testID}-sunken` : undefined}
       />
       <Animated.View
         style={[
           styles.face,
           soft ? styles.softRaised : styles.flatRaised,
+          selected && styles.selectedRaised,
           raisedStyle,
         ]}
         testID={testID ? `${testID}-raised` : undefined}
       />
       <Animated.View style={[styles.content, iconStyle]}>
-        <Icon color={theme.roles.fgPrimary} size={theme.controlSizes.icon24} />
+        <Icon
+          color={selected ? theme.roles.fgOnInverse : theme.roles.fgPrimary}
+          size={theme.controlSizes.icon24}
+        />
         {label ? (
           <Text style={styles.label} numberOfLines={1}>
             {label}
@@ -197,7 +223,9 @@ function RoundButtonBody({
       android_disableSound
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
+      accessibilityState={
+        announceSelected ? { disabled, selected } : { disabled }
+      }
       style={rootStyle}
       testID={testID}
     >
