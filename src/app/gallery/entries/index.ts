@@ -11,6 +11,7 @@ import { KeyEntry } from './KeyEntry';
 import { NoteEntry } from './NoteEntry';
 import { PassageCoverEntry } from './PassageCoverEntry';
 import { PassageNoticesEntry } from './PassageNoticesEntry';
+import { RangeReviewEntry } from './RangeReviewEntry';
 import { ResourcesPeekEntry } from './ResourcesPeekEntry';
 import { RoundButtonEntry } from './RoundButtonEntry';
 import { ScreenHeaderEntry } from './ScreenHeaderEntry';
@@ -25,6 +26,7 @@ export const gallerySections = [
   'Foundations',
   'Controls',
   'Player',
+  'Review',
   'Cards and covers',
   'Notices',
   'Sheets and dialogs',
@@ -141,6 +143,17 @@ export const galleryEntries: GalleryEntry[] = [
     section: 'Player',
     modes: 'Canvas (Record)',
     Component: TakeFanEntry,
+  },
+  {
+    // Figma: Range Review – states https://www.figma.com/design/VZ23XV2pxvIIAMn12wI4YI/ETEN-x-Fluent?node-id=2765-4492
+    // Range window 2764-828 · Range band 2764-970 · Range marker 2764-967 · Range chip 2764-924
+    // Playhead 2764-942 · Comment card 2764-971 · Comment pill 2772-923 · Pass button 2621-726
+    // Avatar 2763-979 · Word (Size=Lead) 2409-495 · Wave bar 2409-505 · Round button (Flat/Selected) 2326-64
+    id: 'range-review',
+    name: 'Range Review',
+    section: 'Review',
+    modes: 'Accent (Review) · Hardware (keys)',
+    Component: RangeReviewEntry,
   },
   {
     // No Figma component: built from Foundations tokens for the book page.

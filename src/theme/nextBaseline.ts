@@ -55,6 +55,19 @@ export const nextBaseline = {
   cover: {
     status: ['#022468', '#043692', '#0B50D0', '#2A70F4', '#538EFB'],
   },
+  avatar: {
+    /** The shape only: next.ts applies `nextAvatarColors` from the roles. */
+    colors: [
+      { face: '#117C48', tint: '#A9C6AE' },
+      { face: '#E652A3', tint: '#F2BCD0' },
+      { face: '#8A4ADA', tint: '#C9B8E8' },
+      { face: '#EBD229', tint: '#EDE6B5' },
+      { face: '#F16A00', tint: '#F5C3A8' },
+      { face: '#538EFB', tint: '#B8CFF3' },
+    ] as readonly { readonly face: string; readonly tint: string }[],
+    ink: '#121211',
+    inkOnDark: '#EFEFE9',
+  },
   headerLayout: {
     minHeight: 56,
     paddingHorizontal: 16,
@@ -85,6 +98,9 @@ export const nextBaseline = {
     releaseMs: 180,
   },
   opacity: {
+    8: 0.08,
+    16: 0.16,
+    32: 0.32,
     disabled: 0.4,
   },
   radius: {
@@ -101,6 +117,7 @@ export const nextBaseline = {
     stop: 56,
   },
   roles: {
+    accentComment: '#FFC21A',
     accentPrimary: '#0B50D0',
     accentRecord: '#DC2626',
     bgClear: 'rgba(255, 255, 255, 0)',
