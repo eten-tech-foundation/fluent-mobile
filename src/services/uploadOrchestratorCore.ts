@@ -44,7 +44,7 @@ export type ChapterUploadWorker = {
     chapter: PendingUploadChapter,
     signal: AbortSignal,
     onTakeProgress?: TakeProgressListener,
-  ) => Promise<void>;
+  ) => Promise<void | { blocked?: number }>;
   /**
    * Drain queued server take deletes (all owners) **once per session**, after
    * the claim push and before the first chapter, instead of re-scanning the
@@ -54,8 +54,13 @@ export type ChapterUploadWorker = {
    * without `complete` so the bounded retry re-drains. Other owners' stuck
    * rows are logged and stay queued without blocking this user's session.
    * Throws on abort, network interruption and auth failure like `uploadChapter`.
+   * `blocked` (here and from `uploadChapter`) counts the active account's rows
+   * held for missing owner credentials: not a failure and not retried, but the
+   * session ends `idle` instead of `complete` (#1048).
    */
-  drainPendingDeletions?: (signal: AbortSignal) => Promise<{ failed: number }>;
+  drainPendingDeletions?: (
+    signal: AbortSignal,
+  ) => Promise<{ failed: number; blocked?: number }>;
 };
 
 export type UploadOrchestratorDeps = {
@@ -617,11 +622,13 @@ export function createUploadOrchestrator(
           // delete failure must not starve the chapters below: remember it
           // and fail the session only after they have had their turn.
           let deletionsFailed = 0;
+          let blockedRows = 0;
           if (!stageOnly && deps.worker!.drainPendingDeletions) {
             const drained = await deps.worker!.drainPendingDeletions(
               abort.signal,
             );
             deletionsFailed = drained.failed;
+            blockedRows += drained.blocked ?? 0;
           }
           if (abort.signal.aborted) {
             return;
@@ -651,11 +658,12 @@ export function createUploadOrchestrator(
               });
             };
             try {
-              await deps.worker!.uploadChapter(
+              const chapterResult = await deps.worker!.uploadChapter(
                 chapter,
                 abort.signal,
                 onTakeProgress,
               );
+              blockedRows += chapterResult?.blocked ?? 0;
             } finally {
               currentChapter = null;
             }
@@ -707,7 +715,19 @@ export function createUploadOrchestrator(
           if (claimPushError !== null) {
             throw claimPushError;
           }
-          if (!abort.signal.aborted) {
+          if (!abort.signal.aborted && blockedRows > 0) {
+            // Known-owner rows are held for reauth: not complete, not a
+            // failure, nothing to retry until that owner signs in (#1048).
+            phase = 'idle';
+            log.info('Upload session ended with rows blocked for reauth', {
+              totalChapters,
+              blockedRows,
+            });
+            clearSessionCounts();
+            deps.emit({ type: 'idle' });
+            sessionFailures = 0;
+            clearRetryTimer();
+          } else if (!abort.signal.aborted) {
             phase = 'idle';
             log.info('Upload session complete', { totalChapters });
             // Clear before terminal emit so sync listeners (getSnapshot) never

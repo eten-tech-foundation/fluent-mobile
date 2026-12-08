@@ -55,6 +55,8 @@ function createHarness(options?: {
   /** Worker-owned once-per-session delete drain (#886). */
   drainPendingDeletions?: ChapterUploadWorker['drainPendingDeletions'];
   initialDraftingHold?: boolean;
+  /** Chapter pass reports this many active-owner rows blocked for reauth (#1048). */
+  blockedPerChapter?: number;
   /**
    * Report this many takes per chapter through the per-take callback before
    * the chapter completes (#886). `failedTakes` of them fail.
@@ -174,6 +176,7 @@ function createHarness(options?: {
       if (!retained) {
         dropChapter(chapter);
       }
+      return { blocked: options?.blockedPerChapter ?? 0 };
     },
   };
 
@@ -799,6 +802,48 @@ describe('uploadOrchestrator', () => {
       h.fireTimer(sessionRetryDelayMs(1));
       await h.waitFor(() => h.events.some(event => event.type === 'complete'));
       expect(drainPendingDeletions).toHaveBeenCalledTimes(2);
+    });
+
+    describe('rows blocked for owner reauth (#1048)', () => {
+      it('ends idle, never complete, throws nothing and arms no retry when a chapter pass reports blocked rows', async () => {
+        const h = createHarness({
+          blockedPerChapter: 1,
+          retainPending: [
+            { bookId: 1, chapterNumber: 1 },
+            { bookId: 1, chapterNumber: 2 },
+          ],
+        });
+        h.emitConnectivity(true, true);
+        await h.waitFor(() => h.uploaded.length === 2);
+        await h.flush();
+
+        expect(h.events.some(event => event.type === 'complete')).toBe(false);
+        expect(h.events.at(-1)).toEqual({ type: 'idle' });
+        expect(h.pendingTimers()).toEqual([]);
+      });
+
+      it('ends idle without a retry when only the delete drain reports blocked rows', async () => {
+        const drainPendingDeletions = jest.fn(async () => ({
+          failed: 0,
+          blocked: 1,
+        }));
+        const h = createHarness({ drainPendingDeletions });
+        h.emitConnectivity(true, true);
+        await h.waitFor(() => h.uploaded.length === 2);
+        await h.flush();
+
+        expect(h.events.some(event => event.type === 'complete')).toBe(false);
+        expect(h.events.at(-1)).toEqual({ type: 'idle' });
+        expect(h.pendingTimers()).toEqual([]);
+      });
+
+      it('completes again once nothing is blocked', async () => {
+        const h = createHarness({ blockedPerChapter: 0 });
+        h.emitConnectivity(true, true);
+        await h.waitFor(() =>
+          h.events.some(event => event.type === 'complete'),
+        );
+      });
     });
 
     it('a cancel during the drain uploads nothing and emits neither idle nor complete', async () => {

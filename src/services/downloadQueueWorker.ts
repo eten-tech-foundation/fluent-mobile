@@ -51,6 +51,8 @@ export type TransportAllowsFn = () => Promise<boolean>;
 
 type ActiveDownload = {
   itemId: string;
+  /** Worker `sessionGeneration` when this transfer was claimed (#1048). */
+  generation: number;
   /** Queue row as shifted — re-queued verbatim (minus resume state) on a clean restart. */
   item: DownloadQueueItem;
   destPath: string;
@@ -103,6 +105,8 @@ const alwaysAllowTransport: TransportAllowsFn = async () => true;
 
 type ResolvingDownload = {
   itemId: string;
+  /** Worker `sessionGeneration` when this item was claimed (#1048). */
+  generation: number;
   /**
    * Set synchronously by dropItems()/cancel() while processNext has shifted
    * an item but not yet assigned `this.active` (awaiting transport/resolver).
@@ -152,6 +156,20 @@ export class DownloadQueueWorker {
    */
   private restarts = new Map<string, number>();
   private pauseReason: DownloadPauseReason | null = null;
+  /**
+   * Bumped synchronously by `suspendForAccountSwitch()` (#1048). Every
+   * continuation carries the generation it started under; a stale one may not
+   * advance the queue of a newer session.
+   */
+  private sessionGeneration = 0;
+  /** In-flight account-switch suspension; `start`/`enqueueAdditional` wait for it. */
+  private suspending: Promise<void> | null = null;
+  /**
+   * Items the user paused before an account switch (#1048). The row is just
+   * `paused` in the DB, so this is what keeps auto-resume from restarting
+   * them; a manual `start()` that includes them clears the mark.
+   */
+  private userPausedItemIds = new Set<string>();
   private active: ActiveDownload | null = null;
   /** Item shifted from the queue before `active` exists (resolver/transport gap). */
   private resolving: ResolvingDownload | null = null;
@@ -176,12 +194,24 @@ export class DownloadQueueWorker {
     return this.state === 'paused' ? this.pauseReason : null;
   }
 
+  /** True when the user paused this item and an account switch has not been followed by a manual start. */
+  isUserPausedItem(itemId: string): boolean {
+    return this.userPausedItemIds.has(itemId);
+  }
+
   async start(items: DownloadQueueItem[]): Promise<void> {
+    // Never start mid-suspend: the previous account is still being paused.
+    while (this.suspending) {
+      await this.suspending;
+    }
     if (this.state === 'downloading' || this.state === 'paused') {
       log.info('start() called while downloading or paused; ignoring');
       return;
     }
     this.queue = [...items];
+    for (const item of items) {
+      this.userPausedItemIds.delete(item.id);
+    }
     this.pauseReason = null;
     this.restarts.clear();
     this.state = 'downloading';
@@ -195,6 +225,12 @@ export class DownloadQueueWorker {
    */
   enqueueAdditional(items: DownloadQueueItem[]): void {
     if (items.length === 0) return;
+
+    if (this.suspending) {
+      // Same barrier as start(): apply once the switch has settled.
+      void this.suspending.then(() => this.enqueueAdditional(items));
+      return;
+    }
 
     if (this.state === 'idle' || this.state === 'cancelled') {
       void this.start(items);
@@ -226,6 +262,7 @@ export class DownloadQueueWorker {
    */
   async dropItems(itemIds: string[]): Promise<void> {
     if (itemIds.length === 0) return;
+    const generation = this.sessionGeneration;
     const drop = new Set(itemIds);
     this.queue = this.queue.filter(item => !drop.has(item.id));
 
@@ -271,7 +308,7 @@ export class DownloadQueueWorker {
       if (this.state === 'downloading') {
         // Do not await the rest of the queue — dropItems callers (e.g. draft
         // re-download) must not block on unrelated PFO work.
-        void this.processNext();
+        void this.processNext(generation);
       }
     }
   }
@@ -306,17 +343,28 @@ export class DownloadQueueWorker {
       return;
     }
     const previousState = this.state;
+    // Captured before the await: cancel()/suspendForAccountSwitch() null out
+    // `this.active` and reset `state` while pauseAsync is in flight (#1048).
+    const active = this.active;
+    const generation = this.sessionGeneration;
+    const superseded = (): boolean =>
+      active.cancelled === true || generation !== this.sessionGeneration;
     this.pauseReason = reason;
     this.state = 'paused';
     try {
-      const pauseState = await this.active.resumable.pauseAsync();
+      const pauseState = await active.resumable.pauseAsync();
       const serialized = serializeDownloadState(pauseState);
       if (serialized) {
-        this.active.savedPauseState = serialized;
+        active.savedPauseState = serialized;
       }
-      await markDownloadItemPaused(this.active.itemId, serialized);
+      // Persist the resume data even when superseded so a switched-away
+      // account keeps its progress; the row update ignores cancelled rows.
+      await markDownloadItemPaused(active.itemId, serialized);
     } catch (error) {
       log.error('Failed to pause active download', { error });
+      if (superseded()) {
+        return;
+      }
       // The native transfer may still be running — don't report a paused
       // state that doesn't reflect reality.
       this.pauseReason = null;
@@ -413,7 +461,7 @@ export class DownloadQueueWorker {
         });
       }
       this.active = null;
-      await this.processNext();
+      await this.processNext(activeAtStart.generation);
     }
   }
 
@@ -481,6 +529,98 @@ export class DownloadQueueWorker {
   }
 
   /**
+   * Account switch (#1048): stop the in-flight transfer without discarding
+   * it. The active row is persisted as `paused` with its resume data (so the
+   * previous account can pick it back up), the in-memory queue is dropped and
+   * the worker returns to `idle` so the next account can `start()`. Unlike
+   * `cancel()` no row is marked `cancelled` and no progress is cleared.
+   *
+   * The `cancelled` flags are set synchronously, before any await, so a late
+   * downloadAsync()/resumeAsync() completion or progress callback for the
+   * previous account's item cannot mark it completed or advance the queue.
+   */
+  suspendForAccountSwitch(): Promise<void> {
+    if (this.suspending) {
+      return this.suspending;
+    }
+    // Bumped synchronously so every continuation already in flight is stale
+    // before the first await below, and `start()` waits on `suspending`.
+    this.sessionGeneration += 1;
+    const run = this.runSuspendForAccountSwitch()
+      .catch(error => {
+        // Never reject: start()/enqueueAdditional() wait on this promise.
+        log.error('Account-switch suspension failed', { error });
+      })
+      .finally(() => {
+        if (this.suspending === run) {
+          this.suspending = null;
+        }
+      });
+    this.suspending = run;
+    return run;
+  }
+
+  private async runSuspendForAccountSwitch(): Promise<void> {
+    if (this.state === 'idle' && !this.active && !this.resolving) {
+      this.queue = [];
+      return;
+    }
+    const wasPaused = this.state === 'paused';
+    if (wasPaused && this.pauseReason === 'user') {
+      for (const item of this.queue) this.userPausedItemIds.add(item.id);
+      if (this.active) this.userPausedItemIds.add(this.active.itemId);
+      if (this.resolving) this.userPausedItemIds.add(this.resolving.itemId);
+    }
+    const active = this.active;
+    const resolvingClaim = this.resolving;
+
+    if (active) {
+      active.cancelled = true;
+    }
+    if (resolvingClaim) {
+      resolvingClaim.cancelled = true;
+      resolvingClaim.abort.abort();
+    }
+
+    this.state = 'cancelled';
+    this.pauseReason = null;
+    this.queue = [];
+
+    try {
+      if (active) {
+        const { itemId, resumable, savedPauseState } = active;
+        if (wasPaused) {
+          // Resume data was already persisted by pause().
+          await markDownloadItemPaused(itemId, savedPauseState);
+        } else {
+          try {
+            const pauseState = await resumable.pauseAsync();
+            await markDownloadItemPaused(
+              itemId,
+              serializeDownloadState(pauseState),
+            );
+          } catch (error) {
+            if (!isMissingNativeDownloadObjectError(error)) {
+              log.error('Failed to pause on account switch', {
+                error,
+                itemId,
+              });
+            }
+            await markDownloadItemPaused(itemId, savedPauseState);
+          }
+        }
+      }
+    } finally {
+      this.active = null;
+      if (resolvingClaim) {
+        this.clearResolving(resolvingClaim);
+      }
+      this.restarts.clear();
+      this.state = 'idle';
+    }
+  }
+
+  /**
    * True when a text item carries its content inline as `serializedContent`
    * (Translation Notes/Words shipped in the manifest). Text items WITHOUT
    * inline content (e.g. commentary `.json` / `.pdf` members that only have a
@@ -504,7 +644,7 @@ export class DownloadQueueWorker {
     if (this.isResolvingCancelled(claim)) {
       this.clearResolving(claim);
       if (this.state === 'downloading') {
-        await this.processNext();
+        await this.processNext(claim.generation);
       }
       return 'aborted';
     }
@@ -558,7 +698,7 @@ export class DownloadQueueWorker {
       if (this.isResolvingCancelled(claim)) {
         this.clearResolving(claim);
         if (this.state === 'downloading') {
-          await this.processNext();
+          await this.processNext(claim.generation);
         }
         return;
       }
@@ -572,11 +712,18 @@ export class DownloadQueueWorker {
       }
       this.active = null;
       this.clearResolving(claim);
-      await this.processNext();
+      await this.processNext(claim.generation);
     }
   }
 
-  private async processNext(): Promise<void> {
+  private async processNext(
+    generation: number = this.sessionGeneration,
+  ): Promise<void> {
+    // A continuation from before an account switch must not drive the
+    // queue of the session that replaced it (#1048).
+    if (generation !== this.sessionGeneration) {
+      return;
+    }
     if (this.state !== 'downloading') {
       return;
     }
@@ -591,6 +738,7 @@ export class DownloadQueueWorker {
     // so a cancelled claim cannot clear/cancel a newer claim for the same id.
     const claim: ResolvingDownload = {
       itemId: next.id,
+      generation,
       cancelled: false,
       abort: new AbortController(),
     };
@@ -600,7 +748,7 @@ export class DownloadQueueWorker {
       if (this.isResolvingCancelled(claim)) {
         this.clearResolving(claim);
         if (this.state === 'downloading') {
-          await this.processNext();
+          await this.processNext(generation);
         }
         return;
       }
@@ -686,6 +834,7 @@ export class DownloadQueueWorker {
 
       activeAtStart = {
         itemId: next.id,
+        generation,
         item: next,
         destPath,
         resumable,
@@ -696,7 +845,7 @@ export class DownloadQueueWorker {
       if (activeAtStart.cancelled) {
         this.active = null;
         if (this.state === 'downloading') {
-          await this.processNext();
+          await this.processNext(generation);
         }
         return;
       }
@@ -753,7 +902,7 @@ export class DownloadQueueWorker {
         this.clearResolving(claim);
         // dropItems on active already advances; resolving-only cancel must.
         if (!activeAtStart && this.state === 'downloading') {
-          await this.processNext();
+          await this.processNext(generation);
         }
         return;
       }
@@ -765,7 +914,7 @@ export class DownloadQueueWorker {
         // resume() may already have run and deferred to this claim; keep the
         // queue moving if nothing else owns it.
         if (this.state === 'downloading' && !this.active && !this.resolving) {
-          await this.processNext();
+          await this.processNext(generation);
         }
         return;
       }
@@ -773,7 +922,7 @@ export class DownloadQueueWorker {
         if (this.isResolvingCancelled(claim)) {
           this.clearResolving(claim);
           if (this.state === 'downloading') {
-            await this.processNext();
+            await this.processNext(generation);
           }
           return;
         }
@@ -799,7 +948,7 @@ export class DownloadQueueWorker {
       }
       this.active = null;
       this.clearResolving(claim);
-      await this.processNext();
+      await this.processNext(generation);
     }
   }
 
@@ -926,7 +1075,7 @@ export class DownloadQueueWorker {
     if (claim) {
       this.clearResolving(claim);
     }
-    await this.processNext();
+    await this.processNext(active.generation);
   }
 
   /**
@@ -953,17 +1102,30 @@ export class DownloadQueueWorker {
     claim?: ResolvingDownload,
     evidence?: TransferEvidence,
   ): Promise<void> {
+    // Captured before any await: cancel()/suspendForAccountSwitch() null out
+    // `this.active`, so later checks must also look at this object (#1048).
+    const startedActive =
+      this.active?.itemId === itemId ? this.active : undefined;
+    const generation =
+      claim?.generation ?? startedActive?.generation ?? this.sessionGeneration;
+    // Cancelled flag or a newer session (account switch) fences this result.
+    const startedActiveCancelled = (): boolean =>
+      startedActive?.cancelled === true ||
+      generation !== this.sessionGeneration;
     if (this.active?.itemId === itemId && this.active.cancelled === true) {
       return;
     }
     if (claim && this.isResolvingCancelled(claim)) {
       this.clearResolving(claim);
       if (this.state === 'downloading') {
-        await this.processNext();
+        await this.processNext(generation);
       }
       return;
     }
     const fileSize = await this.localFileSize(uri);
+    if (startedActiveCancelled()) {
+      return;
+    }
     if (this.active?.itemId === itemId && this.active.cancelled === true) {
       // dropItems/cancel on active already advances the queue.
       return;
@@ -971,7 +1133,7 @@ export class DownloadQueueWorker {
     if (claim && this.isResolvingCancelled(claim)) {
       this.clearResolving(claim);
       if (this.state === 'downloading') {
-        await this.processNext();
+        await this.processNext(generation);
       }
       return;
     }
@@ -1002,6 +1164,11 @@ export class DownloadQueueWorker {
         itemId,
         reason: 'fail: empty local write',
       });
+      if (startedActiveCancelled()) return;
+      if (claim && this.isResolvingCancelled(claim)) {
+        this.clearResolving(claim);
+        return;
+      }
       try {
         await markDownloadItemFailed(itemId);
       } catch (error) {
@@ -1011,7 +1178,7 @@ export class DownloadQueueWorker {
         this.clearResolving(claim);
       }
       if (this.state === 'downloading') {
-        await this.processNext();
+        await this.processNext(generation);
       }
       return;
     }
@@ -1061,12 +1228,17 @@ export class DownloadQueueWorker {
       }
     }
     if (active && this.isSuperseded(active, claim)) return;
+    if (startedActiveCancelled()) return;
+    if (claim && this.isResolvingCancelled(claim)) {
+      this.clearResolving(claim);
+      return;
+    }
     await markDownloadItemCompleted(itemId, uri, finalBytes);
     this.restarts.delete(itemId);
     this.active = null;
     if (claim) {
       this.clearResolving(claim);
     }
-    await this.processNext();
+    await this.processNext(generation);
   }
 }

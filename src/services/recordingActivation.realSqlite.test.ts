@@ -279,6 +279,8 @@ describe('activation upload reconciliation (real worker + SQLite, #886)', () => 
     mockKv.clear();
     mockKvReadFailures.clear();
     mockCredentials.clear();
+    // Known owner 7 has stored credentials; a missing owner is held (#1048).
+    mockCredentials.set('7', { token: 'pass-token' });
     mockActiveUserId = '7';
     __resetRecordingSyncForTests();
     resetFileSystemMock();

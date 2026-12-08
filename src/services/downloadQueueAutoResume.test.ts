@@ -13,6 +13,7 @@ const mockWorkerPause = jest.fn();
 const mockWorkerResume = jest.fn();
 const mockGetState = jest.fn();
 const mockGetPauseReason = jest.fn();
+const mockIsUserPausedItem = jest.fn();
 
 jest.mock('./userPreferences', () => ({
   getUploadOverCellular: jest.fn(() => false),
@@ -26,6 +27,13 @@ jest.mock('./connectivity', () => ({
 
 jest.mock('../db/repository', () => ({
   getResumableDownloadItems: (...args: unknown[]) => mockGetResumable(...args),
+}));
+
+let mockActiveUserId: number | null = 7;
+let mockSuspendPromise: Promise<void> | null = null;
+jest.mock('./downloadQueueAccount', () => ({
+  getActiveDownloadUserId: () => mockActiveUserId,
+  waitForDownloadQueueSuspend: () => mockSuspendPromise ?? Promise.resolve(),
 }));
 
 jest.mock('./downloadQueueWorkerSingleton', () => ({
@@ -46,6 +54,8 @@ function mockTransport(
 describe('downloadQueueAutoResume', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockActiveUserId = 7;
+    mockSuspendPromise = null;
     mockSubscribe.mockReturnValue(jest.fn());
     mockGetResumable.mockResolvedValue([]);
     mockWorkerStart.mockResolvedValue(undefined);
@@ -53,12 +63,14 @@ describe('downloadQueueAutoResume', () => {
     mockWorkerResume.mockResolvedValue(undefined);
     mockGetState.mockReturnValue('idle');
     mockGetPauseReason.mockReturnValue(null);
+    mockIsUserPausedItem.mockReturnValue(false);
     (getSharedDownloadQueueWorker as jest.Mock).mockReturnValue({
       getState: mockGetState,
       getPauseReason: mockGetPauseReason,
       start: mockWorkerStart,
       pause: mockWorkerPause,
       resume: mockWorkerResume,
+      isUserPausedItem: mockIsUserPausedItem,
     });
     (getUploadOverCellular as jest.Mock).mockReturnValue(false);
     mockTransport({
@@ -73,8 +85,9 @@ describe('downloadQueueAutoResume', () => {
     startDownloadQueueAutoResume();
     const listener = mockSubscribe.mock.calls[0][0] as () => void;
     listener();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
   };
 
   it('does not resume when the link is offline', async () => {
@@ -114,12 +127,13 @@ describe('downloadQueueAutoResume', () => {
         progress: 0.5,
         status: 'cancelled',
         projectId: 1,
+        userId: 7,
       },
     ]);
 
     await fireConnectivity();
 
-    expect(mockGetResumable).toHaveBeenCalledWith(true);
+    expect(mockGetResumable).toHaveBeenCalledWith(7, true);
     expect(mockWorkerStart).toHaveBeenCalledWith([
       expect.objectContaining({ status: 'cancelled' }),
     ]);
@@ -141,12 +155,13 @@ describe('downloadQueueAutoResume', () => {
         progress: 0.5,
         status: 'cancelled',
         projectId: 1,
+        userId: 7,
       },
     ]);
 
     await fireConnectivity();
 
-    expect(mockGetResumable).toHaveBeenCalledWith(true);
+    expect(mockGetResumable).toHaveBeenCalledWith(7, true);
     expect(mockWorkerStart).toHaveBeenCalledWith([
       expect.objectContaining({ status: 'cancelled' }),
     ]);
@@ -168,6 +183,7 @@ describe('downloadQueueAutoResume', () => {
         progress: 0.5,
         status: 'cancelled',
         projectId: 1,
+        userId: 7,
       },
     ]);
 
@@ -181,10 +197,11 @@ describe('downloadQueueAutoResume', () => {
     (getUploadOverCellular as jest.Mock).mockReturnValue(true);
 
     prefListener?.();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
 
-    expect(mockGetResumable).toHaveBeenCalledWith(true);
+    expect(mockGetResumable).toHaveBeenCalledWith(7, true);
     expect(mockWorkerStart).toHaveBeenCalled();
   });
 
@@ -257,6 +274,7 @@ describe('downloadQueueAutoResume', () => {
         progress: 0.5,
         status: 'cancelled',
         projectId: 1,
+        userId: 7,
       },
     ]);
 
@@ -264,5 +282,94 @@ describe('downloadQueueAutoResume', () => {
     await Promise.resolve();
 
     expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+  describe('account scoping (#1048)', () => {
+    const item = (id: string, userId: number) => ({
+      id,
+      tier: 1,
+      label: `Label ${userId}`,
+      progress: 0.5,
+      status: 'paused',
+      projectId: 1,
+      userId,
+    });
+
+    it('asks the repository only for the active account and starts only its rows', async () => {
+      mockActiveUserId = 8;
+      mockGetResumable.mockResolvedValue([item('b-1', 8), item('a-1', 7)]);
+
+      await fireConnectivity();
+
+      expect(mockGetResumable).toHaveBeenCalledWith(8, true);
+      expect(mockWorkerStart).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'b-1', userId: 8 }),
+      ]);
+    });
+
+    it('does not auto-resume items the user paused before an account switch', async () => {
+      mockGetResumable.mockResolvedValue([item('a-1', 7), item('a-2', 7)]);
+      mockIsUserPausedItem.mockImplementation((id: string) => id === 'a-1');
+
+      await fireConnectivity();
+
+      expect(mockWorkerStart).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'a-2' }),
+      ]);
+    });
+
+    it('does nothing while nobody is signed in', async () => {
+      mockActiveUserId = null;
+
+      await fireConnectivity();
+
+      expect(mockGetResumable).not.toHaveBeenCalled();
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+    });
+
+    it('does not start rows read for the previous account when the account switched mid-read', async () => {
+      let resolveResumable: (value: unknown[]) => void = () => undefined;
+      mockGetResumable.mockImplementation(
+        () =>
+          new Promise<unknown[]>(resolve => {
+            resolveResumable = resolve;
+          }),
+      );
+      startDownloadQueueAutoResume();
+      const listener = mockSubscribe.mock.calls[0][0] as () => void;
+      listener();
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+      expect(mockGetResumable).toHaveBeenCalledWith(7, true);
+
+      mockActiveUserId = 8;
+      resolveResumable([item('a-1', 7)]);
+      for (let i = 0; i < 6; i++) {
+        await Promise.resolve();
+      }
+
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+    });
+
+    it('waits for the previous account suspension before reading worker state or starting', async () => {
+      let finishSuspend: () => void = () => undefined;
+      mockSuspendPromise = new Promise<void>(resolve => {
+        finishSuspend = resolve;
+      });
+      mockGetResumable.mockResolvedValue([item('a-1', 7)]);
+
+      await fireConnectivity();
+      expect(mockGetState).not.toHaveBeenCalled();
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+
+      finishSuspend();
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve();
+      }
+
+      expect(mockWorkerStart).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'a-1' }),
+      ]);
+    });
   });
 });

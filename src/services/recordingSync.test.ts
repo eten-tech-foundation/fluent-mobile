@@ -240,6 +240,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockGetLatestVersionToken).toHaveBeenCalledWith(42, 12);
     expect(mockUploadVerseAudio).toHaveBeenCalledWith(
@@ -377,6 +379,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     // A failed take stays pending, so the pass ends `idle`, not `complete`
     // (#886: no success event while work remains).
@@ -410,6 +414,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     // A failed take stays pending, so the pass ends `idle`, not `complete`
     // (#886: no success event while work remains).
@@ -440,6 +446,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -484,6 +492,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).not.toHaveBeenCalled();
     expect(mockMarkRecordingFailed).toHaveBeenCalledWith(
@@ -517,6 +527,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockMarkRecordingAndChapterConflicted).toHaveBeenCalledWith(
       'rec-1',
@@ -562,6 +574,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockMarkRecordingUploaded).toHaveBeenCalledWith(
       'alt',
@@ -602,6 +616,13 @@ describe('recordingSync', () => {
       serverTakeId: 55,
       recordedByUserId: 7,
     };
+
+    // Known owners have stored credentials unless a test says otherwise (#1048).
+    beforeEach(() => {
+      mockGetCredentials.mockImplementation(async (id: string) => ({
+        token: `owner-${id}`,
+      }));
+    });
 
     it('deletes queued server takes before uploading and raises the unit token', async () => {
       mockGetPendingRecordingDeletions.mockResolvedValue([deletion]);
@@ -657,6 +678,8 @@ describe('recordingSync', () => {
         failed: 0,
         deferred: 0,
         deletionsFailed: 1,
+        blocked: 0,
+        blockedForActiveUser: 0,
       });
       // Honest terminal event: rows are still pending, so never `complete`.
       expect(mockEmitUploadSessionEvent).not.toHaveBeenCalledWith({
@@ -679,11 +702,12 @@ describe('recordingSync', () => {
 
       await expect(worker.drainPendingDeletions!(signal)).resolves.toEqual({
         failed: 0,
+        blocked: 0,
       });
       expect(mockGetPendingRecordingDeletions).toHaveBeenCalledTimes(1);
       expect(mockDeleteVerseAudioTake).toHaveBeenCalledWith(
         { projectUnitId: 12, bibleTextId: 42, takeId: 55 },
-        'worker-tok',
+        'owner-7',
         { signal: expect.any(AbortSignal) },
       );
       expect(mockClearRecordingDeletion).toHaveBeenCalledWith('rec-gone');
@@ -711,6 +735,8 @@ describe('recordingSync', () => {
         deleted: 1,
         failed: 1,
         failedForActiveUser: 1,
+        blocked: 0,
+        blockedForActiveUser: 0,
       });
 
       expect(mockDeleteVerseAudioTake).toHaveBeenCalledTimes(
@@ -741,11 +767,13 @@ describe('recordingSync', () => {
         deleted: 1,
         failed: 2,
         failedForActiveUser: 0,
+        blocked: 0,
+        blockedForActiveUser: 0,
       });
       const worker = createChapterUploadWorker(() => 'worker-tok');
       await expect(
         worker.drainPendingDeletions!(new AbortController().signal),
-      ).resolves.toEqual({ failed: 0 });
+      ).resolves.toEqual({ failed: 0, blocked: 0 });
     });
 
     it('drainPendingDeletions surfaces network interruption like takes', async () => {
@@ -773,6 +801,8 @@ describe('recordingSync', () => {
         failed: 0,
         deferred: 0,
         deletionsFailed: 0,
+        blocked: 0,
+        blockedForActiveUser: 0,
       });
       expect(mockClearRecordingDeletion).toHaveBeenCalledWith('rec-gone');
       expect(mockRaiseVerseVersionToken).not.toHaveBeenCalled();
@@ -811,19 +841,193 @@ describe('recordingSync', () => {
     );
   });
 
-  it('falls back to the pass token when owner credentials are missing', async () => {
-    mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ recordedByUserId: 9 }),
-    ]);
-    mockGetCredentials.mockResolvedValue(null);
+  describe('owner credentials missing (#1048)', () => {
+    it('keeps a known-owner take pending, flags reauth and never sends the pass token', async () => {
+      mockGetActiveUserId.mockReturnValue('2');
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ recordedByUserId: 9 }),
+      ]);
+      mockGetCredentials.mockResolvedValue(null);
 
-    await syncPendingRecordings('pass-tok', { delay });
+      const result = await syncPendingRecordings('pass-tok', { delay });
 
-    expect(mockGetCredentials).toHaveBeenCalledWith('9');
-    expect(mockUploadVerseAudio).toHaveBeenCalledWith(
-      expect.any(Object),
-      'pass-tok',
-    );
+      expect(mockGetCredentials).toHaveBeenCalledWith('9');
+      expect(mockUploadVerseAudio).not.toHaveBeenCalled();
+      expect(mockMarkRecordingFailed).not.toHaveBeenCalled();
+      expect(mockMarkRecordingUploaded).not.toHaveBeenCalled();
+      expect(mockSetReauthRequired).toHaveBeenCalledWith('9');
+      // Owner 9 is not the active account: no reauth prompt for account 2.
+      expect(mockEmitAuthReauthRequired).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        uploaded: 0,
+        conflicted: 0,
+        failed: 0,
+        deferred: 0,
+        deletionsFailed: 0,
+        blocked: 1,
+        blockedForActiveUser: 0,
+      });
+      expect(mockEmitUploadSessionEvent).toHaveBeenLastCalledWith({
+        type: 'idle',
+      });
+    });
+
+    it('emits the reauth event when the blocked owner is the active account', async () => {
+      mockGetActiveUserId.mockReturnValue('9');
+      mockSetReauthRequired.mockReturnValue(true);
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ recordedByUserId: 9 }),
+      ]);
+      mockGetCredentials.mockResolvedValue(null);
+
+      await syncPendingRecordings('pass-tok', { delay });
+
+      expect(mockUploadVerseAudio).not.toHaveBeenCalled();
+      expect(mockEmitAuthReauthRequired).toHaveBeenCalledWith('9');
+    });
+
+    it('skips a blocked owner and still uploads other owners and unattributed rows', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'blocked-1', recordedByUserId: 9 }),
+        pendingRecording({
+          id: 'ok-7',
+          recordedByUserId: 7,
+          isSelected: false,
+        }),
+        pendingRecording({
+          id: 'legacy',
+          recordedByUserId: null,
+          isSelected: false,
+        }),
+        pendingRecording({ id: 'blocked-2', recordedByUserId: 9 }),
+      ]);
+      mockGetCredentials.mockImplementation(async (id: string) =>
+        id === '7' ? { token: 'owner-7' } : null,
+      );
+
+      const result = await syncPendingRecordings('pass-tok', { delay });
+
+      expect(mockUploadVerseAudio.mock.calls.map(c => c[1])).toEqual([
+        'owner-7',
+        'pass-tok',
+      ]);
+      expect(result).toMatchObject({ uploaded: 2, failed: 0, blocked: 2 });
+      // Blocked state is read once per owner per pass.
+      expect(
+        mockGetCredentials.mock.calls.filter(c => c[0] === '9'),
+      ).toHaveLength(1);
+    });
+
+    it('still uses the pass token for unattributed rows (non-finite owner)', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ recordedByUserId: Number.NaN }),
+      ]);
+
+      await syncPendingRecordings('pass-tok', { delay });
+
+      expect(mockGetCredentials).not.toHaveBeenCalled();
+      expect(mockUploadVerseAudio).toHaveBeenCalledWith(
+        expect.any(Object),
+        'pass-tok',
+      );
+    });
+
+    it('keeps a known-owner delete queued and still drains other owners', async () => {
+      mockGetPendingRecordingDeletions.mockResolvedValue([
+        {
+          id: 'del-9',
+          projectUnitId: 12,
+          bibleTextId: 42,
+          serverTakeId: 60,
+          recordedByUserId: 9,
+        },
+        {
+          id: 'del-7',
+          projectUnitId: 12,
+          bibleTextId: 42,
+          serverTakeId: 61,
+          recordedByUserId: 7,
+        },
+      ]);
+      mockGetCredentials.mockImplementation(async (id: string) =>
+        id === '7' ? { token: 'owner-7' } : null,
+      );
+
+      await expect(
+        drainPendingRecordingDeletions('pass-tok', { delay }),
+      ).resolves.toEqual({
+        attempted: 2,
+        deleted: 1,
+        failed: 0,
+        failedForActiveUser: 0,
+        blocked: 1,
+        blockedForActiveUser: 0,
+      });
+
+      expect(mockDeleteVerseAudioTake).toHaveBeenCalledTimes(1);
+      expect(mockDeleteVerseAudioTake).toHaveBeenCalledWith(
+        { projectUnitId: 12, bibleTextId: 42, takeId: 61 },
+        'owner-7',
+      );
+      expect(mockClearRecordingDeletion).toHaveBeenCalledTimes(1);
+      expect(mockClearRecordingDeletion).toHaveBeenCalledWith('del-7');
+      expect(mockSetReauthRequired).toHaveBeenCalledWith('9');
+    });
+
+    it('does not fail a chapter pass for blocked rows, and reports the active owner blocked count (reauth, not retry)', async () => {
+      mockGetActiveUserId.mockReturnValue('9');
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ recordedByUserId: 9 }),
+      ]);
+      mockGetCredentials.mockResolvedValue(null);
+      const worker = createChapterUploadWorker(() => 'worker-tok');
+
+      await expect(
+        worker.uploadChapter(
+          { bookId: 40, chapterNumber: 1 },
+          new AbortController().signal,
+        ),
+      ).resolves.toEqual({ blocked: 1 });
+      expect(mockUploadVerseAudio).not.toHaveBeenCalled();
+      // The orchestrator owns session events for chapter passes.
+      expect(mockEmitUploadSessionEvent).not.toHaveBeenCalled();
+    });
+
+    it("another account's blocked rows do not hold the active user's session", async () => {
+      mockGetActiveUserId.mockReturnValue('2');
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ recordedByUserId: 9 }),
+      ]);
+      mockGetCredentials.mockResolvedValue(null);
+      const worker = createChapterUploadWorker(() => 'worker-tok');
+
+      await expect(
+        worker.uploadChapter(
+          { bookId: 40, chapterNumber: 1 },
+          new AbortController().signal,
+        ),
+      ).resolves.toEqual({ blocked: 0 });
+    });
+
+    it('the delete drain reports blocked deletes of the active account', async () => {
+      mockGetActiveUserId.mockReturnValue('9');
+      mockGetPendingRecordingDeletions.mockResolvedValue([
+        {
+          id: 'del-9',
+          projectUnitId: 12,
+          bibleTextId: 42,
+          serverTakeId: 60,
+          recordedByUserId: 9,
+        },
+      ]);
+      mockGetCredentials.mockResolvedValue(null);
+      const worker = createChapterUploadWorker(() => 'worker-tok');
+
+      await expect(
+        worker.drainPendingDeletions!(new AbortController().signal),
+      ).resolves.toEqual({ failed: 0, blocked: 1 });
+      expect(mockDeleteVerseAudioTake).not.toHaveBeenCalled();
+    });
   });
 
   describe('owner token reuse within one pass (#886)', () => {
@@ -890,38 +1094,37 @@ describe('recordingSync', () => {
       expect(mockGetCredentials).toHaveBeenCalledTimes(2);
     });
 
-    it('does not cache the pass-token fallback when owner credentials are missing', async () => {
+    it('holds every row of an owner without credentials, reading once per pass', async () => {
       mockGetPendingRecordings.mockResolvedValue([
         take('rec-1', 9),
         take('rec-2', 9),
       ]);
-      mockGetCredentials
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ token: 'owner-9' });
+      mockGetCredentials.mockResolvedValue(null);
 
       await syncPendingRecordings('pass-tok', { delay });
 
-      expect(mockUploadVerseAudio.mock.calls.map(c => c[1])).toEqual([
-        'pass-tok',
-        'owner-9',
-      ]);
+      expect(mockGetCredentials).toHaveBeenCalledTimes(1);
+      expect(mockUploadVerseAudio).not.toHaveBeenCalled();
     });
 
-    it('does not cache the fallback when the owner is the active user', async () => {
-      mockGetActiveUserId.mockReturnValue('9');
+    it('re-reads a blocked owner after the keychain changes mid-pass', async () => {
       mockGetPendingRecordings.mockResolvedValue([
         take('rec-1', 9),
         take('rec-2', 9),
       ]);
-      mockGetCredentials
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ token: 'owner-9' });
+      mockGetCredentials.mockImplementation(async () => {
+        const first = mockGetCredentials.mock.calls.length === 1;
+        if (first) {
+          // Owner signs back in right after the first read.
+          mockCredentialsVersion += 1;
+          return null;
+        }
+        return { token: 'owner-9' };
+      });
 
       await syncPendingRecordings('pass-tok', { delay });
 
-      expect(mockGetCredentials).toHaveBeenCalledTimes(2);
       expect(mockUploadVerseAudio.mock.calls.map(c => c[1])).toEqual([
-        'pass-tok',
         'owner-9',
       ]);
     });
@@ -960,6 +1163,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
     expect(delay).not.toHaveBeenCalled();
@@ -983,6 +1188,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
     expect(mockMarkRecordingFailed).toHaveBeenCalledWith(
@@ -1005,6 +1212,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(2);
     expect(delay).toHaveBeenCalledWith(500);
@@ -1039,6 +1248,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUpdateRecordingVersionToken).toHaveBeenCalledWith('rec-1', 8);
     expect(mockGetVerseAudioUnit).not.toHaveBeenCalled();
@@ -1164,6 +1375,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUpdateRecordingVersionToken).not.toHaveBeenCalled();
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(2);
@@ -1183,6 +1396,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(3);
     expect(delay).toHaveBeenNthCalledWith(1, 500);
@@ -1254,6 +1469,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(MAX_UPLOAD_ATTEMPTS);
     expect(mockMarkRecordingFailed).toHaveBeenCalledWith(
@@ -1274,6 +1491,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).not.toHaveBeenCalled();
     expect(mockMarkRecordingFailed).toHaveBeenCalledWith(
@@ -1296,6 +1515,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).not.toHaveBeenCalled();
     expect(mockMarkRecordingFailed).toHaveBeenCalledWith(
@@ -1508,6 +1729,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(b).toEqual({
       uploaded: 1,
@@ -1515,6 +1738,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
   });
@@ -1549,6 +1774,8 @@ describe('recordingSync', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
   });
@@ -1645,7 +1872,7 @@ describe('recordingSync', () => {
         { bookId: 40, chapterNumber: 1 },
         new AbortController().signal,
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ blocked: 0 });
   });
 
   it('registered worker failure keeps pending and retries without complete (#600)', async () => {
@@ -1780,6 +2007,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
     expect(mockMarkRecordingAndChapterConflicted).toHaveBeenCalledTimes(1);
@@ -1807,6 +2036,8 @@ describe('recordingSync', () => {
       failed: 1,
       deferred: 0,
       deletionsFailed: 0,
+      blocked: 0,
+      blockedForActiveUser: 0,
     });
     expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
     expect(mockMarkRecordingUploaded).toHaveBeenCalledTimes(1);
@@ -1839,6 +2070,8 @@ describe('recordingSync', () => {
         failed: 0,
         deferred: 0,
         deletionsFailed: 0,
+        blocked: 0,
+        blockedForActiveUser: 0,
       });
       // Exactly one PUT across both passes; the second pass only wrote the marker.
       expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
@@ -2020,7 +2253,7 @@ describe('recordingSync', () => {
       expect(mockReceipts.has('rec-1')).toBe(true);
     });
 
-    it('still uses the pass token when the owner credentials are missing (#854 unchanged)', async () => {
+    it('does not use the pass token when the owner credentials are missing (#1048)', async () => {
       mockGetPendingRecordings.mockResolvedValue([
         pendingRecording({ recordedByUserId: 7 }),
       ]);
@@ -2028,10 +2261,7 @@ describe('recordingSync', () => {
 
       await syncPendingRecordings('pass-token', { delay });
 
-      expect(mockUploadVerseAudio).toHaveBeenCalledWith(
-        expect.anything(),
-        'pass-token',
-      );
+      expect(mockUploadVerseAudio).not.toHaveBeenCalled();
     });
   });
 });

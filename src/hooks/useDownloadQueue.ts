@@ -8,6 +8,7 @@ import {
   getResumableDownloadItems,
 } from '../db/repository';
 import type { WorkerSessionState } from '../services/downloadQueueWorker';
+import { getActiveDownloadUserId } from '../services/downloadQueueAccount';
 import { getSharedDownloadQueueWorker } from '../services/downloadQueueWorkerSingleton';
 import { getTransferTransportSnapshot } from '../services/connectivity';
 import { getUploadOverCellular } from '../services/userPreferences';
@@ -227,9 +228,20 @@ export function useDownloadQueue() {
       return;
     }
     const generation = ++refreshGenerationRef.current;
+    // Rows are read for the active account only; nobody signed in shows none (#1048).
+    const userId = getActiveDownloadUserId();
+    if (userId === null) {
+      setSnapshot(EMPTY_DOWNLOAD_SNAPSHOT);
+      setWorkerSessionState(worker.getState());
+      return;
+    }
     try {
-      const next = await getDownloadQueueSnapshot();
-      if (generation !== refreshGenerationRef.current) {
+      const next = await getDownloadQueueSnapshot(userId);
+      // Drop a read that raced an account switch so labels never leak across accounts.
+      if (
+        generation !== refreshGenerationRef.current ||
+        getActiveDownloadUserId() !== userId
+      ) {
         return;
       }
       setSnapshot(next);
@@ -306,9 +318,15 @@ export function useDownloadQueue() {
         }
       }
 
+      // Another account's rows never start under the active account (#1048).
+      const activeUserId = getActiveDownloadUserId();
+      const ownItems = items.filter(
+        item => activeUserId !== null && item.userId === activeUserId,
+      );
+
       // Do not await the full queue — worker runs sequentially in the background
       // so UI can refresh progress and expose pause/cancel while downloading.
-      void worker.start(items).finally(() => {
+      void worker.start(ownItems).finally(() => {
         void refresh();
       });
 
@@ -349,7 +367,11 @@ export function useDownloadQueue() {
       return { ok: true };
     }
 
-    const items = await getResumableDownloadItems(true);
+    const userId = getActiveDownloadUserId();
+    if (userId === null) {
+      return { ok: true };
+    }
+    const items = await getResumableDownloadItems(userId, true);
     void worker.start(items).finally(() => {
       void refresh();
     });

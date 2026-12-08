@@ -603,9 +603,9 @@ export function usePrepareOfflineDownload({
 
       await refresh();
 
-      const projectItems = (await getResumableDownloadItems(true)).filter(
-        item => item.projectId === projectId,
-      );
+      const projectItems = (
+        await getResumableDownloadItems(userId, true)
+      ).filter(item => item.projectId === projectId);
 
       if (
         projectItems.length > 0 &&
