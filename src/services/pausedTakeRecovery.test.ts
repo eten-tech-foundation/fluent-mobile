@@ -81,6 +81,27 @@ describe('storage hardening', () => {
     expect(isValidMarker(value)).toBe(false);
   });
 
+  it('isValidMarker accepts markers with and without the save-intent fields (#1047)', () => {
+    expect(isValidMarker(marker())).toBe(true);
+    expect(isValidMarker(marker({ takeId: 'rec_1', phase: 'saving' }))).toBe(
+      true,
+    );
+    expect(isValidMarker(marker({ phase: 'paused' }))).toBe(true);
+  });
+
+  it.each([
+    ['non-string takeId', { ...marker(), takeId: 5 }],
+    ['unknown phase', { ...marker(), phase: 'committed' }],
+  ])('isValidMarker rejects %s', (_label, value) => {
+    expect(isValidMarker(value)).toBe(false);
+  });
+
+  it('round-trips takeId and phase through storage (#1047)', () => {
+    const saving = marker({ takeId: 'rec_1', phase: 'saving' });
+    upsertPausedTake(saving);
+    expect(listPausedTakes()).toEqual([saving]);
+  });
+
   it('isValidMarker accepts an orphaned-but-well-formed marker', () => {
     expect(isValidMarker(marker({ verseNumber: undefined }))).toBe(true);
   });
@@ -128,6 +149,29 @@ describe('decideRecovery', () => {
   it('prefers orphaned over no-segments when both apply', () => {
     const m = marker({ verseNumber: undefined });
     expect(decideRecovery(m, files())).toMatchObject({ reason: 'orphaned' });
+  });
+
+  it('cleans up as committed when the save intent already has a take (#1047)', () => {
+    const m = marker({ takeId: 'rec_1', phase: 'saving' });
+    expect(
+      decideRecovery(m, files('file:///a.aac', 'file:///b.aac'), true),
+    ).toEqual({ kind: 'cleanup', marker: m, reason: 'committed' });
+  });
+
+  it('prompts a saving marker with surviving segments and keeps its takeId (#1047)', () => {
+    const m = marker({ takeId: 'rec_1', phase: 'saving' });
+    expect(decideRecovery(m, files('file:///a.aac'))).toEqual({
+      kind: 'prompt',
+      marker: { ...m, segments: ['file:///a.aac'] },
+    });
+  });
+
+  it('cleans up a saving marker whose segments are all gone (#1047)', () => {
+    const m = marker({ takeId: 'rec_1', phase: 'saving' });
+    expect(decideRecovery(m, files())).toMatchObject({
+      kind: 'cleanup',
+      reason: 'no-segments',
+    });
   });
 
   it('does not mutate the input marker', () => {

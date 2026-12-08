@@ -174,8 +174,9 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
       }
       if (!ready) return;
       // Housekeeping, off the path to the first screen. Launch recovery
-      // (`collectLaunchRecoveries`) skips orphans on its own, so order
-      // between the two doesn't matter.
+      // (`collectLaunchRecoveries`) skips orphans on its own. Save intents
+      // (`phase: 'saving'` with a `takeId`) are skipped here and settled by
+      // launch recovery, which checks whether the take already committed.
       clearOrphanedPausedTakes()
         .then(removed => {
           markStartup('paused_takes_cleared', { removed });
