@@ -45,6 +45,27 @@ export const nextPrimitives = {
     900: '#570407',
     950: '#290102',
   },
+  /**
+   * Category hues from the Fluent UI registry (`--cat-*` in
+   * registry/web/tokens/primitives.css), from OKLCH to hex. For data that
+   * carries its own color, like a reviewer's face. Gray, red and blue are
+   * bone/500, red/600 and blue/700.
+   */
+  cat: {
+    gray: '#93928D',
+    red: '#E11825',
+    orange: '#F16A00',
+    amber: '#F2B000',
+    yellow: '#EBD229',
+    green: '#117C48',
+    blue: '#0B50D0',
+    purple: '#8A4ADA',
+    pink: '#E652A3',
+  },
+  /** Figma `color/yellow/*`. */
+  yellow: {
+    400: '#FFC21A',
+  },
   /** Opacity stops from Foundations (percent of black/white as noted in Figma). */
   opacity: {
     0: 0,

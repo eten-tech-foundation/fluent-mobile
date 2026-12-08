@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
+// A demo's vertical drag, like Range Review's pane handle, holds the page still.
+import { ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { setMicActive } from '../../audio/micActivity';
 import { ScreenContainer } from '../../components/layout/ScreenContainer';
