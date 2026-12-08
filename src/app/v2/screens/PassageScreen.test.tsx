@@ -1635,10 +1635,21 @@ describe('PassageScreen', () => {
 
     await fireEvent.press(screen.getByTestId('passage-sync'));
     expect(mockOpenSync).toHaveBeenCalledTimes(1);
+    // The passage hook owns the sync-completion reload, so the header does not.
     expect(mockUseHeaderSync.mock.calls.at(-1)?.[0]).toEqual({
-      onSyncComplete: expect.any(Function),
       guard: expect.any(Function),
     });
+  });
+
+  it('offers Retry when the passage could not be read', async () => {
+    mockPassage = { status: 'error' };
+
+    await render(<PassageScreen />);
+
+    expect(screen.getByText("This couldn't be loaded.")).toBeTruthy();
+    expect(screen.queryByTestId('passage-record')).toBeNull();
+    await fireEvent.press(screen.getByTestId('passage-error-retry'));
+    expect(mockReload).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
