@@ -235,6 +235,27 @@ describe('syncPendingChapterClaims', () => {
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
 
+  it('treats claim 403 like 404: marks the row rejected, no pre-pull conflict write or resolve (#1041)', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 10,
+        chapterAssignmentId: 19,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockFluentClaim.mockRejectedValue(new ApiError(403, 'Forbidden'));
+
+    await expect(syncPendingChapterClaims(9)).resolves.toEqual({
+      synced: 0,
+      conflicts: 1,
+      failed: 0,
+    });
+    expect(mockMarkChapterClaimQueueEntryRejected).toHaveBeenCalledWith(10);
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
+  });
+
   it('resolves the queue row when another finite assignee wins without the flag', async () => {
     mockGetPendingChapterClaims.mockResolvedValue([
       {
@@ -341,12 +362,17 @@ describe('syncPendingChapterClaims', () => {
 });
 
 describe('isClaimHeldByOtherError', () => {
-  it('matches ApiError 404 only', () => {
+  it('matches ApiError 404 and 403 only', () => {
     expect(
       isClaimHeldByOtherError(
         new ApiError(404, 'Chapter assignment not found'),
       ),
     ).toBe(true);
+    expect(isClaimHeldByOtherError(new ApiError(403, 'Forbidden'))).toBe(true);
+    expect(isClaimHeldByOtherError(new ApiError(401, 'Unauthorized'))).toBe(
+      false,
+    );
+    expect(isClaimHeldByOtherError(new ApiError(409, 'Conflict'))).toBe(false);
     expect(isClaimHeldByOtherError(new ApiError(500, 'boom'))).toBe(false);
     expect(isClaimHeldByOtherError(new Error('network'))).toBe(false);
   });

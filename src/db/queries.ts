@@ -812,7 +812,7 @@ export async function hasPendingStageAdvancesForUser(
 }
 
 /**
- * Claims the server rejected with 404 (`sync_status = 'claim_rejected'`).
+ * Claims the server rejected with 404 or 403 (`sync_status = 'claim_rejected'`).
  * Kept after the claim POST so conflict can be persisted once the assignment
  * pull has run — a pre-pull `has_conflict` write is overwritten by the pull (#610).
  */

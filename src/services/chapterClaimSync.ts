@@ -22,12 +22,15 @@ function isFinitePositiveId(value: number): boolean {
 }
 
 /**
- * Claim 404 means fluent-api will not return a race conflict for this
+ * Claim 404 or 403 means fluent-api will not return a race conflict for this
  * reconnect (PM assign, elapsed CLAIM_RACE_WINDOW, etc.) — treat as a terminal
  * conflict (stop retrying), persisted after the assignment pull (#610).
+ * fluent-api answers 403 instead of 404 when the caller can read the
+ * assignment but the claim is denied, e.g. a rival holds complete work or the
+ * caller's own chapter is past draft (#1041).
  */
 export function isClaimHeldByOtherError(error: unknown): boolean {
-  return isApiError(error) && error.status === 404;
+  return isApiError(error) && (error.status === 404 || error.status === 403);
 }
 
 /**
@@ -71,7 +74,7 @@ export type SyncPendingChapterClaimsResult = {
 /**
  * Syncs pending offline claims from `chapter_claim_queue` for the given user (#271).
  * Resolves each row on a definitive API outcome (win, conflict flag, other
- * finite assignee). A claim 404 (#610) counts as a conflict but marks the row
+ * finite assignee). A claim 404 or 403 (#610, #1041) counts as a conflict but marks the row
  * `claim_rejected` instead of resolving it — conflict is persisted and the row
  * dropped by `reconcilePendingClaimsAfterAssignmentPull` after the pull. Leaves rows pending on
  * transient failure or malformed / non-finite assignee so the next sync
@@ -127,11 +130,14 @@ export async function syncPendingChapterClaims(
         // reconcilePendingClaimsAfterAssignmentPull persists conflict + resolves.
         conflicts += 1;
         await markChapterClaimQueueEntryRejected(row.id);
-        log.info('Pending claim rejected (claim 404); conflict after pull', {
-          queueId: row.id,
-          chapterAssignmentId: row.chapterAssignmentId,
-          userId: row.userId,
-        });
+        log.info(
+          'Pending claim rejected (claim 404/403); conflict after pull',
+          {
+            queueId: row.id,
+            chapterAssignmentId: row.chapterAssignmentId,
+            userId: row.userId,
+          },
+        );
         continue;
       }
       failed += 1;
@@ -145,7 +151,7 @@ export async function syncPendingChapterClaims(
  * Run AFTER the assignment pull (#610). The pull upserts `has_conflict` from
  * the server and can clear a flag written earlier, so conflicts are persisted
  * here:
- * 1. Rows the claim POST rejected with 404 (PM assign, expired race window,
+ * 1. Rows the claim POST rejected with 404 or 403 (PM assign, expired race window,
  *    still unassigned) always get `has_conflict` + queue resolve.
  * 2. Still-pending rows whose chapter is now assigned to someone else get
  *    `has_conflict` + queue resolve.
@@ -163,11 +169,14 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
     await setChapterAssignmentConflict(row.chapterAssignmentId, true);
     await resolveChapterClaimQueueEntry(row.id);
     conflicts += 1;
-    log.info('Rejected claim (404) conflict persisted after assignment pull', {
-      queueId: row.id,
-      chapterAssignmentId: row.chapterAssignmentId,
-      userId: row.userId,
-    });
+    log.info(
+      'Rejected claim (404/403) conflict persisted after assignment pull',
+      {
+        queueId: row.id,
+        chapterAssignmentId: row.chapterAssignmentId,
+        userId: row.userId,
+      },
+    );
   }
 
   const pending = await getPendingChapterClaims();

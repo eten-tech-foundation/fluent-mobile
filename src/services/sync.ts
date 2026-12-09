@@ -1544,7 +1544,7 @@ async function syncChapterAssignmentsForUser(
     };
   }
 
-  // Post-pull (#610): persist has_conflict for claim-404 rows (the pull above
+  // Post-pull (#610): persist has_conflict for claim 404/403 rows (the pull above
   // may have cleared it) and for pending claims now held by someone else.
   await reconcilePendingClaimsAfterAssignmentPull(userId);
   return result;
