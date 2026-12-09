@@ -106,8 +106,7 @@ An activating `PUT` is not idempotent across a lost response, and the API has no
 | Capture | `addRecordingTake` sets the column from `getActiveUserId()` |
 | Latest / takes | Scoped per `(bible_text_id, recorded_by_user_id)` so shared devices keep separate take stacks |
 | Aggregates | Project / My Work joins filter `r.recorded_by_user_id = ?` for the active user |
-| Upload / delete | `recordingSync` sends each row with `getCredentials(recordedByUserId)`. **Known owner, credentials missing → blocked (#1048):** the take/delete stays pending, the owner is flagged via `setReauthRequired` (`emitAuthReauthRequired` only when that owner is the active account), the pass counts it in `blocked` (not `failed`, so no retry loop) and continues with other owners. The pass token is **never** used for a known owner. |
-| Legacy rows | Only unattributed rows (`recorded_by_user_id` null / non-finite, pre-v5) use the pass token. This is a distinct case from a known owner with missing credentials. |
+| Upload | `recordingSync` prefers `getCredentials(recordedByUserId)` for each pending row; falls back to the pass token when owner credentials are missing or the row is unattributed (pre-v5) |
 
 Server identity still comes from the Bearer token on `PUT /verse-audio/...`. Local attribution ensures the **correct** token is selected when multiple accounts share a device.
 

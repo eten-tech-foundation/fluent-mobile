@@ -45,8 +45,6 @@ describe('useRetryFailedUploads', () => {
       failed: number;
       deferred: number;
       deletionsFailed: number;
-      blocked: number;
-      blockedForActiveUser: number;
     }) => void;
     mockSyncPendingRecordings.mockImplementation(
       () =>
@@ -63,8 +61,6 @@ describe('useRetryFailedUploads', () => {
       failed: number;
       deferred: number;
       deletionsFailed: number;
-      blocked: number;
-      blockedForActiveUser: number;
     } | null>;
     await act(() => {
       pending = result.current.retryFailedUploads();
@@ -81,8 +77,6 @@ describe('useRetryFailedUploads', () => {
         failed: 0,
         deferred: 0,
         deletionsFailed: 0,
-        blocked: 0,
-        blockedForActiveUser: 0,
       });
       await pending!;
     });
@@ -95,8 +89,6 @@ describe('useRetryFailedUploads', () => {
       failed: 0,
       deferred: 0,
       deletionsFailed: 0,
-      blocked: 0,
-      blockedForActiveUser: 0,
     });
     expect(result.current.lastError).toBeNull();
   });

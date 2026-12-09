@@ -81,20 +81,6 @@ export interface UploadResult {
    * Callers must treat this like `failed`: the pass is not complete.
    */
   deletionsFailed: number;
-  /**
-   * Takes and queued deletes held pending because their known owner's
-   * credentials are missing (#1048). Not failures and not retryable by the
-   * orchestrator: the owner must sign in again. The pass is not complete
-   * while any remain, but other owners' work still ran.
-   */
-  blocked: number;
-  /**
-   * Subset of `blocked` owned by the active account (same owner rule as
-   * `getPendingUploadCount`). Only these keep an orchestrator session from
-   * completing; another account's blocked rows stay queued without holding
-   * this user's `complete` forever.
-   */
-  blockedForActiveUser: number;
 }
 
 /** Terminal outcome of one queued take delete (#886). */
@@ -115,10 +101,6 @@ export type DeletePassResult = {
    * logged, instead of blocking the active user's `complete` forever.
    */
   failedForActiveUser: number;
-  /** Rows held pending because the known owner's credentials are missing. */
-  blocked: number;
-  /** Subset of `blocked` owned by the active account. */
-  blockedForActiveUser: number;
 };
 
 export type RecordingSyncOptions = {
@@ -221,40 +203,16 @@ async function handleUploadAuthFailure(userId: string): Promise<void> {
   }
 }
 
-/** Same owner rule as `getPendingUploadCount`: unowned rows only with no active user. */
-function isOwnedByActiveUser(recordedByUserId: number | null): boolean {
-  const activeUserId = Number(getActiveUserId());
-  return Number.isFinite(activeUserId) && activeUserId > 0
-    ? recordedByUserId === activeUserId
-    : recordedByUserId === null;
-}
-
-export type UploadTokenResolution =
-  | {
-      token: string;
-      userId: string | null;
-      /**
-       * `owner`: the capture-time owner's stored token. `fallback`: the pass
-       * token, used ONLY for unattributed legacy rows (null/non-finite owner).
-       */
-      source: 'owner' | 'fallback';
-    }
-  | {
-      /**
-       * Known owner with no stored credentials (#1048). Nothing may be sent
-       * for this row: leave it pending until that owner signs in again.
-       */
-      source: 'blocked';
-      userId: string;
-    };
+export type UploadTokenResolution = {
+  token: string;
+  userId: string | null;
+  /** `fallback`: the pass token, used when owner credentials are missing. */
+  source: 'owner' | 'fallback';
+};
 
 /**
  * Prefer the capture-time owner's stored token so upload attribution stays
- * stable even if another account is active (#105). Only unattributed legacy
- * rows (null/non-finite `recordedByUserId`) use the pass token. A known owner
- * without credentials is `blocked`: never sent under another account's pass
- * token (#1048, supersedes the #854 fallback). The owner is flagged for
- * reauth; the event is emitted only when that owner is the active account.
+ * stable even if another account is active (#105). Falls back to the pass token.
  */
 export async function resolveOwnerAuthToken(
   recordedByUserId: number | null,
@@ -273,17 +231,17 @@ export async function resolveOwnerAuthToken(
   if (creds?.token) {
     return { token: creds.token, userId, source: 'owner' };
   }
-  // A SecureStore read error also lands here (null creds) and fails closed:
-  // the row is held and the owner flagged for reauth, like
-  // `capturedQueueOwnerToken` does for claims. Never fall back to another
-  // account's token.
-  log.warn('Owner credentials missing; holding row pending for reauth', {
+  // Falls back to the active pass token when owner credentials are missing (#854).
+  log.warn('Owner credentials missing; using active pass token', {
     id: context.id,
     kind: context.kind,
     recordedByUserId,
   });
-  await handleUploadAuthFailure(userId);
-  return { source: 'blocked', userId };
+  return {
+    token: fallbackToken,
+    userId: getActiveUserId() || null,
+    source: 'fallback',
+  };
 }
 
 export async function resolveUploadTokenForRecording(
@@ -298,8 +256,8 @@ export async function resolveUploadTokenForRecording(
 
 /**
  * Owner tokens for one upload pass. A token is reused only while the keychain
- * is unchanged (login, logout, account replacement). Legacy pass-token
- * fallbacks are never cached, and `clear()` after any take that did not finish makes
+ * is unchanged (login, logout, account replacement). Owner-missing fallbacks
+ * are never cached, and `clear()` after any take that did not finish makes
  * the next take re-read SecureStore (auth failures, reauth).
  */
 function createPassOwnerTokens() {
@@ -324,7 +282,7 @@ function createPassOwnerTokens() {
         recording,
         fallbackToken,
       );
-      if (key !== null && resolution.source !== 'fallback') {
+      if (key !== null && resolution.source === 'owner') {
         tokens.set(key, { resolution, version });
       }
       return resolution;
@@ -1289,34 +1247,25 @@ async function runDeletePass(
     deleted: 0,
     failed: 0,
     failedForActiveUser: 0,
-    blocked: 0,
-    blockedForActiveUser: 0,
   };
   if (pending.length === 0) {
     return result;
   }
+  const activeUserId = Number(getActiveUserId());
   const ownedByActiveUser = (deletion: PendingRecordingDeletion): boolean =>
-    isOwnedByActiveUser(deletion.recordedByUserId);
+    Number.isFinite(activeUserId) && activeUserId > 0
+      ? deletion.recordedByUserId === activeUserId
+      : deletion.recordedByUserId === null;
 
   log.info('Starting recording delete pass', { count: pending.length });
 
   for (const deletion of pending) {
     throwIfAborted(options.signal);
-    const resolution = await resolveOwnerAuthToken(
-      deletion.recordedByUserId,
-      token,
-      { id: deletion.id, kind: 'delete' },
-    );
-    if (resolution.source === 'blocked') {
-      // Known owner without credentials: keep the delete queued for that
-      // owner and keep draining everyone else's (#1048).
-      result.blocked += 1;
-      if (ownedByActiveUser(deletion)) {
-        result.blockedForActiveUser += 1;
-      }
-      continue;
-    }
-    const { token: deleteToken, userId: tokenUserId } = resolution;
+    const { token: deleteToken, userId: tokenUserId } =
+      await resolveOwnerAuthToken(deletion.recordedByUserId, token, {
+        id: deletion.id,
+        kind: 'delete',
+      });
     const outcome = await deleteOneRecordingTake(deletion, {
       signal: options.signal,
       delay: options.delay,
@@ -1334,12 +1283,10 @@ async function runDeletePass(
     }
   }
 
-  if (result.failed > 0 || result.blocked > 0) {
+  if (result.failed > 0) {
     log.warn('Recording delete pass left rows pending', {
       failed: result.failed,
       failedForActiveUser: result.failedForActiveUser,
-      blocked: result.blocked,
-      blockedForActiveUser: result.blockedForActiveUser,
       deleted: result.deleted,
     });
   }
@@ -1385,14 +1332,7 @@ async function runUploadPass(
           delay,
           maxAttempts,
         })
-      : {
-          attempted: 0,
-          deleted: 0,
-          failed: 0,
-          failedForActiveUser: 0,
-          blocked: 0,
-          blockedForActiveUser: 0,
-        };
+      : { attempted: 0, deleted: 0, failed: 0, failedForActiveUser: 0 };
   const pending = await getPendingRecordings(options.chapter);
 
   log.info('Starting recording upload pass', {
@@ -1428,8 +1368,6 @@ async function runUploadPass(
   let conflicted = 0;
   let failed = 0;
   let deferred = 0;
-  let blocked = deletePass.blocked;
-  let blockedForActiveUser = deletePass.blockedForActiveUser;
   const reportTakeProgress = (): void => {
     options.onTakeProgress?.({
       completedTakes: uploaded + conflicted,
@@ -1445,18 +1383,8 @@ async function runUploadPass(
   try {
     for (const recording of pending) {
       throwIfAborted(options.signal);
-      const resolution = await uploadTokens.resolve(recording, token);
-      if (resolution.source === 'blocked') {
-        // Known owner without credentials: leave the take pending and keep
-        // uploading other owners' takes (#1048).
-        blocked += 1;
-        if (isOwnedByActiveUser(recording.recordedByUserId)) {
-          blockedForActiveUser += 1;
-        }
-        reportTakeProgress();
-        continue;
-      }
-      const { token: uploadToken, userId: tokenUserId } = resolution;
+      const { token: uploadToken, userId: tokenUserId } =
+        await uploadTokens.resolve(recording, token);
       const result = await uploadOneRecording(recording, {
         signal: options.signal,
         delay,
@@ -1506,9 +1434,7 @@ async function runUploadPass(
     // reset, but no success signal is sent (Home only refreshes on `complete`).
     emitPassEvent({
       type:
-        failed > 0 || deferred > 0 || deletionsFailed > 0 || blocked > 0
-          ? 'idle'
-          : 'complete',
+        failed > 0 || deferred > 0 || deletionsFailed > 0 ? 'idle' : 'complete',
     });
     log.info('Recording upload pass finished', {
       uploaded,
@@ -1517,18 +1443,8 @@ async function runUploadPass(
       deferred,
       deletionsFailed,
       deletionsDone: deletePass.deleted,
-      blocked,
-      blockedForActiveUser,
     });
-    return {
-      uploaded,
-      conflicted,
-      failed,
-      deferred,
-      deletionsFailed,
-      blocked,
-      blockedForActiveUser,
-    };
+    return { uploaded, conflicted, failed, deferred, deletionsFailed };
   } catch (error) {
     if (isAbortError(error) || options.signal?.aborted) {
       emitPassEvent({ type: 'cancelled' });
@@ -1543,9 +1459,8 @@ async function runUploadPass(
  * Upload latest pending recordings (optionally filtered to one chapter).
  * Single-flight: overlapping calls share the in-flight promise.
  *
- * Attribution (#105, #1048): each recording uploads under its
- * `recorded_by_user_id` token. Only unattributed legacy rows use the pass
- * `token`; a known owner without credentials stays pending (`blocked`).
+ * Attribution (#105): each recording uploads under its `recorded_by_user_id`
+ * token when credentials exist; otherwise the pass `token` is used.
  */
 export async function syncPendingRecordings(
   token: string,
@@ -1622,9 +1537,6 @@ export function createChapterUploadWorker(
         onTakeProgress,
       });
       throwIfChapterPassIncomplete(result);
-      // Blocked rows are not a failure (reauth, not retry), but the session
-      // must not report `complete` over them (#1048).
-      return { blocked: result.blockedForActiveUser };
     },
     drainPendingDeletions: async signal => {
       const token = getToken();
@@ -1632,10 +1544,7 @@ export function createChapterUploadWorker(
         throw new Error('No auth token available for take delete drain');
       }
       const result = await drainPendingRecordingDeletions(token, { signal });
-      return {
-        failed: result.failedForActiveUser,
-        blocked: result.blockedForActiveUser,
-      };
+      return { failed: result.failedForActiveUser };
     },
   };
 }
