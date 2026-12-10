@@ -367,7 +367,9 @@ jest.mock('../../../services/translationQuestions', () => ({
 // can't update state after a test ends; those tests opt into results.
 const loadNever = (_args: { projectId: number | null }): Promise<unknown[]> =>
   new Promise(() => {});
-const loadNoImages = (args: { projectId: number | null }): Promise<unknown[]> =>
+const loadNoImages = (args: {
+  projectId: number | null;
+}): Promise<unknown[]> =>
   args.projectId === null ? new Promise(() => {}) : Promise.resolve([]);
 const mockLoadImages = jest.fn(loadNever);
 
@@ -415,8 +417,7 @@ const sourceDefaults = {
   stop: jest.fn(async () => {}),
   retry: mockRetrySource,
   verseTimestamps: undefined as
-    | { verse: number; startSeconds: number }[]
-    | undefined,
+    { verse: number; startSeconds: number }[] | undefined,
 };
 let mockSource = { ...sourceDefaults };
 const mockUseSourceAudio = jest.fn((_args: unknown) => mockSource);

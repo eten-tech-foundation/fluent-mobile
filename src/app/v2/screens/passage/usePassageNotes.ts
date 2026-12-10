@@ -66,7 +66,7 @@ export function usePassageNotes(
   const epoch = useSyncExternalStore(subscribePassageResourceClears, () =>
     passageResourceEpoch(owner),
   );
-  const projectId = enabled ? assignment.projectId ?? null : null;
+  const projectId = enabled ? (assignment.projectId ?? null) : null;
   const bookCode = assignment.bookCode ?? '';
   const online = hasResolved && isOnline;
   const { state, retry } = useTranslationNotesForUnit({
