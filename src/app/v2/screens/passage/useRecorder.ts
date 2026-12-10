@@ -481,7 +481,7 @@ export function useRecorder({
   const fan: FanTake[] = coverTakes.map(t => ({
     id: t.id,
     takeNumber: t.takeNumber,
-    official: inUse(t),
+    official: officialTake(t),
     selected: t.isSelected,
     passage: coverRange(t),
   }));
@@ -489,7 +489,7 @@ export function useRecorder({
     ...passageTakes.map(t => ({
       id: t.id,
       takeNumber: t.takeNumber,
-      official: inUse(t),
+      official: officialTake(t),
       // While the verses are the draft, no passage take is picked.
       selected: !verseDraft && t.id === pickedTake?.id,
       deleted: t.id === pendingId,
@@ -574,7 +574,7 @@ export function useRecorder({
         ...(frontDeleted
           ? { official: false, onUndo: () => undoDelete() }
           : {
-              official: inUse(frontTake),
+              official: officialTake(frontTake),
               // Someone else's official take isn't taken over unseen.
               onToggleOfficial:
                 session.stageLocked || othersOfficial
@@ -625,7 +625,7 @@ export function useRecorder({
             : 0,
         onSeek: coverLength > 0 ? p => void scrubCover(p) : undefined,
         recording: false,
-        official: inUse(frontCover),
+        official: officialTake(frontCover),
         onToggleOfficial:
           session.stageLocked || othersOfficial
             ? undefined
@@ -752,16 +752,12 @@ export function useRecorder({
   }
 
   /**
-   * The take in use and official: the card's check shows it. A failed upload
-   * (e.g. another take became active on the server) isn't official, so its
-   * toggle stays live for choosing it again.
+   * The blue mark follows the canonical take. A new recording moves selection
+   * onto itself and leaves canonical where it is (#990). A failed upload
+   * isn't official, so its toggle stays live for choosing it again.
    */
-  function inUse(t: {
-    isSelected: boolean;
-    isCanonical: boolean;
-    syncStatus: string;
-  }) {
-    return t.isSelected && t.isCanonical && t.syncStatus !== 'failed';
+  function officialTake(t: { isCanonical: boolean; syncStatus: string }) {
+    return t.isCanonical && t.syncStatus !== 'failed';
   }
 
   /**

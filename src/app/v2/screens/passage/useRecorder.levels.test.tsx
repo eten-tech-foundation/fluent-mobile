@@ -364,6 +364,35 @@ describe('useRecorder take envelopes', () => {
     });
   });
 
+  it('keeps the blue mark on the canonical take after a newer take is selected (#990)', async () => {
+    mockSession.takes = [
+      {
+        ...take('canon', 2),
+        isSelected: false,
+        isCanonical: true,
+        syncStatus: 'uploaded',
+      },
+      {
+        ...take('newest', 7),
+        isSelected: true,
+        isCanonical: false,
+        syncStatus: 'pending',
+      },
+    ];
+    const { result } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const tiles = result.current.fan.takes;
+    expect(tiles.find(t => t.id === 'canon')).toEqual(
+      expect.objectContaining({ official: true }),
+    );
+    expect(tiles.find(t => t.id === 'newest')).toEqual(
+      expect.objectContaining({ official: false }),
+    );
+  });
+
   it('keeps the card check when no other account has the official take', async () => {
     mockSession.takes = [take('mine', 1)];
     const { result } = await renderRecorder();
