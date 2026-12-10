@@ -1371,28 +1371,15 @@ function recordedByUserPredicate(alias: string, userId: number | null): string {
  * account is active (upload uses the owner's credentials), so canonical
  * rows are counted regardless of owner.
  *
- * #701 PM rule: the canonical take is what syncs as the server's selected
- * take. A merely-selected pending take on a verse that has a canonical take
- * (same bible text + unit) is deferred, so it is excluded here and pending
- * counts only reflect work the upload worker will actually send. Non-selected
- * takes count too: every take uploads (#716).
+ * #990: a selected take on a verse that already has a canonical take still
+ * counts. It uploads as a stored alternate; activation is decided in
+ * `getPendingRecordings`. Non-selected takes count too (#716).
  */
 function uploadablePendingWhere(userId: number | null): string {
   return `
     (
       r.is_canonical = 1
-      OR (
-        ${recordedByUserPredicate('r', userId)}
-        AND NOT (
-          r.is_selected = 1
-          AND EXISTS (
-            SELECT 1 FROM recordings c
-            WHERE c.bible_text_id = r.bible_text_id
-              AND c.is_canonical = 1
-              AND c.project_unit_id IS r.project_unit_id
-          )
-        )
-      )
+      OR ${recordedByUserPredicate('r', userId)}
     )
     AND IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
     AND r.sync_status NOT IN ('uploaded', 'conflicted')
