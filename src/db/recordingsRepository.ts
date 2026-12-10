@@ -1,6 +1,7 @@
 import { getDatabase } from './db';
 import { emitRecordingDataChanged } from '../services/recordingDataEvents';
 import { logger } from '../utils/logger';
+import { allocateTakeId } from '../utils/takeId';
 import type {
   PendingRecordingDeletion,
   Recording,
@@ -17,12 +18,6 @@ import {
 } from '../utils/recordingRange';
 
 const log = logger.create('RecordingsRepo');
-
-function newRecordingId(): string {
-  return `rec_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 10)}`;
-}
 
 function parseActiveUserId(raw: string): number | null {
   if (!raw) return null;
@@ -335,13 +330,24 @@ export async function addRecordingTake(
   input: AddRecordingTakeInput,
 ): Promise<string> {
   const db = getDatabase();
-  const id = input.id ?? newRecordingId();
+  const id = input.id ?? allocateTakeId();
   const now = new Date().toISOString();
   const syncStatus = input.syncStatus ?? 'pending';
   const recordedByUserId = resolveRecordedByUserId(input.recordedByUserId);
   const owner = recordedByClause(recordedByUserId);
 
+  let alreadyCommitted = false;
   await db.transaction(async (tx: Transaction) => {
+    // A save retried under the same id after the first attempt committed must
+    // not insert a second take or bump take numbers (#1047).
+    const existing = await tx.execute(
+      `SELECT id FROM recordings WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (existing.rows?.[0]) {
+      alreadyCommitted = true;
+      return;
+    }
     const range = rangeFromInput(input);
     const granularity: RecordingGranularity = input.granularity ?? 'verse';
     const projectUnitId = normalizeProjectUnitId(input.projectUnitId);
@@ -396,6 +402,11 @@ export async function addRecordingTake(
     );
   });
 
+  if (alreadyCommitted) {
+    log.info('Recording take already committed', { id });
+    return id;
+  }
+
   log.info('Recording take added', {
     id,
     bibleTextId: input.bibleTextId,
@@ -405,6 +416,20 @@ export async function addRecordingTake(
   // (headers, Sync page) without waiting for an upload session event (#530).
   emitRecordingDataChanged();
   return id;
+}
+
+/**
+ * One take by id, or null when it was never committed (#1047). Lives here with
+ * `getLatestRecordingForVerse`, the other single-take read.
+ */
+export async function getRecordingById(id: string): Promise<Recording | null> {
+  const db = getDatabase();
+  const result = await db.execute(
+    `SELECT * FROM recordings WHERE id = ? LIMIT 1`,
+    [id],
+  );
+  const row = result.rows?.[0] as unknown as RecordingRow | undefined;
+  return row ? mapRecordingRow(row) : null;
 }
 
 export async function getLatestRecordingForVerse(

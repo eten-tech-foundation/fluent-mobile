@@ -97,6 +97,19 @@ opened. New chapter navigation uses `hrefs.passage` or the observer href.
 account that paused it; markers from before that field are anyone's, and the
 launch prompt still refuses a marker owned by someone else.
 
+Optional `takeId` and `phase` (`'paused'` or `'saving'`) record a Stop save
+intent. Stop allocates the take id, then writes a `saving` marker with the full
+segment list before the database commit, and clears it after. A failed save
+rewrites the marker as `paused` with the same id, and Pause keeps that id, so
+every retry commits under one `recordings.id`. Markers without these fields
+stay valid. On launch and on verse open, a marker whose `takeId` is already in
+the database is cleared without a prompt and its leftover segment and scratch
+files are deleted; a marker whose take is not committed is recovered with the
+same id. Verse open skips a marker whose save is still running in this process.
+`clearOrphanedPausedTakes` skips save intents (`phase: 'saving'` with a
+`takeId`) so launch recovery can check the database before any audio is
+deleted.
+
 `resolveRecoveryHref` (`src/navigation/recoveryHref.ts`) opens the passage
 with the saved key and verse. It does not read today's drafting unit or where
 the passage now starts. Callers:
