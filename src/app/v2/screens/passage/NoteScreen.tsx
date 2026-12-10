@@ -18,6 +18,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from '../../../../components/ui/icons';
+import { OPEN_MS } from '../../../../components/ui/motion';
 import { PageDots } from '../../../../components/ui/PageDots';
 import { RoundButton } from '../../../../components/ui/RoundButton';
 import { ScreenHeader } from '../../../../components/ui/ScreenHeader';
@@ -28,8 +29,7 @@ import type { PassageNote } from './noteMatch';
 const MAX_DOTS = 7;
 /** Figma's note fades out over its last two lines. */
 const FADE_LINES = 2;
-/** The blue grows out from the tapped phrase, then shrinks back (Q25). */
-const OPEN_MS = 380;
+/** The blue shrinks back to the tapped phrase (Q25); it grows out over OPEN_MS. */
 const CLOSE_MS = 300;
 /** How far the title, note and footer rise as they arrive. */
 const RISE = 12;

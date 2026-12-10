@@ -40,8 +40,8 @@ is omitted.
 | Path | Role |
 | --- | --- |
 | `src/theme/nextBaseline.ts` | Owned baseline copied into every mode. Screen colors and type start here. |
-| `src/theme/nextPrimitives.ts` | Next color ramps (bone / blue / red) from Figma |
-| `src/theme/nextRoles.ts` | Canvas / Hardware / Accent semantic roles |
+| `src/theme/nextPrimitives.ts` | Next color ramps (bone / blue / red / yellow), white and black, opacity stops, and the web registry's category hues (`cat`). Only `nextRoles.ts` reads these. |
+| `src/theme/nextRoles.ts` | Canvas / Hardware / Accent semantic roles, plus `nextAvatarColors`, the same in every mode (tints mixed in OKLab) |
 | `src/theme/nextFoundation.ts` | Spacing, radius, type scale, motion, opacity, control sizes, font families |
 | `src/theme/next.ts` | `nextThemes`: deep-copies the baseline, applies that mode's roles, re-derives layout |
 | `src/theme/colorMode.ts` | `ColorMode`, `DEFAULT_COLOR_MODE` (`hardware`) |
