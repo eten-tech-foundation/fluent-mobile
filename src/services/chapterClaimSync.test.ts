@@ -403,8 +403,45 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
     );
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(40, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(30);
-    // Does not depend on pulled assignee for rejected rows.
-    expect(mockGetChapterAssignmentById).not.toHaveBeenCalled();
+  });
+
+  it('resolves a claim-403 row without a conflict when the claimant already holds the chapter (#1041)', async () => {
+    mockGetRejectedChapterClaims.mockResolvedValue([
+      {
+        id: 33,
+        chapterAssignmentId: 43,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockGetChapterAssignmentById.mockResolvedValue({
+      id: 43,
+      assignedUserId: 9,
+    });
+
+    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
+      { conflicts: 0 },
+    );
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(33);
+  });
+
+  it('leaves a rejected row for the next pass when the assignment read fails', async () => {
+    mockGetRejectedChapterClaims.mockResolvedValue([
+      {
+        id: 34,
+        chapterAssignmentId: 44,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockGetChapterAssignmentById.mockRejectedValue(new Error('db'));
+
+    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
+      { conflicts: 0 },
+    );
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
 
   it('persists conflict for a claim-404 row after a PM-assign pull (assignee is someone else)', async () => {

@@ -152,7 +152,9 @@ export async function syncPendingChapterClaims(
  * the server and can clear a flag written earlier, so conflicts are persisted
  * here:
  * 1. Rows the claim POST rejected with 404 or 403 (PM assign, expired race window,
- *    still unassigned) always get `has_conflict` + queue resolve.
+ *    still unassigned) get `has_conflict` + queue resolve. When the pulled
+ *    assignee is the claimant (e.g. 403 because their own chapter is past
+ *    draft, #1041), the row is resolved without a conflict.
  * 2. Still-pending rows whose chapter is now assigned to someone else get
  *    `has_conflict` + queue resolve.
  */
@@ -164,6 +166,23 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
   const rejected = await getRejectedChapterClaims();
   for (const row of rejected) {
     if (row.userId !== userId) {
+      continue;
+    }
+    let rejectedAssignment;
+    try {
+      rejectedAssignment = await getChapterAssignmentById(
+        row.chapterAssignmentId,
+      );
+    } catch (error) {
+      log.error('Failed to read chapter assignment while reconciling claims', {
+        error,
+        chapterAssignmentId: row.chapterAssignmentId,
+      });
+      continue;
+    }
+    if (rejectedAssignment?.assignedUserId === userId) {
+      // The caller already holds the chapter: no rival, so no conflict.
+      await resolveChapterClaimQueueEntry(row.id);
       continue;
     }
     await setChapterAssignmentConflict(row.chapterAssignmentId, true);
