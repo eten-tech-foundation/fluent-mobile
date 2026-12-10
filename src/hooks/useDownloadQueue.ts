@@ -8,6 +8,7 @@ import {
   getResumableDownloadItems,
 } from '../db/repository';
 import type { WorkerSessionState } from '../services/downloadQueueWorker';
+import { getActiveDownloadUserId } from '../services/downloadQueueAccount';
 import { getSharedDownloadQueueWorker } from '../services/downloadQueueWorkerSingleton';
 import { getTransferTransportSnapshot } from '../services/connectivity';
 import { getUploadOverCellular } from '../services/userPreferences';
@@ -18,10 +19,7 @@ import {
   transportAllowsTransfer,
   type TransportGate,
 } from '../utils/transportPolicy';
-import {
-  getActiveUserId,
-  setPrepareOfflineDownloadStarted,
-} from '../services/storage';
+import { setPrepareOfflineDownloadStarted } from '../services/storage';
 
 /** Statuses that keep the Downloads section / hasDownloads true. */
 const ACTIVE_DOWNLOAD_STATUSES = new Set([
@@ -33,7 +31,8 @@ const ACTIVE_DOWNLOAD_STATUSES = new Set([
 
 export type DownloadTransferResult =
   | { ok: true }
-  | { ok: false; gate: TransportGate };
+  | { ok: false; gate: TransportGate }
+  | { ok: false; gate?: undefined };
 
 const log = logger.create('useDownloadQueue');
 
@@ -227,9 +226,20 @@ export function useDownloadQueue() {
       return;
     }
     const generation = ++refreshGenerationRef.current;
+    // Rows are read for the active account only; nobody signed in shows none (#1048).
+    const userId = getActiveDownloadUserId();
+    if (userId === null) {
+      setSnapshot(EMPTY_DOWNLOAD_SNAPSHOT);
+      setWorkerSessionState(worker.getState());
+      return;
+    }
     try {
-      const next = await getDownloadQueueSnapshot();
-      if (generation !== refreshGenerationRef.current) {
+      const next = await getDownloadQueueSnapshot(userId);
+      // Drop a read that raced an account switch so labels never leak across accounts.
+      if (
+        generation !== refreshGenerationRef.current ||
+        getActiveDownloadUserId() !== userId
+      ) {
         return;
       }
       setSnapshot(next);
@@ -275,7 +285,11 @@ export function useDownloadQueue() {
 
   const start = useCallback(
     async (items: DownloadQueueItem[]): Promise<DownloadTransferResult> => {
+      const userId = getActiveDownloadUserId();
       const transportSnapshot = await getTransferTransportSnapshot();
+      if (userId === null || getActiveDownloadUserId() !== userId) {
+        return { ok: false };
+      }
       const uploadOverCellular = getUploadOverCellular();
       const gate = transportAllowsTransfer(
         transferInputFromLinkSnapshot(transportSnapshot, uploadOverCellular),
@@ -292,28 +306,45 @@ export function useDownloadQueue() {
         return { ok: false, gate };
       }
 
-      const userId = getActiveUserId();
-      if (userId) {
-        // #39: mark each affected project as download-started so its
-        // re-surface prompt stops firing once a real download begins.
-        const projectIds = new Set(
-          items
-            .map(item => item.projectId)
-            .filter((id): id is number => id !== undefined),
-        );
-        for (const projectId of projectIds) {
-          setPrepareOfflineDownloadStarted(userId, projectId);
-        }
-      }
+      const ownItems = items.filter(item => item.userId === userId);
+      if (ownItems.length === 0) return { ok: false };
 
-      // Do not await the full queue — worker runs sequentially in the background
-      // so UI can refresh progress and expose pause/cancel while downloading.
-      void worker.start(items).finally(() => {
-        void refresh();
+      // Wait only for admission, not queue completion. The worker checks
+      // ownership again after any account-switch suspension.
+      const admitted = await new Promise<boolean>(resolve => {
+        void worker
+          .start(ownItems, batch => {
+            const projectIds = new Set(
+              batch
+                .map(item => item.projectId)
+                .filter((id): id is number => id !== undefined),
+            );
+            for (const projectId of projectIds) {
+              try {
+                setPrepareOfflineDownloadStarted(String(userId), projectId);
+              } catch (error) {
+                log.error('Could not record download admission', {
+                  error,
+                  projectId,
+                });
+              }
+            }
+            resolve(true);
+          })
+          .then(
+            () => resolve(false),
+            error => {
+              log.error('Download worker start failed', { error });
+              resolve(false);
+            },
+          )
+          .finally(() => {
+            void refresh();
+          });
       });
 
       await refresh();
-      return { ok: true };
+      return admitted ? { ok: true } : { ok: false };
     },
     [refresh, worker],
   );
@@ -324,7 +355,12 @@ export function useDownloadQueue() {
   }, [refresh, worker]);
 
   const resume = useCallback(async (): Promise<DownloadTransferResult> => {
+    const userId = getActiveDownloadUserId();
     const transportSnapshot = await getTransferTransportSnapshot();
+    if (userId === null || getActiveDownloadUserId() !== userId) {
+      return { ok: false };
+    }
+
     const uploadOverCellular = getUploadOverCellular();
     const gate = transportAllowsTransfer(
       transferInputFromLinkSnapshot(transportSnapshot, uploadOverCellular),
@@ -349,7 +385,13 @@ export function useDownloadQueue() {
       return { ok: true };
     }
 
-    const items = await getResumableDownloadItems(true);
+    const items = await getResumableDownloadItems(userId, true);
+    // Account may have switched while the query was in flight — discard A's
+    // rows rather than admitting them under B (#1048 / CodeRabbit Major).
+    if (getActiveDownloadUserId() !== userId) {
+      await refresh();
+      return { ok: false };
+    }
     void worker.start(items).finally(() => {
       void refresh();
     });

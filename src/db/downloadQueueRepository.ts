@@ -278,14 +278,15 @@ export async function markDownloadItemCancelled(
 /** Persist cancel for in-flight project rows when the worker lost its active handle. */
 export async function cancelProjectDownloadTransfers(
   projectId: number,
+  userId: number,
 ): Promise<void> {
   const db = getDatabase();
   const now = new Date().toISOString();
   const result = await db.execute(
     `UPDATE download_queue
      SET status = 'cancelled', updated_at = ?
-     WHERE project_id = ? AND status IN ('downloading', 'paused')`,
-    [now, projectId],
+     WHERE project_id = ? AND user_id = ? AND status IN ('downloading', 'paused')`,
+    [now, projectId, userId],
   );
   if ((result.rowsAffected ?? 0) > 0) {
     emitDownloadQueueChanged();
@@ -344,7 +345,15 @@ export async function markDownloadItemFailed(id: string): Promise<void> {
   }
 }
 
+/**
+ * Resumable rows for one account (#1048). Rows are always user-scoped so an
+ * account switch can never resume or label another account's downloads.
+ * Legacy rows with a NULL `user_id` belong to no account and are intentionally
+ * invisible here (enqueue always sets `user_id`, so only pre-attribution rows
+ * are affected).
+ */
 export async function getResumableDownloadItems(
+  userId: number,
   includeCancelled = false,
 ): Promise<DownloadQueueItem[]> {
   const db = getDatabase();
@@ -354,9 +363,9 @@ export async function getResumableDownloadItems(
   const placeholders = statuses.map(() => '?').join(', ');
   const result = await db.execute(
     `SELECT * FROM download_queue
-     WHERE status IN (${placeholders})
+     WHERE status IN (${placeholders}) AND user_id = ?
      ORDER BY queue_order ASC`,
-    statuses,
+    [...statuses, userId],
   );
   const rows = (result.rows ?? []) as unknown as DownloadQueueRow[];
   return rows.map(mapRow);
@@ -376,13 +385,17 @@ export async function deleteDownloadItem(id: string): Promise<void> {
  * Active + failed rows for Sync / Prepare Offline UI. Completed and cancelled
  * are omitted from `items` and from aggregate totals so cancelled work cannot
  * inflate remaining counts or keep the Downloads section visible (#147).
+ * Scoped to one account (#1048).
  */
-export async function getDownloadQueueSnapshot(): Promise<DownloadQueueSnapshot> {
+export async function getDownloadQueueSnapshot(
+  userId: number,
+): Promise<DownloadQueueSnapshot> {
   const db = getDatabase();
   const result = await db.execute(
     `SELECT * FROM download_queue
-     WHERE status NOT IN ('completed', 'cancelled')
+     WHERE status NOT IN ('completed', 'cancelled') AND user_id = ?
      ORDER BY queue_order ASC`,
+    [userId],
   );
   const rows = (result.rows ?? []) as unknown as DownloadQueueRow[];
   const items = rows.map(mapRow);
@@ -392,7 +405,8 @@ export async function getDownloadQueueSnapshot(): Promise<DownloadQueueSnapshot>
        COUNT(*) AS total,
        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
      FROM download_queue
-     WHERE status != 'cancelled'`,
+     WHERE status != 'cancelled' AND user_id = ?`,
+    [userId],
   );
   const counts = countResult.rows?.[0] as
     | { total: number; completed: number }

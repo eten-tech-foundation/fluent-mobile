@@ -438,7 +438,7 @@ export function usePrepareOfflineDownload({
       log.info('Prepare offline download resumed', { projectId });
       setForceIdle(false);
       const resumeResult = await resume();
-      if (!resumeResult.ok) {
+      if (!resumeResult.ok && resumeResult.gate) {
         setDownloadTransportError(messageForTransferGate(resumeResult.gate));
       }
     } finally {
@@ -464,8 +464,8 @@ export function usePrepareOfflineDownload({
     try {
       log.info('Prepare offline download cancelled', { projectId });
       await cancel();
-      if (projectId !== null) {
-        await cancelProjectDownloadTransfers(projectId);
+      if (projectId !== null && userId !== null) {
+        await cancelProjectDownloadTransfers(projectId, userId);
       }
       await refresh();
       userCancelledRef.current = true;
@@ -479,6 +479,7 @@ export function usePrepareOfflineDownload({
     refresh,
     releaseSessionAction,
     tryAcquireSessionAction,
+    userId,
   ]);
 
   const flushPendingSessionAction = useCallback(async () => {
@@ -603,9 +604,9 @@ export function usePrepareOfflineDownload({
 
       await refresh();
 
-      const projectItems = (await getResumableDownloadItems(true)).filter(
-        item => item.projectId === projectId,
-      );
+      const projectItems = (
+        await getResumableDownloadItems(userId, true)
+      ).filter(item => item.projectId === projectId);
 
       if (
         projectItems.length > 0 &&
@@ -616,11 +617,13 @@ export function usePrepareOfflineDownload({
         if (!startResult.ok) {
           setSessionStarted(false);
           setForceIdle(true);
-          if (projectId !== null) {
-            await cancelProjectDownloadTransfers(projectId);
+          if (startResult.gate) {
+            if (projectId !== null && userId !== null) {
+              await cancelProjectDownloadTransfers(projectId, userId);
+            }
+            setDownloadTransportError(messageForTransferGate(startResult.gate));
           }
           await refresh();
-          setDownloadTransportError(messageForTransferGate(startResult.gate));
         }
       }
     } finally {

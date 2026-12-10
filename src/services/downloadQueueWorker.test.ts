@@ -30,9 +30,24 @@ import {
 } from './downloadQueueWorker';
 import type { DownloadQueueItem } from '../types/download/types';
 import { resetFileSystemMock } from '../test/mocks/expo-file-system';
+import { filterDownloadItemsForActiveAccount } from './downloadQueueAccount';
 
 const flushMicrotasks = () =>
   new Promise<void>(resolve => setTimeout(resolve, 0));
+
+const mockSha256File = jest.fn();
+jest.mock('./fileSha256', () => ({
+  ...jest.requireActual('./fileSha256'),
+  sha256File: (...args: unknown[]) => mockSha256File(...args),
+}));
+
+// Pass-through by default so existing fixtures keep working. Individual
+// account-switch tests override the mock to simulate the active account.
+jest.mock('./downloadQueueAccount', () => ({
+  filterDownloadItemsForActiveAccount: jest.fn(
+    (items: DownloadQueueItem[]) => items,
+  ),
+}));
 
 const mockEnsureDownloadsDir = jest.fn().mockResolvedValue(undefined);
 const mockDownloadResourcePath = jest.fn(
@@ -163,6 +178,13 @@ describe('DownloadQueueWorker', () => {
   beforeEach(() => {
     resetFileSystemMock();
     jest.clearAllMocks();
+    jest
+      .mocked(filterDownloadItemsForActiveAccount)
+      .mockImplementation((items: DownloadQueueItem[]) => items);
+    mockSha256File.mockImplementation(
+      (...args: Parameters<typeof import('./fileSha256').sha256File>) =>
+        jest.requireActual('./fileSha256').sha256File(...args),
+    );
   });
 
   it('starts idle', () => {
@@ -899,12 +921,19 @@ describe('DownloadQueueWorker', () => {
         }) => void)
       | undefined;
 
+    let finishDownload!: () => void;
     jest
       .spyOn(FileSystem, 'createDownloadResumable')
       .mockImplementation((_url, dest, _opts, onProgress) => {
         capturedProgressCallback = onProgress;
         return {
-          downloadAsync: jest.fn().mockResolvedValue(ok(dest)),
+          downloadAsync: jest.fn().mockImplementation(async () => {
+            await new Promise<void>(resolve => {
+              finishDownload = resolve;
+            });
+            await FileSystem.writeAsStringAsync(dest, 'mock-bytes');
+            return ok(dest);
+          }),
           pauseAsync: jest.fn(),
           resumeAsync: jest.fn(),
         } as unknown as FileSystem.DownloadResumable;
@@ -924,6 +953,8 @@ describe('DownloadQueueWorker', () => {
     });
     expect(mockUpdateDownloadItemProgress).toHaveBeenCalledWith('item-1', 0.3);
 
+    expect(finishDownload).toBeDefined();
+    finishDownload();
     await startPromise;
   });
 
@@ -1289,6 +1320,798 @@ describe('DownloadQueueWorker', () => {
       }));
       await worker.cancel();
       expect(worker.getState()).toBe('idle');
+    });
+  });
+
+  describe('suspendForAccountSwitch (#1048)', () => {
+    const pauseState = {
+      url: 'https://example.com/x.mp3',
+      fileUri: 'file:///docs/downloads/1/item-1.mp3',
+      options: {},
+      resumeData: 'resume-token',
+    };
+
+    it('pauses the active transfer with resume data, never cancels, and returns to idle', async () => {
+      const pauseAsync = jest.fn().mockResolvedValue(pauseState);
+      spyResumable({
+        downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+        pauseAsync,
+      });
+      const resolver = jest
+        .fn()
+        .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+      const worker = new DownloadQueueWorker(resolver);
+      void worker.start([
+        makeItem({ userId: 7 }),
+        makeItem({ id: 'item-2', userId: 7 }),
+      ]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      await worker.suspendForAccountSwitch();
+
+      expect(pauseAsync).toHaveBeenCalledTimes(1);
+      expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+        'item-1',
+        expect.stringContaining('resume-token'),
+      );
+      expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+      expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+      expect(worker.getState()).toBe('idle');
+      // The queued sibling was dropped from memory, not from the DB.
+      expect(resolver).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the next account start immediately after the suspension', async () => {
+      spyResumable({
+        downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+      });
+      const resolver = jest
+        .fn()
+        .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+      const worker = new DownloadQueueWorker(resolver);
+      void worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+      await worker.suspendForAccountSwitch();
+
+      void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(worker.getState()).toBe('downloading');
+      expect(resolver).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 'b-1', userId: 8 }),
+        expect.anything(),
+      );
+    });
+
+    it('does not mark the previous account item completed when its download settles late', async () => {
+      let resolveDownload!: (value: ReturnType<typeof ok>) => void;
+      const pending = new Promise<ReturnType<typeof ok>>(resolve => {
+        resolveDownload = resolve;
+      });
+      const downloadAsync = jest.fn().mockReturnValue(pending);
+      spyResumable({
+        downloadAsync,
+        pauseAsync: jest.fn().mockResolvedValue(pauseState),
+      });
+      const resolver = jest
+        .fn()
+        .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+      const worker = new DownloadQueueWorker(resolver);
+      const startPromise = worker.start([
+        makeItem({ userId: 7 }),
+        makeItem({ id: 'item-2', userId: 7 }),
+      ]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(downloadAsync).toHaveBeenCalledTimes(1);
+      await worker.suspendForAccountSwitch();
+      expect(worker.getState()).toBe('idle');
+
+      const path = 'file:///docs/downloads/1/item-1.mp3';
+      await FileSystem.writeAsStringAsync(path, 'valid-file');
+      resolveDownload(ok(path));
+      await startPromise;
+      await flushMicrotasks();
+
+      expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+      expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+      // The late completion must not advance into the old account's queue.
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(worker.getState()).toBe('idle');
+    });
+
+    it('does not fail the item when the transfer rejects after suspension', async () => {
+      let rejectDownload!: (error: Error) => void;
+      const pending = new Promise<ReturnType<typeof ok>>((_resolve, reject) => {
+        rejectDownload = reject;
+      });
+      spyResumable({
+        downloadAsync: jest.fn().mockReturnValue(pending),
+        pauseAsync: jest.fn().mockResolvedValue(pauseState),
+      });
+      const worker = new DownloadQueueWorker(async () => ({
+        url: 'https://example.com/x.mp3',
+        ext: 'mp3',
+      }));
+      const startPromise = worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      await worker.suspendForAccountSwitch();
+      rejectDownload(new Error('paused'));
+      await startPromise;
+
+      expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+      expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+    });
+
+    it('returns an interrupted inline download to a resumable state', async () => {
+      let beginWrite!: () => void;
+      let finishWrite!: () => void;
+      const began = new Promise<void>(resolve => {
+        beginWrite = resolve;
+      });
+      const write = jest
+        .spyOn(FileSystem, 'writeAsStringAsync')
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              finishWrite = resolve;
+              beginWrite();
+            }),
+        );
+      try {
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+        const running = worker.start([
+          makeItem({
+            userId: 7,
+            kind: 'text',
+            serializedContent: '{}',
+          }),
+        ]);
+        await began;
+        expect(mockMarkDownloadItemDownloading).toHaveBeenCalledWith('item-1');
+        await worker.suspendForAccountSwitch();
+        expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+          'item-1',
+          undefined,
+        );
+        finishWrite();
+        await running;
+        expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    it.each([true, false])(
+      'ignores an old transfer error after a switch (transport allowed: %s)',
+      async canTransfer => {
+        let releaseTransport!: (value: boolean) => void;
+        let beginTransport!: () => void;
+        const transportRecheck = new Promise<void>(resolve => {
+          beginTransport = resolve;
+        });
+        const transport = jest
+          .fn()
+          .mockResolvedValue(true)
+          .mockResolvedValueOnce(true)
+          .mockImplementationOnce(
+            () =>
+              new Promise<boolean>(resolve => {
+                releaseTransport = resolve;
+                beginTransport();
+              }),
+          );
+        const downloadAsync = jest
+          .fn()
+          .mockRejectedValueOnce(new Error('old download'))
+          .mockImplementation(() => new Promise(() => {}));
+        spyResumable({ downloadAsync });
+        const worker = new DownloadQueueWorker(
+          async () => ({
+            url: 'https://example.com/x.mp3',
+            ext: 'mp3',
+          }),
+          transport,
+        );
+        const old = worker.start([makeItem({ userId: 7 })]);
+        await transportRecheck;
+        await worker.suspendForAccountSwitch();
+        void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        expect(downloadAsync).toHaveBeenCalledTimes(2);
+        releaseTransport(canTransfer);
+        await old;
+        expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+        expect(worker.getState()).toBe('downloading');
+        await worker.suspendForAccountSwitch();
+        expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+          'b-1',
+          expect.any(String),
+        );
+      },
+    );
+
+    it('does not let a late pause overwrite the same item after it restarts', async () => {
+      let finishPause!: (value: typeof pauseState) => void;
+      const pauseAsync = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finishPause = resolve;
+            }),
+        )
+        .mockResolvedValue(pauseState);
+      const downloadAsync = jest
+        .fn()
+        .mockImplementation(() => new Promise(() => {}));
+      spyResumable({ pauseAsync, downloadAsync });
+      const worker = new DownloadQueueWorker(async () => ({
+        url: 'https://example.com/x.mp3',
+        ext: 'mp3',
+      }));
+      void worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      const oldPause = worker.pause();
+      expect(pauseAsync).toHaveBeenCalledTimes(1);
+      await worker.suspendForAccountSwitch();
+      void worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      expect(downloadAsync).toHaveBeenCalledTimes(2);
+      const writes = mockMarkDownloadItemPaused.mock.calls.length;
+      finishPause(pauseState);
+      await oldPause;
+      expect(mockMarkDownloadItemPaused).toHaveBeenCalledTimes(writes);
+      expect(worker.getState()).toBe('downloading');
+    });
+
+    it('retries a failed pause write with the new native token', async () => {
+      spyResumable({
+        pauseAsync: jest.fn().mockResolvedValue(pauseState),
+        downloadAsync: jest
+          .fn()
+          .mockImplementation(() => new Promise(() => {})),
+      });
+      const worker = new DownloadQueueWorker(async () => ({
+        url: 'https://example.com/x.mp3',
+        ext: 'mp3',
+      }));
+      void worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      mockMarkDownloadItemPaused.mockRejectedValueOnce(new Error('db locked'));
+      await worker.suspendForAccountSwitch();
+      const token = expect.stringContaining('resume-token');
+      expect(mockMarkDownloadItemPaused).toHaveBeenNthCalledWith(
+        1,
+        'item-1',
+        token,
+      );
+      expect(mockMarkDownloadItemPaused).toHaveBeenNthCalledWith(
+        2,
+        'item-1',
+        token,
+      );
+      expect(worker.hasInterruptedPause('item-1')).toBe(false);
+    });
+
+    describe('late completion after suspension', () => {
+      const flushMany = async () => {
+        for (let i = 0; i < 6; i++) {
+          await flushMicrotasks();
+        }
+      };
+
+      it('does not complete or advance when suspended while handleItemComplete awaits the file stat', async () => {
+        spyResumable();
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        let releaseStat!: (value: FileSystem.FileInfo) => void;
+        const stat = jest.spyOn(FileSystem, 'getInfoAsync').mockReturnValue(
+          new Promise(resolve => {
+            releaseStat = resolve;
+          }),
+        );
+        const worker = new DownloadQueueWorker(resolver);
+        const running = worker.start([
+          makeItem({ userId: 7 }),
+          makeItem({ id: 'item-2', userId: 7 }),
+        ]);
+        await flushMany();
+        // Transfer finished; handleItemComplete is parked on the stat.
+        expect(stat).toHaveBeenCalled();
+        expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+
+        await worker.suspendForAccountSwitch();
+        releaseStat({
+          exists: true,
+          isDirectory: false,
+          size: 10,
+          uri: 'file:///a',
+          modificationTime: 1,
+        });
+        await running;
+        await flushMany();
+        stat.mockRestore();
+
+        expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+        expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+        // The old queue's second item never started.
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+
+      it('does not clear the next account’s transfer when the old completion write returns', async () => {
+        let finishWrite!: () => void;
+        let beginWrite!: () => void;
+        const began = new Promise<void>(resolve => {
+          beginWrite = resolve;
+        });
+        mockMarkDownloadItemCompleted.mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              finishWrite = resolve;
+              beginWrite();
+            }),
+        );
+        const original = jest.spyOn(FileSystem, 'createDownloadResumable');
+        spyResumable();
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+        const runningA = worker.start([makeItem({ userId: 7 })]);
+        await began;
+        await worker.suspendForAccountSwitch();
+        original.mockImplementation(
+          (_url, dest) =>
+            ({
+              downloadAsync: jest
+                .fn()
+                .mockImplementation(() => new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValue({ ...pauseState, fileUri: dest }),
+            } as unknown as FileSystem.DownloadResumable),
+        );
+        void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        expect(mockMarkDownloadItemDownloading).toHaveBeenLastCalledWith('b-1');
+
+        finishWrite();
+        await runningA;
+        await worker.suspendForAccountSwitch();
+        expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+          'b-1',
+          expect.any(String),
+        );
+      });
+
+      it('does not complete when suspended while the draft content hash is being verified', async () => {
+        spyResumable();
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.m4a', ext: 'm4a' });
+        let releaseHash!: (value: string) => void;
+        mockSha256File.mockReturnValue(
+          new Promise<string>(resolve => {
+            releaseHash = resolve;
+          }),
+        );
+        const worker = new DownloadQueueWorker(resolver);
+        const running = worker.start([
+          makeItem({
+            kind: 'audio',
+            userId: 7,
+            serializedContent: JSON.stringify({
+              expectedContentHash: 'a'.repeat(64),
+            }),
+          }),
+          makeItem({ id: 'item-2', kind: 'audio', userId: 7 }),
+        ]);
+        await flushMany();
+        expect(mockSha256File).toHaveBeenCalled();
+
+        await worker.suspendForAccountSwitch();
+        // Hash matches: without the fence this would publish the row.
+        releaseHash('a'.repeat(64));
+        await running;
+        await flushMany();
+
+        expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+        expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+    });
+
+    describe('suspend barrier and session generation', () => {
+      beforeEach(() => {
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) => items);
+      });
+
+      it('start() waits for an in-flight suspension instead of starting mid-suspend', async () => {
+        let releasePause!: (value: unknown) => void;
+        const pauseAsync = jest.fn().mockReturnValue(
+          new Promise(resolve => {
+            releasePause = resolve;
+          }),
+        );
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync,
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        const nextStart = worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        // Still suspending: the next account has not been claimed yet.
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).not.toBe('downloading');
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenCalledTimes(2);
+        expect(resolver).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'b-1', userId: 8 }),
+          expect.anything(),
+        );
+        expect(worker.getState()).toBe('downloading');
+        void nextStart;
+      });
+
+      it('start() revalidates the batch owner after the suspension barrier', async () => {
+        let releasePause!: (value: unknown) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise(resolve => {
+              releasePause = resolve;
+            }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        // B's start races the pause; before the barrier lifts the user is on C.
+        const staleStart = worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) =>
+            items.filter(item => item.userId === 9),
+          );
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await staleStart;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+
+      it('enqueueAdditional during a suspension is applied after it settles', async () => {
+        let releasePause!: (value: unknown) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise(resolve => {
+              releasePause = resolve;
+            }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        worker.enqueueAdditional([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        expect(resolver).toHaveBeenCalledTimes(1);
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'b-1' }),
+          expect.anything(),
+        );
+        expect(worker.getState()).toBe('downloading');
+      });
+
+      it('enqueueAdditional rechecks the owner before applying a deferred batch', async () => {
+        let releasePause!: (value: unknown) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise(resolve => {
+              releasePause = resolve;
+            }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        worker.enqueueAdditional([makeItem({ id: 'a-scripture', userId: 7 })]);
+        await flushMicrotasks();
+        // Owner A is no longer active when the deferred batch applies.
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) =>
+            items.filter(item => item.userId === 8),
+          );
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+
+      it('a stale resolver continuation cannot drive or idle the next account session', async () => {
+        let releaseOld!: (value: { url: string; ext: string }) => void;
+        const oldPending = new Promise<{ url: string; ext: string }>(
+          resolve => {
+            releaseOld = resolve;
+          },
+        );
+        const resolver = jest.fn(async (item: DownloadQueueItem) =>
+          item.id === 'a-1'
+            ? oldPending
+            : { url: 'https://example.com/x.mp3', ext: 'mp3' },
+        );
+        const create = spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+        });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([
+          makeItem({ id: 'a-1', userId: 7 }),
+          makeItem({ id: 'a-2', userId: 7 }),
+        ]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(resolver).toHaveBeenCalledTimes(1);
+
+        // Suspend while the old account's URL is still resolving, then the
+        // next account starts right away.
+        await worker.suspendForAccountSwitch();
+        void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(resolver).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'b-1' }),
+          expect.anything(),
+        );
+
+        releaseOld({ url: 'https://example.com/old.mp3', ext: 'mp3' });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        // Only the new account's item is resolved/transferring; the stale
+        // continuation neither idled the worker nor touched a-2.
+        expect(resolver.mock.calls.map(call => call[0].id)).toEqual([
+          'a-1',
+          'b-1',
+        ]);
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('downloading');
+        expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+        expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+        expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+      });
+
+      it('a pause() still awaiting pauseAsync when the account switches cannot wedge the worker back to downloading', async () => {
+        let releasePause!: (value: unknown) => void;
+        const pauseAsync = jest.fn().mockReturnValue(
+          new Promise(resolve => {
+            releasePause = resolve;
+          }),
+        );
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync,
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const pausing = worker.pause('user');
+        await flushMicrotasks();
+        await worker.suspendForAccountSwitch();
+        expect(worker.getState()).toBe('idle');
+
+        releasePause({
+          url: 'https://example.com/x.mp3',
+          fileUri: 'file:///docs/downloads/1/item-1.mp3',
+          options: {},
+          resumeData: 'late-resume',
+        });
+        await pausing;
+
+        expect(worker.getState()).toBe('idle');
+        expect(worker.getPauseReason()).toBeNull();
+        // The late resume data still reaches the previous account's row.
+        expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+          'item-1',
+          expect.stringContaining('late-resume'),
+        );
+        expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+
+        // The next account can start cleanly.
+        void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(worker.getState()).toBe('downloading');
+      });
+
+      it('a pauseAsync that rejects after the account switch does not restore the downloading state', async () => {
+        let rejectPause!: (error: Error) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise((_resolve, reject) => {
+              rejectPause = reject;
+            }),
+          ),
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const pausing = worker.pause();
+        await flushMicrotasks();
+        await worker.suspendForAccountSwitch();
+        rejectPause(new Error('native pause failed'));
+        await pausing;
+
+        expect(worker.getState()).toBe('idle');
+        expect(worker.getPauseReason()).toBeNull();
+      });
+
+      it('suspendForAccountSwitch never rejects when persisting the pause fails', async () => {
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        mockMarkDownloadItemPaused.mockRejectedValue(new Error('db locked'));
+
+        await expect(worker.suspendForAccountSwitch()).resolves.toBeUndefined();
+
+        mockMarkDownloadItemPaused.mockResolvedValue(undefined);
+        expect(worker.getState()).toBe('idle');
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+        // Barrier released: the next account can start.
+        void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(worker.getState()).toBe('downloading');
+      });
+
+      it('remembers a user pause across the switch so auto-resume can skip it', async () => {
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+        void worker.start([
+          makeItem({ userId: 7 }),
+          makeItem({ id: 'item-2', userId: 7 }),
+        ]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await worker.pause('user');
+
+        await worker.suspendForAccountSwitch();
+
+        expect(worker.isUserPausedItem('item-1')).toBe(true);
+        expect(worker.isUserPausedItem('item-2')).toBe(true);
+        expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+
+        // A manual start that includes the item clears the mark.
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        expect(worker.isUserPausedItem('item-1')).toBe(false);
+        expect(worker.isUserPausedItem('item-2')).toBe(true);
+      });
+    });
+
+    it('reuses saved pause state when already paused (no second pauseAsync)', async () => {
+      const pauseAsync = jest.fn().mockResolvedValue(pauseState);
+      spyResumable({
+        downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+        pauseAsync,
+      });
+      const worker = new DownloadQueueWorker(async () => ({
+        url: 'https://example.com/x.mp3',
+        ext: 'mp3',
+      }));
+      void worker.start([makeItem({ userId: 7 })]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+      await worker.pause();
+
+      await worker.suspendForAccountSwitch();
+
+      expect(pauseAsync).toHaveBeenCalledTimes(1);
+      expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+        'item-1',
+        expect.stringContaining('resume-token'),
+      );
+      expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+      expect(worker.getState()).toBe('idle');
+    });
+
+    it('is a no-op on an idle worker', async () => {
+      const worker = new DownloadQueueWorker(async () => ({
+        url: 'https://example.com/x.mp3',
+        ext: 'mp3',
+      }));
+
+      await worker.suspendForAccountSwitch();
+
+      expect(worker.getState()).toBe('idle');
+      expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
     });
   });
 

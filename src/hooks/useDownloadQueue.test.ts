@@ -1,12 +1,29 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native';
-import { getDownloadQueueSnapshot } from '../db/repository';
+import {
+  getDownloadQueueSnapshot,
+  getResumableDownloadItems,
+} from '../db/repository';
+import {
+  getActiveUserId,
+  setPrepareOfflineDownloadStarted,
+} from '../services/storage';
 import { getTransferTransportSnapshot } from '../services/connectivity';
 import { getSharedDownloadQueueWorker } from '../services/downloadQueueWorkerSingleton';
 import { getUploadOverCellular } from '../services/userPreferences';
 import { emitDownloadQueueChanged } from '../utils/downloadQueueEvents';
 import { useDownloadQueue } from './useDownloadQueue';
+import type { DownloadQueueItem } from '../types/download/types';
 
-const mockWorkerStart = jest.fn();
+const mockWorkerStart = jest.fn<
+  Promise<void>,
+  [DownloadQueueItem[], ((items: readonly DownloadQueueItem[]) => void)?]
+>();
+const admitWorkerStart = async (
+  items: DownloadQueueItem[],
+  onAdmitted?: (items: readonly DownloadQueueItem[]) => void,
+) => {
+  if (items.length) onAdmitted?.(items);
+};
 const mockWorkerResume = jest.fn();
 const mockWorkerCancel = jest.fn();
 const mockGetState = jest.fn();
@@ -64,12 +81,13 @@ const queuedItem = {
   progress: 0,
   status: 'queued' as const,
   projectId: 1,
+  userId: 1,
 };
 
 describe('useDownloadQueue transport gate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockWorkerStart.mockResolvedValue(undefined);
+    mockWorkerStart.mockImplementation(admitWorkerStart);
     mockWorkerResume.mockResolvedValue(undefined);
     mockGetState.mockReturnValue('idle');
     mockWorkerCancel.mockResolvedValue(undefined);
@@ -172,7 +190,10 @@ describe('useDownloadQueue transport gate', () => {
       await result.current.start([queuedItem]);
     });
 
-    expect(mockWorkerStart).toHaveBeenCalledWith([queuedItem]);
+    expect(mockWorkerStart).toHaveBeenCalledWith(
+      [queuedItem],
+      expect.any(Function),
+    );
   });
 
   it('resumes queued items on cellular when the toggle is on', async () => {
@@ -207,14 +228,17 @@ describe('useDownloadQueue transport gate', () => {
       await result.current.start([queuedItem]);
     });
 
-    expect(mockWorkerStart).toHaveBeenCalledWith([queuedItem]);
+    expect(mockWorkerStart).toHaveBeenCalledWith(
+      [queuedItem],
+      expect.any(Function),
+    );
   });
 });
 
 describe('useDownloadQueue idle discovery and active flags (#147)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockWorkerStart.mockResolvedValue(undefined);
+    mockWorkerStart.mockImplementation(admitWorkerStart);
     mockWorkerResume.mockResolvedValue(undefined);
     mockWorkerCancel.mockResolvedValue(undefined);
     mockGetState.mockReturnValue('idle');
@@ -346,5 +370,232 @@ describe('useDownloadQueue idle discovery and active flags (#147)', () => {
     await waitFor(() => {
       expect(result.current.hasDownloads).toBe(false);
     });
+  });
+});
+
+describe('useDownloadQueue account scoping (#1048)', () => {
+  const emptySnapshot = {
+    items: [],
+    completedCount: 0,
+    totalCount: 0,
+    aggregateProgress: 0,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getActiveUserId as jest.Mock).mockReturnValue('1');
+    mockWorkerStart.mockImplementation(admitWorkerStart);
+    mockGetState.mockReturnValue('idle');
+    (getSharedDownloadQueueWorker as jest.Mock).mockReturnValue({
+      getState: mockGetState,
+      start: mockWorkerStart,
+      resume: mockWorkerResume,
+      pause: jest.fn(),
+      cancel: mockWorkerCancel,
+    });
+    (getUploadOverCellular as jest.Mock).mockReturnValue(false);
+    (getTransferTransportSnapshot as jest.Mock).mockResolvedValue({
+      isLinkOnline: true,
+      isWifi: true,
+      isCellular: false,
+      connectionType: 'wifi',
+    });
+    (getDownloadQueueSnapshot as jest.Mock).mockResolvedValue(emptySnapshot);
+  });
+
+  afterAll(() => {
+    (getActiveUserId as jest.Mock).mockReturnValue('1');
+  });
+
+  it('reads the snapshot for the active account', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('42');
+
+    await renderHook(() => useDownloadQueue());
+
+    await waitFor(() => {
+      expect(getDownloadQueueSnapshot).toHaveBeenCalledWith(42);
+    });
+  });
+
+  it('shows an empty queue and skips the read when nobody is signed in', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('');
+
+    const { result } = await renderHook(() => useDownloadQueue());
+
+    await waitFor(() => {
+      expect(result.current.hasDownloads).toBe(false);
+    });
+    expect(getDownloadQueueSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('manual resume reads resumable rows for the active account only', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('42');
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    await act(async () => {
+      await result.current.resume();
+    });
+
+    expect(getResumableDownloadItems).toHaveBeenCalledWith(42, true);
+    expect(mockWorkerStart).toHaveBeenCalled();
+  });
+
+  it('discards a resume query that raced an account switch', async () => {
+    let resolveResumable!: (value: unknown) => void;
+    (getActiveUserId as jest.Mock).mockReturnValue('7');
+    (getResumableDownloadItems as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveResumable = resolve;
+        }),
+    );
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    let resumePromise!: Promise<unknown>;
+    await act(async () => {
+      resumePromise = result.current.resume();
+    });
+
+    await waitFor(() =>
+      expect(getResumableDownloadItems).toHaveBeenCalledWith(7, true),
+    );
+    (getActiveUserId as jest.Mock).mockReturnValue('8');
+    resolveResumable([{ ...queuedItem, id: 'a-1', userId: 7 }]);
+    await act(async () => {
+      await resumePromise;
+    });
+
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+
+  it.each(['idle', 'paused'])(
+    'ignores a %s Resume after the initiating account switches during transport lookup',
+    async state => {
+      (getActiveUserId as jest.Mock).mockReturnValue('7');
+      mockGetState.mockReturnValue(state);
+      let release!: () => void;
+      const { result } = await renderHook(() => useDownloadQueue());
+      (getTransferTransportSnapshot as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = () =>
+              resolve({
+                isLinkOnline: true,
+                isWifi: true,
+                isCellular: false,
+                connectionType: 'wifi',
+              });
+          }),
+      );
+      let pending!: ReturnType<typeof result.current.resume>;
+      await act(() => {
+        pending = result.current.resume();
+      });
+      expect(release).toBeDefined();
+      (getActiveUserId as jest.Mock).mockReturnValue('8');
+      await act(async () => {
+        release();
+        expect(await pending).toEqual({ ok: false });
+      });
+      expect(getResumableDownloadItems).not.toHaveBeenCalled();
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+      expect(mockWorkerResume).not.toHaveBeenCalled();
+    },
+  );
+
+  it('marks Prepare Offline only when the worker actually admits the batch', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('1');
+    mockWorkerStart.mockResolvedValueOnce(undefined);
+    const { result } = await renderHook(() => useDownloadQueue());
+
+    await act(async () => {
+      expect(await result.current.start([queuedItem])).toEqual({ ok: false });
+    });
+    expect(setPrepareOfflineDownloadStarted).not.toHaveBeenCalled();
+
+    let release!: () => void;
+    mockWorkerStart.mockImplementationOnce((items, onAdmitted) => {
+      onAdmitted?.(items);
+      return new Promise(resolve => {
+        release = resolve;
+      });
+    });
+    await act(async () => {
+      expect(await result.current.start([queuedItem])).toEqual({ ok: true });
+    });
+    expect(setPrepareOfflineDownloadStarted).toHaveBeenCalledWith('1', 1);
+    await act(() => release());
+  });
+
+  it('start never hands another account rows to the worker', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('2');
+    const mine = { ...queuedItem, id: 'mine', userId: 2 };
+    const theirs = { ...queuedItem, id: 'theirs', userId: 1 };
+    const legacy = { ...queuedItem, id: 'legacy', userId: undefined };
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    await act(async () => {
+      await result.current.start([theirs, legacy, mine]);
+    });
+
+    expect(mockWorkerStart).toHaveBeenCalledWith([mine], expect.any(Function));
+  });
+
+  it('does not mark Prepare Offline started for a foreign-only batch', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('2');
+    const theirs = { ...queuedItem, id: 'theirs', userId: 1, projectId: 99 };
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    await act(async () => {
+      await result.current.start([theirs]);
+    });
+
+    expect(setPrepareOfflineDownloadStarted).not.toHaveBeenCalled();
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+
+  it('drops a snapshot read that raced an account switch and shows the new account after the queue-changed event', async () => {
+    let resolveFirst: (value: unknown) => void = () => undefined;
+    (getDownloadQueueSnapshot as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    await waitFor(() => {
+      expect(getDownloadQueueSnapshot).toHaveBeenCalledWith(1);
+    });
+
+    // Account 2 becomes active while account 1's read is still in flight.
+    (getActiveUserId as jest.Mock).mockReturnValue('2');
+    resolveFirst({
+      items: [{ ...queuedItem, id: 'a-1', label: 'Account 1 label' }],
+      completedCount: 0,
+      totalCount: 1,
+      aggregateProgress: 0,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.snapshot.items).toEqual([]);
+
+    (getDownloadQueueSnapshot as jest.Mock).mockResolvedValue({
+      items: [{ ...queuedItem, id: 'b-1', label: 'Account 2 label' }],
+      completedCount: 0,
+      totalCount: 1,
+      aggregateProgress: 0,
+    });
+    await act(async () => {
+      emitDownloadQueueChanged();
+    });
+
+    await waitFor(() => {
+      expect(result.current.snapshot.items.map(item => item.label)).toEqual([
+        'Account 2 label',
+      ]);
+    });
+    expect(getDownloadQueueSnapshot).toHaveBeenLastCalledWith(2);
   });
 });
