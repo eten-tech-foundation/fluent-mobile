@@ -3,7 +3,10 @@ import {
   getDownloadQueueSnapshot,
   getResumableDownloadItems,
 } from '../db/repository';
-import { getActiveUserId } from '../services/storage';
+import {
+  getActiveUserId,
+  setPrepareOfflineDownloadStarted,
+} from '../services/storage';
 import { getTransferTransportSnapshot } from '../services/connectivity';
 import { getSharedDownloadQueueWorker } from '../services/downloadQueueWorkerSingleton';
 import { getUploadOverCellular } from '../services/userPreferences';
@@ -421,6 +424,31 @@ describe('useDownloadQueue account scoping (#1048)', () => {
     expect(mockWorkerStart).toHaveBeenCalled();
   });
 
+  it('discards a resume query that raced an account switch', async () => {
+    let resolveResumable: (value: unknown) => void = () => undefined;
+    (getActiveUserId as jest.Mock).mockReturnValue('7');
+    (getResumableDownloadItems as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveResumable = resolve;
+        }),
+    );
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    let resumePromise!: Promise<unknown>;
+    await act(async () => {
+      resumePromise = result.current.resume();
+    });
+
+    (getActiveUserId as jest.Mock).mockReturnValue('8');
+    resolveResumable([{ ...queuedItem, id: 'a-1', userId: 7 }]);
+    await act(async () => {
+      await resumePromise;
+    });
+
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+
   it('start never hands another account rows to the worker', async () => {
     (getActiveUserId as jest.Mock).mockReturnValue('2');
     const mine = { ...queuedItem, id: 'mine', userId: 2 };
@@ -433,6 +461,19 @@ describe('useDownloadQueue account scoping (#1048)', () => {
     });
 
     expect(mockWorkerStart).toHaveBeenCalledWith([mine]);
+  });
+
+  it('does not mark Prepare Offline started for a foreign-only batch', async () => {
+    (getActiveUserId as jest.Mock).mockReturnValue('2');
+    const theirs = { ...queuedItem, id: 'theirs', userId: 1, projectId: 99 };
+
+    const { result } = await renderHook(() => useDownloadQueue());
+    await act(async () => {
+      await result.current.start([theirs]);
+    });
+
+    expect(setPrepareOfflineDownloadStarted).not.toHaveBeenCalled();
+    expect(mockWorkerStart).toHaveBeenCalledWith([]);
   });
 
   it('drops a snapshot read that raced an account switch and shows the new account after the queue-changed event', async () => {

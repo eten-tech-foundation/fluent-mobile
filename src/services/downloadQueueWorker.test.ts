@@ -30,6 +30,7 @@ import {
 } from './downloadQueueWorker';
 import type { DownloadQueueItem } from '../types/download/types';
 import { resetFileSystemMock } from '../test/mocks/expo-file-system';
+import { filterDownloadItemsForActiveAccount } from './downloadQueueAccount';
 
 const flushMicrotasks = () =>
   new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -38,6 +39,14 @@ const mockSha256File = jest.fn();
 jest.mock('./fileSha256', () => ({
   ...jest.requireActual('./fileSha256'),
   sha256File: (...args: unknown[]) => mockSha256File(...args),
+}));
+
+// Pass-through by default so existing fixtures keep working. Individual
+// account-switch tests override the mock to simulate the active account.
+jest.mock('./downloadQueueAccount', () => ({
+  filterDownloadItemsForActiveAccount: jest.fn(
+    (items: DownloadQueueItem[]) => items,
+  ),
 }));
 
 const mockEnsureDownloadsDir = jest.fn().mockResolvedValue(undefined);
@@ -169,6 +178,9 @@ describe('DownloadQueueWorker', () => {
   beforeEach(() => {
     resetFileSystemMock();
     jest.clearAllMocks();
+    jest
+      .mocked(filterDownloadItemsForActiveAccount)
+      .mockImplementation((items: DownloadQueueItem[]) => items);
     mockSha256File.mockImplementation(
       (...args: Parameters<typeof import('./fileSha256').sha256File>) =>
         jest.requireActual('./fileSha256').sha256File(...args),
@@ -1509,6 +1521,12 @@ describe('DownloadQueueWorker', () => {
     });
 
     describe('suspend barrier and session generation', () => {
+      beforeEach(() => {
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) => items);
+      });
+
       it('start() waits for an in-flight suspension instead of starting mid-suspend', async () => {
         let releasePause!: (value: unknown) => void;
         const pauseAsync = jest.fn().mockReturnValue(
@@ -1550,6 +1568,44 @@ describe('DownloadQueueWorker', () => {
         void nextStart;
       });
 
+      it('start() revalidates the batch owner after the suspension barrier', async () => {
+        let releasePause!: (value: unknown) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise(resolve => {
+              releasePause = resolve;
+            }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        // B's start races the pause; before the barrier lifts the user is on C.
+        const staleStart = worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+        await flushMicrotasks();
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) =>
+            items.filter(item => item.userId === 9),
+          );
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await staleStart;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+
       it('enqueueAdditional during a suspension is applied after it settles', async () => {
         let releasePause!: (value: unknown) => void;
         spyResumable({
@@ -1583,6 +1639,43 @@ describe('DownloadQueueWorker', () => {
           expect.anything(),
         );
         expect(worker.getState()).toBe('downloading');
+      });
+
+      it('enqueueAdditional rechecks the owner before applying a deferred batch', async () => {
+        let releasePause!: (value: unknown) => void;
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockReturnValue(
+            new Promise(resolve => {
+              releasePause = resolve;
+            }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const suspending = worker.suspendForAccountSwitch();
+        worker.enqueueAdditional([makeItem({ id: 'a-scripture', userId: 7 })]);
+        await flushMicrotasks();
+        // Owner A is no longer active when the deferred batch applies.
+        jest
+          .mocked(filterDownloadItemsForActiveAccount)
+          .mockImplementation((items: DownloadQueueItem[]) =>
+            items.filter(item => item.userId === 8),
+          );
+
+        releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
       });
 
       it('a stale resolver continuation cannot drive or idle the next account session', async () => {

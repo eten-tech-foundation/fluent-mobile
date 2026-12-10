@@ -17,6 +17,7 @@ import {
 } from './downloadResultValidation';
 import { isSha256Hex, sha256File } from './fileSha256';
 import { DRAFT_DOWNLOAD_RESOURCE_NAME } from './draftDownloadIds';
+import { filterDownloadItemsForActiveAccount } from './downloadQueueAccount';
 
 const log = logger.create('DownloadQueueWorker');
 
@@ -204,12 +205,21 @@ export class DownloadQueueWorker {
     while (this.suspending) {
       await this.suspending;
     }
+    // Revalidate after the barrier: a later switch can reuse the same
+    // suspension generation, so generation fencing alone is not enough.
+    const admitted = filterDownloadItemsForActiveAccount(items);
+    if (admitted.length === 0) {
+      log.info('start() rejected — no items for the active account', {
+        requested: items.length,
+      });
+      return;
+    }
     if (this.state === 'downloading' || this.state === 'paused') {
       log.info('start() called while downloading or paused; ignoring');
       return;
     }
-    this.queue = [...items];
-    for (const item of items) {
+    this.queue = [...admitted];
+    for (const item of admitted) {
       this.userPausedItemIds.delete(item.id);
     }
     this.pauseReason = null;
@@ -227,13 +237,25 @@ export class DownloadQueueWorker {
     if (items.length === 0) return;
 
     if (this.suspending) {
-      // Same barrier as start(): apply once the switch has settled.
+      // Same barrier as start(): apply once the switch has settled, then
+      // recheck ownership so a deferred previous-account batch cannot join B.
       void this.suspending.then(() => this.enqueueAdditional(items));
       return;
     }
 
+    // Leave mismatched rows queued in SQLite for their owner; only the
+    // active account's batch may enter the in-memory worker.
+    const admitted = filterDownloadItemsForActiveAccount(items);
+    if (admitted.length === 0) {
+      log.info(
+        'enqueueAdditional() skipped — no items for the active account',
+        { requested: items.length },
+      );
+      return;
+    }
+
     if (this.state === 'idle' || this.state === 'cancelled') {
-      void this.start(items);
+      void this.start(admitted);
       return;
     }
 
@@ -246,7 +268,7 @@ export class DownloadQueueWorker {
     if (this.resolving && !this.resolving.cancelled) {
       known.add(this.resolving.itemId);
     }
-    const fresh = items.filter(item => !known.has(item.id));
+    const fresh = admitted.filter(item => !known.has(item.id));
     if (fresh.length === 0) return;
     this.queue.push(...fresh);
     log.info('Appended items to active download queue', {

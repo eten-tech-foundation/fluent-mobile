@@ -304,12 +304,20 @@ export function useDownloadQueue() {
         return { ok: false, gate };
       }
 
+      // Another account's rows never start under the active account (#1048).
+      const activeUserId = getActiveDownloadUserId();
+      const ownItems = items.filter(
+        item => activeUserId !== null && item.userId === activeUserId,
+      );
+
       const userId = getActiveUserId();
-      if (userId) {
+      if (userId && ownItems.length > 0) {
         // #39: mark each affected project as download-started so its
         // re-surface prompt stops firing once a real download begins.
+        // Build from ownItems so a foreign-only batch cannot mark this
+        // account's project started when nothing actually starts.
         const projectIds = new Set(
-          items
+          ownItems
             .map(item => item.projectId)
             .filter((id): id is number => id !== undefined),
         );
@@ -317,12 +325,6 @@ export function useDownloadQueue() {
           setPrepareOfflineDownloadStarted(userId, projectId);
         }
       }
-
-      // Another account's rows never start under the active account (#1048).
-      const activeUserId = getActiveDownloadUserId();
-      const ownItems = items.filter(
-        item => activeUserId !== null && item.userId === activeUserId,
-      );
 
       // Do not await the full queue — worker runs sequentially in the background
       // so UI can refresh progress and expose pause/cancel while downloading.
@@ -372,6 +374,12 @@ export function useDownloadQueue() {
       return { ok: true };
     }
     const items = await getResumableDownloadItems(userId, true);
+    // Account may have switched while the query was in flight — discard A's
+    // rows rather than admitting them under B (#1048 / CodeRabbit Major).
+    if (getActiveDownloadUserId() !== userId) {
+      await refresh();
+      return { ok: true };
+    }
     void worker.start(items).finally(() => {
       void refresh();
     });

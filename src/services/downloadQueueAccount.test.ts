@@ -1,11 +1,13 @@
 import { emitDownloadQueueChanged } from '../utils/downloadQueueEvents';
 import {
+  filterDownloadItemsForActiveAccount,
   getActiveDownloadUserId,
   suspendDownloadQueueForAccountSwitch,
   waitForDownloadQueueSuspend,
 } from './downloadQueueAccount';
 import { getSharedDownloadQueueWorker } from './downloadQueueWorkerSingleton';
 import { getActiveUserId } from './storage';
+import type { DownloadQueueItem } from '../types/download/types';
 
 jest.mock('./storage', () => ({
   getActiveUserId: jest.fn(() => '7'),
@@ -45,6 +47,46 @@ describe('downloadQueueAccount (#1048)', () => {
     ])('maps %p to %p', (stored, expected) => {
       (getActiveUserId as jest.Mock).mockReturnValue(stored);
       expect(getActiveDownloadUserId()).toBe(expected);
+    });
+  });
+
+  describe('filterDownloadItemsForActiveAccount', () => {
+    const own: DownloadQueueItem = {
+      id: 'own',
+      tier: 1,
+      label: 'Own',
+      progress: 0,
+      status: 'queued',
+      userId: 7,
+    };
+    const other: DownloadQueueItem = {
+      id: 'other',
+      tier: 1,
+      label: 'Other',
+      progress: 0,
+      status: 'queued',
+      userId: 8,
+    };
+    const unscoped: DownloadQueueItem = {
+      id: 'legacy',
+      tier: 1,
+      label: 'Legacy',
+      progress: 0,
+      status: 'queued',
+    };
+
+    it('keeps only the active account rows when signed in', () => {
+      jest.mocked(getActiveUserId).mockReturnValue('7');
+      expect(
+        filterDownloadItemsForActiveAccount([own, other, unscoped]),
+      ).toEqual([own]);
+    });
+
+    it('drops account-owned rows when nobody is signed in', () => {
+      jest.mocked(getActiveUserId).mockReturnValue('');
+      expect(
+        filterDownloadItemsForActiveAccount([own, other, unscoped]),
+      ).toEqual([unscoped]);
     });
   });
 

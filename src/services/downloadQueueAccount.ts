@@ -1,3 +1,4 @@
+import type { DownloadQueueItem } from '../types/download/types';
 import { emitDownloadQueueChanged } from '../utils/downloadQueueEvents';
 import { logger } from '../utils/logger';
 import { getSharedDownloadQueueWorker } from './downloadQueueWorkerSingleton';
@@ -12,6 +13,21 @@ const log = logger.create('downloadQueueAccount');
 export function getActiveDownloadUserId(): number | null {
   const userId = Number(getActiveUserId());
   return Number.isFinite(userId) && userId > 0 ? userId : null;
+}
+
+/**
+ * Fail-closed admission for worker batches (#1048): only the active account's
+ * rows may run. When nobody is signed in, account-owned rows are dropped and
+ * unscoped rows (legacy / unit fixtures) may still proceed.
+ */
+export function filterDownloadItemsForActiveAccount(
+  items: DownloadQueueItem[],
+): DownloadQueueItem[] {
+  const activeUserId = getActiveDownloadUserId();
+  if (activeUserId === null) {
+    return items.filter(item => typeof item.userId !== 'number');
+  }
+  return items.filter(item => item.userId === activeUserId);
 }
 
 let pendingSuspend: Promise<void> | null = null;
