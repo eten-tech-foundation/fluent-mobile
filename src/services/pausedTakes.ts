@@ -28,7 +28,20 @@ export type PausedTakeMarker = {
   capture?: PausedTakeCapture;
   /** The account that paused it. Markers from before this field are anyone's. */
   userId?: number;
+  /**
+   * Stable `recordings.id` for the save this marker covers. Allocated when Stop
+   * begins and reused by every retry, so a save interrupted around the DB commit
+   * resolves to one take (#1047). Markers from before this field have none.
+   */
+  takeId?: string;
+  /**
+   * `saving` while Stop is persisting (the save intent); `paused` once the save
+   * failed or for an ordinary pause. Absent means `paused`.
+   */
+  phase?: PausedTakePhase;
 };
+
+export type PausedTakePhase = 'paused' | 'saving';
 
 export function isValidMarker(value: unknown): value is PausedTakeMarker {
   if (typeof value !== 'object' || value === null) return false;
@@ -38,7 +51,9 @@ export function isValidMarker(value: unknown): value is PausedTakeMarker {
     typeof m.elapsedMs === 'number' &&
     typeof m.startedAt === 'string' &&
     Array.isArray(m.segments) &&
-    m.segments.every(s => typeof s === 'string')
+    m.segments.every(s => typeof s === 'string') &&
+    (m.takeId === undefined || typeof m.takeId === 'string') &&
+    (m.phase === undefined || m.phase === 'paused' || m.phase === 'saving')
   );
 }
 
@@ -81,7 +96,8 @@ export function isPausedTakeOrphaned(marker: PausedTakeMarker): boolean {
 
 /**
  * Remove paused-take markers that cannot be recovered to a verse, and
- * best-effort delete their segment files (#170).
+ * best-effort delete their segment files (#170). Save intents (`phase:
+ * 'saving'` with a `takeId`) are left to launch recovery.
  */
 export async function clearOrphanedPausedTakes(
   resolveNavigable: (marker: PausedTakeMarker) => boolean = marker =>
@@ -93,6 +109,12 @@ export async function clearOrphanedPausedTakes(
 
   for (const marker of markers) {
     if (resolveNavigable(marker)) {
+      continue;
+    }
+    // A save intent may already be committed; only launch recovery can tell
+    // (it checks the take id against the database) and it settles the marker,
+    // so this wipe must not delete its audio first (#1047).
+    if (marker.phase === 'saving' && marker.takeId !== undefined) {
       continue;
     }
     removed += 1;
