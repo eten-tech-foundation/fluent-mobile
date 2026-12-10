@@ -1641,7 +1641,7 @@ describe('PassageScreen', () => {
     });
   });
 
-  it('offers Retry when the passage could not be read', async () => {
+  it('offers Retry and Go back when the passage could not be read', async () => {
     mockPassage = { status: 'error' };
 
     await render(<PassageScreen />);
@@ -1650,6 +1650,8 @@ describe('PassageScreen', () => {
     expect(screen.queryByTestId('passage-record')).toBeNull();
     await fireEvent.press(screen.getByTestId('passage-error-retry'));
     expect(mockReload).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('passage-error-back'));
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
@@ -3594,6 +3596,22 @@ describe('PassageScreen', () => {
 
       expect(ejectState()).toMatchObject({ disabled: true });
     });
+  });
+
+  it('keeps the recording controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
   });
 
   it('asks before closing the player on a take in progress', async () => {

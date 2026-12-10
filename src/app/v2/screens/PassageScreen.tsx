@@ -149,6 +149,14 @@ export default function PassageScreen() {
           onPress={reload}
           testID="passage-error-retry"
         />
+        <RoundButton
+          variant="flat"
+          icon={ArrowLeft}
+          label="Go back"
+          accessibilityLabel="Go back"
+          onPress={() => router.back()}
+          testID="passage-error-back"
+        />
       </View>
     );
   }

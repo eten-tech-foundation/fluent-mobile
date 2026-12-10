@@ -1,4 +1,5 @@
 import React from 'react';
+import { onlineManager } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { usePassage } from './usePassage';
 import {
@@ -553,6 +554,128 @@ describe('usePassage', () => {
       chapterGroups: new Map([[1, [{ bookId: 41, chapterNumber: 14 }]]]),
     });
     expect(result.current.downloadState).toBe('idle');
+  });
+
+  it('keeps committed text when an older refetch finishes last', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    mockSync.mockResolvedValue(undefined);
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    let release!: () => void;
+    mockTexts.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = () => resolve([]);
+        }),
+    );
+    await act(() => emitSyncComplete());
+    await waitFor(() => expect(release).toBeDefined());
+    await act(() => result.current.download());
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: true }),
+    );
+
+    await act(() => release());
+    await waitFor(() => expect(testClient.isFetching()).toBe(0));
+    expect(testClient.getQueryCache().getAll()[0]?.state.data).toMatchObject({
+      downloaded: true,
+    });
+    expect(result.current.passage).toMatchObject({ downloaded: true });
+    expect(result.current.downloadState).toBe('idle');
+  });
+
+  it('keeps a pending download status separate when the drafting unit changes', async () => {
+    mockTexts.mockResolvedValue([]);
+    let rejectOld!: (error: Error) => void;
+    let finishNew!: () => void;
+    mockSync
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOld = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishNew = resolve;
+          }),
+      );
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    mockUnit = 'verse';
+    await rerender({});
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(result.current.downloadState).toBe('idle');
+    await act(() => result.current.download());
+    expect(finishNew).toBeDefined();
+
+    await act(() => rejectOld(new Error('older download failed')));
+    expect(result.current.downloadState).toBe('downloading');
+    mockTexts.mockResolvedValue(verseTexts);
+    await act(() => finishNew());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+  });
+
+  it('shows cached content but checks SQLite before auto-downloading on reopen', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage).toMatchObject({ downloaded: false }),
+    );
+    await first.unmount();
+
+    const releaseRead = holdNextCall(mockAssignment);
+    mockOnline = true;
+    const reopened = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    expect(reopened.result.current.passage).toMatchObject({
+      downloaded: false,
+    });
+    expect(mockSync).not.toHaveBeenCalled();
+    await act(() => releaseRead());
+    await waitFor(() =>
+      expect(reopened.result.current.passage).toMatchObject({
+        downloaded: true,
+      }),
+    );
+    expect(mockSync).not.toHaveBeenCalled();
+  });
+
+  it('reads SQLite even when TanStack Query is offline', async () => {
+    const wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    try {
+      const { result } = await renderHook(() => usePassage(5, 22, 3), {
+        wrapper,
+      });
+      await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    } finally {
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
+  it('exposes the first failure without retrying even with a retrying client', async () => {
+    const defaults = testClient.getDefaultOptions();
+    testClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retry: 1, retryDelay: 0 },
+    });
+    mockAssignment.mockRejectedValueOnce(new Error('SQLite read failed'));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+    expect(mockAssignment).toHaveBeenCalledTimes(1);
   });
 
   it('downloads the missing text once on open when online, like Legacy drafting', async () => {

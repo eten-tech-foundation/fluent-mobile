@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect } from 'expo-router';
 import { getChapterAssignmentById } from '../db/queries';
 import { useAuthSession } from '../navigation/AuthSessionProvider';
@@ -109,7 +109,23 @@ export function usePassage(
     passage = ERROR;
   }
   const assignment = data?.status === 'ready' ? data.assignment : null;
-  const [downloadState, setDownloadState] = useState<PassageDownload>('idle');
+  const downloadKey = hashKey(queryKey);
+  const [downloadStates, setDownloadStates] = useState<
+    ReadonlyMap<string, Exclude<PassageDownload, 'idle'>>
+  >(() => new Map());
+  const activeDownloads = useRef(new Set<string>());
+  const downloadState = downloadStates.get(downloadKey) ?? 'idle';
+  const publishDownloadState = useCallback(
+    (key: string, state: PassageDownload) => {
+      setDownloadStates(previous => {
+        const next = new Map(previous);
+        if (state === 'idle') next.delete(key);
+        else next.set(key, state);
+        return next;
+      });
+    },
+    [],
+  );
   const sawFocus = useRef(false);
 
   // The one sync-completion reload path for every Passage query.
@@ -134,7 +150,7 @@ export function usePassage(
   );
 
   const download = useCallback(() => {
-    if (!assignment || downloadState === 'downloading') return;
+    if (!assignment || activeDownloads.current.has(downloadKey)) return;
     // A switch while it downloads must not write into the new passage.
     const capturedKey = queryKey;
     const { bibleId, bookId, chapterNumber } = assignment;
@@ -143,7 +159,8 @@ export function usePassage(
         ? Array.from(new Set(passage.verses.map(verse => verse.chapterNumber)))
         : [chapterNumber];
     const chapters = requested.length > 0 ? requested : [chapterNumber];
-    setDownloadState('downloading');
+    activeDownloads.current.add(downloadKey);
+    publishDownloadState(downloadKey, 'downloading');
     syncBibleTexts(undefined, {
       chapterGroups: new Map([
         [
@@ -161,16 +178,21 @@ export function usePassage(
           ownerUserId: accountId,
         }),
       )
-      .then(next => {
+      .then(async next => {
+        // A focus/sync read that started before the download committed must
+        // not replace the freshly published SQLite snapshot.
+        await queryClient.cancelQueries({ queryKey: capturedKey, exact: true });
         queryClient.setQueryData(capturedKey, next);
-        setDownloadState(
+        publishDownloadState(
+          downloadKey,
           next.status === 'ready' && next.downloaded ? 'idle' : 'failed',
         );
       })
       .catch(error => {
         log.warn('Passage download failed', { error });
-        setDownloadState('failed');
-      });
+        publishDownloadState(downloadKey, 'failed');
+      })
+      .finally(() => activeDownloads.current.delete(downloadKey));
   }, [
     assignment,
     passage,
@@ -181,7 +203,8 @@ export function usePassage(
     projectUnitId,
     draftingUnit,
     accountId,
-    downloadState,
+    downloadKey,
+    publishDownloadState,
   ]);
 
   const { isOnline, hasResolved } = useConnectivity();
@@ -219,14 +242,19 @@ export function usePassage(
 
   // And fetch the text once when it isn't here, rather than waiting on the
   // Download button, which stays as the retry.
-  const autoDownloadedFor = useRef<number | null>(null);
-  const needsText = passage.status === 'ready' && !passage.downloaded;
+  const autoDownloadedFor = useRef(new Set<string>());
+  const needsText =
+    passage.status === 'ready' &&
+    !passage.downloaded &&
+    query.isFetchedAfterMount &&
+    !query.isFetching &&
+    !query.isError;
   useEffect(() => {
     if (!needsText || !online || downloadState !== 'idle') return;
-    if (autoDownloadedFor.current === chapterAssignmentId) return;
-    autoDownloadedFor.current = chapterAssignmentId;
+    if (autoDownloadedFor.current.has(downloadKey)) return;
+    autoDownloadedFor.current.add(downloadKey);
     download();
-  }, [needsText, online, downloadState, chapterAssignmentId, download]);
+  }, [needsText, online, downloadState, downloadKey, download]);
 
   return { passage, download, downloadState, reload };
 }
