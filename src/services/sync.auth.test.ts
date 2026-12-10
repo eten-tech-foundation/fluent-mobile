@@ -283,9 +283,11 @@ const {
   selectExistingIds: jest.Mock;
 };
 
-const { syncPendingChapterClaims } = jest.requireMock('./chapterClaimSync') as {
-  syncPendingChapterClaims: jest.Mock;
-};
+const { syncPendingChapterClaims, reconcilePendingClaimsAfterAssignmentPull } =
+  jest.requireMock('./chapterClaimSync') as {
+    syncPendingChapterClaims: jest.Mock;
+    reconcilePendingClaimsAfterAssignmentPull: jest.Mock;
+  };
 
 const { syncPendingStageAdvances } = jest.requireMock('./stageAdvanceSync') as {
   syncPendingStageAdvances: jest.Mock;
@@ -645,6 +647,64 @@ describe('refreshChapterMetadataIfOnline', () => {
       emit.mockRestore();
       setFlag.mockReset();
     }
+  });
+
+  const myWorkChapter43 = {
+    chapterAssignmentId: 43,
+    projectUnitId: 22,
+    projectId: 1,
+    bibleId: 167,
+    bookId: 40,
+    chapterNumber: 3,
+    chapterStatus: 'peer_check',
+  };
+
+  it('hands the chapters My Work lists for the user to the claim reconcile (#1041)', async () => {
+    (FluentAPI.getUserChapterAssignments as jest.Mock).mockResolvedValue({
+      assignedChapters: [myWorkChapter43],
+      peerCheckChapters: [],
+    });
+
+    await refreshChapterMetadataIfOnline(2);
+
+    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(2, [
+      43,
+    ]);
+  });
+
+  it('hands the My Work chapters to the claim reconcile on a full assignment sync too (#1041)', async () => {
+    // No per-user cursor forces the full project + My Work pull.
+    (getUserLastSyncedAt as jest.Mock).mockReturnValue('');
+    (FluentAPI.getUserChapterAssignments as jest.Mock).mockResolvedValue({
+      assignedChapters: [myWorkChapter43],
+      peerCheckChapters: [],
+    });
+
+    await refreshChapterMetadataIfOnline(2);
+
+    expect(FluentAPI.getChapterAssignments).toHaveBeenCalledWith(
+      2,
+      undefined,
+      undefined,
+      'valid-token',
+    );
+    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(2, [
+      43,
+    ]);
+  });
+
+  it('confirms no chapter to the claim reconcile when the My Work shape is unexpected (#1041)', async () => {
+    (FluentAPI.getUserChapterAssignments as jest.Mock).mockResolvedValue({
+      assignedChapters: [myWorkChapter43],
+      peerCheckChapters: null,
+    });
+
+    await refreshChapterMetadataIfOnline(2);
+
+    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(
+      2,
+      [],
+    );
   });
 
   it('seeds project/assignment language+bible parents by id without catalogue cursors', async () => {
@@ -4220,6 +4280,11 @@ describe('syncAllData progressive login (#670 / #679)', () => {
     const catalogueOrder = (FluentAPI.getChapterAssignments as jest.Mock).mock
       .invocationCallOrder[0];
     expect(masterCursorOrder).toBeLessThan(catalogueOrder);
+    // Tier 1 and Tier 2 check rejected claims against the My Work list (#1041).
+    expect(reconcilePendingClaimsAfterAssignmentPull.mock.calls).toEqual([
+      [2, [100]],
+      [2, [100]],
+    ]);
   });
 
   it('re-login Tier 1 seeds assignment parents without advancing master cursor (#679)', async () => {
@@ -4310,6 +4375,11 @@ describe('syncAllData progressive login (#670 / #679)', () => {
       undefined,
       'relogin-scoped',
     );
+    // Tier 1 and Tier 2 check rejected claims against the My Work list (#1041).
+    expect(reconcilePendingClaimsAfterAssignmentPull.mock.calls).toEqual([
+      [2, [101, 102]],
+      [2, [101, 102]],
+    ]);
   });
 
   it('empty My Work skips assignment seed and still completes Tier 1 (#679)', async () => {

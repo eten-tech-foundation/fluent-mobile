@@ -398,14 +398,14 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       },
     ]);
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 1 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 1 });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(40, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(30);
   });
 
-  it('resolves a claim-403 row without a conflict when the claimant already holds the chapter (#1041)', async () => {
+  it('resolves a claim-403 row without a conflict when My Work confirms the claimant holds the chapter (#1041)', async () => {
     mockGetRejectedChapterClaims.mockResolvedValue([
       {
         id: 33,
@@ -419,11 +419,61 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       assignedUserId: 9,
     });
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 0 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, [43]),
+    ).resolves.toEqual({ conflicts: 0 });
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(33);
+  });
+
+  it.each([
+    ['an empty My Work list', []],
+    ['a My Work list without the chapter', [46]],
+  ])(
+    'keeps the conflict for a rejected claim whose local assignee is only the offline claim, with %s (#1041)',
+    async (_label, serverAssignedChapterIds) => {
+      mockGetRejectedChapterClaims.mockResolvedValue([
+        {
+          id: 35,
+          chapterAssignmentId: 45,
+          userId: 9,
+          claimedAt: '2026-08-28T00:00:00.000Z',
+        },
+      ]);
+      // claimChapterOffline wrote 9 and the server never listed chapter 45 for
+      // the claimant (e.g. they lost access), so 9 is still provisional.
+      mockGetChapterAssignmentById.mockResolvedValue({
+        id: 45,
+        assignedUserId: 9,
+      });
+
+      await expect(
+        reconcilePendingClaimsAfterAssignmentPull(9, serverAssignedChapterIds),
+      ).resolves.toEqual({ conflicts: 1 });
+      expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(45, true);
+      expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(35);
+    },
+  );
+
+  it('keeps the conflict when My Work lists the chapter but a later pull moved it to someone else (#1041)', async () => {
+    mockGetRejectedChapterClaims.mockResolvedValue([
+      {
+        id: 36,
+        chapterAssignmentId: 47,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockGetChapterAssignmentById.mockResolvedValue({
+      id: 47,
+      assignedUserId: 42,
+    });
+
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, [47]),
+    ).resolves.toEqual({ conflicts: 1 });
+    expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(47, true);
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(36);
   });
 
   it('leaves a rejected row for the next pass when the assignment read fails', async () => {
@@ -437,9 +487,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
     ]);
     mockGetChapterAssignmentById.mockRejectedValue(new Error('db'));
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 0 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 0 });
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
@@ -458,9 +508,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       assignedUserId: 42,
     });
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 1 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 1 });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(41, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(31);
   });
@@ -475,9 +525,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       },
     ]);
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 0 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 0 });
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
@@ -496,9 +546,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       assignedUserId: 42,
     });
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 1 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 1 });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(20, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(10);
   });
@@ -517,9 +567,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       assignedUserId: 9,
     });
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 0 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 0 });
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
@@ -534,9 +584,9 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
       },
     ]);
 
-    await expect(reconcilePendingClaimsAfterAssignmentPull(9)).resolves.toEqual(
-      { conflicts: 0 },
-    );
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 0 });
     expect(mockGetChapterAssignmentById).not.toHaveBeenCalled();
   });
 });

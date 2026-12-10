@@ -152,16 +152,22 @@ export async function syncPendingChapterClaims(
  * the server and can clear a flag written earlier, so conflicts are persisted
  * here:
  * 1. Rows the claim POST rejected with 404 or 403 (PM assign, expired race window,
- *    still unassigned) get `has_conflict` + queue resolve. When the pulled
- *    assignee is the claimant (e.g. 403 because their own chapter is past
- *    draft, #1041), the row is resolved without a conflict.
+ *    still unassigned) get `has_conflict` + queue resolve. When the server
+ *    confirms the claimant holds the chapter (e.g. 403 because their own
+ *    chapter is past draft, #1041), the row is resolved without a conflict.
+ *    The confirmation is the chapter being in `serverAssignedChapterIds` (the
+ *    `assignedChapters` My Work returned in this sync) while the pulled
+ *    assignee is still the claimant. The local assignee alone is not enough:
+ *    it can be the provisional value `claimChapterOffline` wrote.
  * 2. Still-pending rows whose chapter is now assigned to someone else get
  *    `has_conflict` + queue resolve.
  */
 export async function reconcilePendingClaimsAfterAssignmentPull(
   userId: number,
+  serverAssignedChapterIds: readonly number[],
 ): Promise<{ conflicts: number }> {
   let conflicts = 0;
+  const confirmedByServer = new Set(serverAssignedChapterIds);
 
   const rejected = await getRejectedChapterClaims();
   for (const row of rejected) {
@@ -180,8 +186,11 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
       });
       continue;
     }
-    if (rejectedAssignment?.assignedUserId === userId) {
-      // The caller already holds the chapter: no rival, so no conflict.
+    if (
+      rejectedAssignment?.assignedUserId === userId &&
+      confirmedByServer.has(row.chapterAssignmentId)
+    ) {
+      // The server confirms the caller holds the chapter: no rival, no conflict.
       await resolveChapterClaimQueueEntry(row.id);
       continue;
     }
