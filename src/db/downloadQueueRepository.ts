@@ -278,14 +278,15 @@ export async function markDownloadItemCancelled(
 /** Persist cancel for in-flight project rows when the worker lost its active handle. */
 export async function cancelProjectDownloadTransfers(
   projectId: number,
+  userId: number,
 ): Promise<void> {
   const db = getDatabase();
   const now = new Date().toISOString();
   const result = await db.execute(
     `UPDATE download_queue
      SET status = 'cancelled', updated_at = ?
-     WHERE project_id = ? AND status IN ('downloading', 'paused')`,
-    [now, projectId],
+     WHERE project_id = ? AND user_id = ? AND status IN ('downloading', 'paused')`,
+    [now, projectId, userId],
   );
   if ((result.rowsAffected ?? 0) > 0) {
     emitDownloadQueueChanged();

@@ -111,7 +111,11 @@ export function startDownloadQueueAutoResume(): () => void {
             item.userId === userId &&
             // An intentional UI pause survives an account round trip.
             !worker.isUserPausedItem(item.id) &&
-            ['queued', 'paused', 'cancelled', 'failed'].includes(item.status),
+            (['queued', 'paused', 'cancelled', 'failed'].includes(
+              item.status,
+            ) ||
+              (item.status === 'downloading' &&
+                worker.hasInterruptedPause(item.id))),
         );
 
         if (resumable.length === 0) {

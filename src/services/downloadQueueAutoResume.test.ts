@@ -14,6 +14,7 @@ const mockWorkerResume = jest.fn();
 const mockGetState = jest.fn();
 const mockGetPauseReason = jest.fn();
 const mockIsUserPausedItem = jest.fn();
+const mockHasInterruptedPause = jest.fn();
 
 jest.mock('./userPreferences', () => ({
   getUploadOverCellular: jest.fn(() => false),
@@ -64,6 +65,7 @@ describe('downloadQueueAutoResume', () => {
     mockGetState.mockReturnValue('idle');
     mockGetPauseReason.mockReturnValue(null);
     mockIsUserPausedItem.mockReturnValue(false);
+    mockHasInterruptedPause.mockReturnValue(false);
     (getSharedDownloadQueueWorker as jest.Mock).mockReturnValue({
       getState: mockGetState,
       getPauseReason: mockGetPauseReason,
@@ -71,6 +73,7 @@ describe('downloadQueueAutoResume', () => {
       pause: mockWorkerPause,
       resume: mockWorkerResume,
       isUserPausedItem: mockIsUserPausedItem,
+      hasInterruptedPause: mockHasInterruptedPause,
     });
     (getUploadOverCellular as jest.Mock).mockReturnValue(false);
     mockTransport({
@@ -85,9 +88,7 @@ describe('downloadQueueAutoResume', () => {
     startDownloadQueueAutoResume();
     const listener = mockSubscribe.mock.calls[0][0] as () => void;
     listener();
-    for (let i = 0; i < 6; i++) {
-      await Promise.resolve();
-    }
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   };
 
   it('does not resume when the link is offline', async () => {
@@ -317,6 +318,21 @@ describe('downloadQueueAutoResume', () => {
       ]);
     });
 
+    it('recovers only this account’s known interrupted downloading rows', async () => {
+      mockGetResumable.mockResolvedValue([
+        { ...item('interrupted', 7), status: 'downloading' },
+        { ...item('unrelated', 7), status: 'downloading' },
+        { ...item('other-account', 8), status: 'downloading' },
+      ]);
+      mockHasInterruptedPause.mockImplementation(
+        (id: string) => id !== 'unrelated',
+      );
+      await fireConnectivity();
+      expect(mockWorkerStart).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'interrupted', userId: 7 }),
+      ]);
+    });
+
     it('does nothing while nobody is signed in', async () => {
       mockActiveUserId = null;
 
@@ -327,7 +343,7 @@ describe('downloadQueueAutoResume', () => {
     });
 
     it('does not start rows read for the previous account when the account switched mid-read', async () => {
-      let resolveResumable: (value: unknown[]) => void = () => undefined;
+      let resolveResumable!: (value: unknown[]) => void;
       mockGetResumable.mockImplementation(
         () =>
           new Promise<unknown[]>(resolve => {
@@ -337,16 +353,12 @@ describe('downloadQueueAutoResume', () => {
       startDownloadQueueAutoResume();
       const listener = mockSubscribe.mock.calls[0][0] as () => void;
       listener();
-      for (let i = 0; i < 6; i++) {
-        await Promise.resolve();
-      }
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
       expect(mockGetResumable).toHaveBeenCalledWith(7, true);
 
       mockActiveUserId = 8;
       resolveResumable([item('a-1', 7)]);
-      for (let i = 0; i < 6; i++) {
-        await Promise.resolve();
-      }
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
 
       expect(mockWorkerStart).not.toHaveBeenCalled();
     });

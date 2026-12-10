@@ -446,7 +446,7 @@ describe('usePrepareOfflineDownload', () => {
     expect(mockCancel).toHaveBeenCalled();
     expect(
       jest.requireMock('../db/repository').cancelProjectDownloadTransfers,
-    ).toHaveBeenCalledWith(1);
+    ).toHaveBeenCalledWith(1, 42);
   });
 
   it('stays idle when worker is paused for a different project', async () => {
@@ -1219,7 +1219,7 @@ describe('usePrepareOfflineDownload', () => {
       await result.current.handleDownload();
     });
 
-    expect(cancelProjectDownloadTransfers).toHaveBeenCalledWith(1);
+    expect(cancelProjectDownloadTransfers).toHaveBeenCalledWith(1, 42);
     expect(result.current.transportBlocked).toBe(true);
     expect(result.current.transportBlockedMessage).toContain('WiFi');
     expect(result.current.session).toBe('idle');
