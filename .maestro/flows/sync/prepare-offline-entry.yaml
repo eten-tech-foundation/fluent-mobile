@@ -9,9 +9,11 @@ tags:
 - runFlow: ../../shared/auth/login-translator.yaml
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+# Home can show before sync writes projects. The picker reads SQLite.
+- runFlow: ../../shared/nav/sync-now-and-return.yaml
 - runFlow: ../../shared/nav/goto-settings.yaml
 - scrollUntilVisible:
     element:
@@ -24,12 +26,17 @@ tags:
     visible:
       id: 'prepare-offline-screen'
     timeout: 30000
-- extendedWaitUntil:
-    visible:
-      id: 'project-row-.*'
+# The first project row can have an empty catalog. That hides
+# prepare-offline-resources-section. Open the fixture project.
+- assertTrue: ${typeof MAESTRO_FIXTURE_PROJECT_ID !== 'undefined' && /^[1-9][0-9]*$/.test(String(MAESTRO_FIXTURE_PROJECT_ID))}
+- scrollUntilVisible:
+    element:
+      id: '^project-row-${MAESTRO_FIXTURE_PROJECT_ID}$'
+    direction: DOWN
     timeout: 60000
+    visibilityPercentage: 50
 - tapOn:
-    id: 'project-row-.*'
+    id: '^project-row-${MAESTRO_FIXTURE_PROJECT_ID}$'
 - extendedWaitUntil:
     visible:
       id: 'prepare-offline-resources-section'

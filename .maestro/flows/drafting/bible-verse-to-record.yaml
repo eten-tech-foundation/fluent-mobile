@@ -1,28 +1,39 @@
-# Bible unit tap opens Record (shell contract #47 / #564).
-# Asserts onOpenRecord without an extra drafting-tab-record tap.
-# Tap a visible verse-row ID (regex) — BibleTab may scroll past early completed verses.
+# Selecting a verse on Next Passage opens Listen on that verse.
+# passage-script-verse-* is non-pressable Text; the row is the tap target.
+# Requires the fixture chapter and MAESTRO_FIXTURE_VERSE_NUMBER. A pericope
+# chapter has no verse row, so this fails instead of tapping whatever row
+# is on screen. fixture-blocked keeps default smoke and drafting lanes off it.
 appId: com.eten.fluent
 tags:
-  - smoke
   - drafting
+  - fixture-blocked
 ---
+- runScript: ../../shared/scripts/bible-record-values.js
+- evalScript: >-
+    ${output.fixtureChapterId = (typeof MAESTRO_FIXTURE_CHAPTER_ID === 'undefined' || MAESTRO_FIXTURE_CHAPTER_ID === null) ? '' : String(MAESTRO_FIXTURE_CHAPTER_ID).trim()}
+- evalScript: >-
+    ${output.fixtureVerseNumber = (typeof MAESTRO_FIXTURE_VERSE_NUMBER === 'undefined' || MAESTRO_FIXTURE_VERSE_NUMBER === null) ? '' : String(MAESTRO_FIXTURE_VERSE_NUMBER).trim()}
+- assertTrue: ${typeof output.fixtureChapterId === 'string' && /^[1-9][0-9]*$/.test(output.fixtureChapterId)}
+- assertTrue: ${typeof output.fixtureVerseNumber === 'string' && /^[1-9][0-9]*$/.test(output.fixtureVerseNumber)}
+- assertTrue: ${typeof output.passageVerseRowIdRe === 'string' && output.passageVerseRowIdRe.length > 0}
 - runFlow: ../../shared/ensure/ensure-on-login.yaml
 - runFlow: ../../shared/ensure/ensure-signed-in.yaml
-- runFlow: ../../shared/nav/open-any-chapter.yaml
-- tapOn:
-    id: 'drafting-tab-bible'
+- runFlow: ../../shared/nav/open-my-work-chapter.yaml
 - assertVisible:
-    id: 'bible-tab'
-- extendedWaitUntil:
-    visible:
-      id: 'bible-verse-row-[0-9]+'
+    id: 'passage-header'
+- assertVisible:
+    id: 'passage-record|passage-listen'
+- scrollUntilVisible:
+    element:
+      id: '${output.passageVerseRowIdRe}'
+    direction: DOWN
     timeout: 30000
-# Unit press must open Record without tapping drafting-tab-record
 - tapOn:
-    id: 'bible-verse-row-[0-9]+'
+    id: '${output.passageVerseRowIdRe}'
 - extendedWaitUntil:
     visible:
-      id: 'record-tab'
+      id: 'passage-player'
     timeout: 15000
 - assertVisible:
-    id: 'record-verse-reference'
+    id: 'passage-verse-position'
+    text: 'Verse ${output.fixtureVerseNumber}(, recorded)?, .*'

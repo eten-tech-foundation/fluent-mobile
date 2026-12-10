@@ -19,20 +19,13 @@ tags:
       MAESTRO_PFO_SELECTOR_PHASE: setup
 - assertTrue: ${typeof output.fixtureProjectId === 'string' && /^[1-9][0-9]*$/.test(output.fixtureProjectId)}
 - assertTrue: ${typeof output.projectRowIdRe === 'string' && output.projectRowIdRe.length > 0}
+# The previous journey may have left Passage or Book open.
+- runFlow: ../../shared/nav/goto-home.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:
-    id: 'home-tab-my-work'
-- tapOn:
-    id: 'home-settings-button'
-- extendedWaitUntil:
-    visible:
-      id: 'settings-drawer-content'
-    timeout: 15000
-- assertVisible:
-    id: 'settings-menu-active-.*'
-- tapOn:
-    id: 'settings-menu-more-settings'
+    id: 'home-header'
+- runFlow: ../../shared/nav/goto-settings.yaml
 - scrollUntilVisible:
     element:
       id: 'settings-prepare-offline'
@@ -48,6 +41,13 @@ tags:
     text: '^Console Error$'
 - assertNotVisible:
     text: '^.*\[HTTP\].*API error.*$'
+# The signed-in account has more projects than fit on screen.
+- scrollUntilVisible:
+    element:
+      id: ${output.projectRowIdRe}
+    direction: DOWN
+    timeout: 60000
+    visibilityPercentage: 50
 - assertVisible:
     id: ${output.projectRowIdRe}
 - assertVisible:
@@ -60,7 +60,7 @@ tags:
     id: 'stack-header-back'
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 15000
 - assertNotVisible:
     id: 'login-email-input'
