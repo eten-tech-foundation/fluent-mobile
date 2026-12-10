@@ -1,10 +1,5 @@
 import React from 'react';
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import {
   NEXT_UP_EMPTY_MESSAGE,
   NextUp,
@@ -192,26 +187,35 @@ describe('NextUp', () => {
         workflowStage: 'peer_check',
       } as MyWorkChapter),
     );
-    await render(
-      <NextUp
-        nextUp={{ status: 'ready', hero: null, after: [], checking: checks }}
-        onOpen={jest.fn()}
-      />,
-    );
+    // Frozen time: under Jest, react-native-worklets mocks requestAnimationFrame
+    // as setTimeout(0), so under load it can fire before the first frame is
+    // asserted.
+    jest.useFakeTimers();
+    try {
+      await render(
+        <NextUp
+          nextUp={{ status: 'ready', hero: null, after: [], checking: checks }}
+          onOpen={jest.fn()}
+        />,
+      );
 
-    const last = 'home-next-12:chapter:1';
-    expect(screen.getByTestId(last).props.accessibilityLabel).toMatch(
-      /Not recorded yet$/,
-    );
-    // Only the drawn face measures itself.
-    expect(
-      screen.getByTestId('home-next-1:chapter:1-face').props.onLayout,
-    ).toBeDefined();
-    expect(screen.getByTestId(`${last}-face`).props.onLayout).toBeUndefined();
+      const last = 'home-next-12:chapter:1';
+      expect(screen.getByTestId(last).props.accessibilityLabel).toMatch(
+        /Not recorded yet$/,
+      );
+      // Only the drawn face measures itself.
+      expect(
+        screen.getByTestId('home-next-1:chapter:1-face').props.onLayout,
+      ).toBeDefined();
+      expect(screen.getByTestId(`${last}-face`).props.onLayout).toBeUndefined();
 
-    await waitFor(() =>
-      expect(screen.getByTestId(`${last}-face`).props.onLayout).toBeDefined(),
-    );
+      await act(() => {
+        jest.runOnlyPendingTimers();
+      });
+      expect(screen.getByTestId(`${last}-face`).props.onLayout).toBeDefined();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('waits for the passages before showing anything', async () => {
