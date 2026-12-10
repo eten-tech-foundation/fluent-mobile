@@ -21,6 +21,8 @@ jest.mock('./storage', () => ({
 jest.mock('../utils/audioStorage', () => ({
   fileExists: (uri: string) => Promise.resolve(mockExisting.has(uri)),
   deleteFile: (uri: string) => mockDeleteFile(uri),
+  recordingsScratchPath: (id: string, ext: string) =>
+    `file:///recordings/${id}.part${ext}`,
 }));
 
 jest.mock('../utils/logger', () => ({
@@ -152,6 +154,118 @@ describe('collectLaunchRecoveries', () => {
     expect(result).toEqual([]);
     expect(listPausedTakes().map(m => m.sessionKey)).toEqual(['7:3', '7:4']);
     expect(mockDeleteFile).not.toHaveBeenCalled();
+  });
+
+  describe('interrupted Stop saves (#1047)', () => {
+    const saving = (overrides: Partial<PausedTakeMarker> = {}) =>
+      marker({ takeId: 'rec_1', phase: 'saving', userId: 7, ...overrides });
+
+    it('after commit: clears the marker without a prompt and keeps the committed file', async () => {
+      mockExisting.add('file:///a.aac');
+      // The committed file is also listed, to prove it is never deleted.
+      upsertPausedTake(
+        saving({ segments: ['file:///a.aac', 'file:///recordings/rec_1.m4a'] }),
+      );
+      const lookup = jest
+        .fn()
+        .mockResolvedValue('file:///recordings/rec_1.m4a');
+
+      const result = await collectLaunchRecoveries(7, lookup);
+
+      expect(lookup).toHaveBeenCalledWith('rec_1');
+      expect(result).toEqual([]);
+      expect(listPausedTakes()).toEqual([]);
+      // Leftover capture + scratch are disposable; the committed take is not.
+      expect(mockDeleteFile).toHaveBeenCalledWith('file:///a.aac');
+      expect(mockDeleteFile).toHaveBeenCalledWith(
+        'file:///recordings/rec_1.part.aac',
+      );
+      expect(mockDeleteFile).not.toHaveBeenCalledWith(
+        'file:///recordings/rec_1.m4a',
+      );
+    });
+
+    it('after commit: an orphaned save intent is still recognised as committed', async () => {
+      mockExisting.add('file:///a.aac');
+      upsertPausedTake(saving({ verseNumber: undefined }));
+      const lookup = jest
+        .fn()
+        .mockResolvedValue('file:///recordings/rec_1.m4a');
+
+      const result = await collectLaunchRecoveries(7, lookup);
+
+      expect(result).toEqual([]);
+      expect(listPausedTakes()).toEqual([]);
+      expect(lookup).toHaveBeenCalledWith('rec_1');
+      expect(mockDeleteFile).not.toHaveBeenCalledWith(
+        'file:///recordings/rec_1.m4a',
+      );
+    });
+
+    it('before commit: prompts with the surviving segments and the same takeId', async () => {
+      mockExisting.add('file:///a.aac');
+      upsertPausedTake(
+        saving({ segments: ['file:///a.aac', 'file:///b.aac'] }),
+      );
+      const lookup = jest.fn().mockResolvedValue(null);
+
+      const result = await collectLaunchRecoveries(7, lookup);
+
+      expect(result).toEqual([saving({ segments: ['file:///a.aac'] })]);
+      expect(result[0]!.takeId).toBe('rec_1');
+      expect(listPausedTakes()).toHaveLength(1);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+    });
+
+    it('before commit with no surviving segments: cleans up the marker', async () => {
+      upsertPausedTake(saving());
+
+      const result = await collectLaunchRecoveries(
+        7,
+        jest.fn().mockResolvedValue(null),
+      );
+
+      expect(result).toEqual([]);
+      expect(listPausedTakes()).toEqual([]);
+    });
+
+    it('treats a failed commit lookup as not committed and keeps the audio', async () => {
+      mockExisting.add('file:///a.aac');
+      upsertPausedTake(saving());
+
+      const result = await collectLaunchRecoveries(
+        7,
+        jest.fn().mockRejectedValue(new Error('db not ready')),
+      );
+
+      expect(result).toEqual([saving()]);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+    });
+
+    it("never looks up or touches another account's save intent", async () => {
+      mockExisting.add('file:///a.aac');
+      upsertPausedTake(saving({ userId: 8 }));
+      const lookup = jest
+        .fn()
+        .mockResolvedValue('file:///recordings/rec_1.m4a');
+
+      const result = await collectLaunchRecoveries(7, lookup);
+
+      expect(result).toEqual([]);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(listPausedTakes()).toHaveLength(1);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+    });
+
+    it('does not look up markers that carry no takeId', async () => {
+      mockExisting.add('file:///a.aac');
+      upsertPausedTake(marker());
+      const lookup = jest.fn();
+
+      await collectLaunchRecoveries(null, lookup);
+
+      expect(lookup).not.toHaveBeenCalled();
+    });
   });
 
   it('still clears the marker when deleting a file fails', async () => {

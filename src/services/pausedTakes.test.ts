@@ -68,6 +68,34 @@ describe('pausedTakes (#170)', () => {
     expect(mockKv.get(PAUSED_TAKES_KV_KEY)).toContain('ok');
   });
 
+  it('leaves an orphaned save intent for launch recovery to settle (#1047)', async () => {
+    const orphan = { elapsedMs: 1000, startedAt: 't' };
+    upsertPausedTake({
+      ...orphan,
+      segments: ['file:///a.aac'],
+      sessionKey: 'saving',
+      takeId: 'rec_1',
+      phase: 'saving',
+    });
+    upsertPausedTake({
+      ...orphan,
+      segments: ['file:///b.aac'],
+      sessionKey: 'plain',
+    });
+    upsertPausedTake({
+      ...orphan,
+      segments: ['file:///c.aac'],
+      sessionKey: 'no-id',
+      phase: 'saving',
+    });
+
+    const removed = await clearOrphanedPausedTakes();
+
+    expect(removed).toBe(2);
+    expect(listPausedTakes().map(m => m.sessionKey)).toEqual(['saving']);
+    expect(deleteFile).not.toHaveBeenCalledWith('file:///a.aac');
+  });
+
   it('clearAllPausedTakes empties storage', async () => {
     upsertPausedTake({
       sessionKey: 'a',
