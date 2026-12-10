@@ -52,6 +52,7 @@ import {
   getFirstVisibleMyWorkChapterGroups,
   getPendingChapterClaims,
   hasPendingChapterClaimsForUser,
+  hasPendingOrRejectedChapterClaimsForUser,
   sameDatabaseWrites,
   type DatabaseWriteMark,
 } from '../db/queries';
@@ -2877,10 +2878,6 @@ export async function syncAllData(
           assignmentPartialSkipWarning = applyChapterAssignmentSkipWarning(
             workResult.partialSkipWarning,
           );
-          await reconcilePendingClaimsAfterAssignmentPull(
-            userId,
-            workResult.assignedChapterIds,
-          );
           const myWorkChapterGroups = await getMyWorkChaptersToSync(userId);
           // Land pericopes and text for the chapter My Work lists first (same
           // eligibility as Home), unblock, then the rest before Tier 2 (#886).
@@ -2942,7 +2939,9 @@ export async function syncAllData(
             projectResult.partialSkipWarning,
           );
           assignmentSyncedAt = projectResult.syncedAt;
-          // Tier 2 does not pull My Work again; the Tier 1 list stands (#1041).
+          // Reconcile claims once, after this last pull: the catalogue upsert
+          // can overwrite has_conflict, and if Tier 2 throws the rows wait for
+          // the next pull. The Tier 1 My Work list still stands (#1041).
           await reconcilePendingClaimsAfterAssignmentPull(
             userId,
             workResult.assignedChapterIds,
@@ -2976,10 +2975,6 @@ export async function syncAllData(
           });
           assignmentPartialSkipWarning = applyChapterAssignmentSkipWarning(
             workResult.partialSkipWarning,
-          );
-          await reconcilePendingClaimsAfterAssignmentPull(
-            userId,
-            workResult.assignedChapterIds,
           );
           await syncPericopes();
           const myWorkChapterGroups = await getMyWorkChaptersToSync(userId);
@@ -3015,7 +3010,8 @@ export async function syncAllData(
             projectResult.partialSkipWarning,
           );
           assignmentSyncedAt = projectResult.syncedAt;
-          // Tier 2 does not pull My Work again; the Tier 1 list stands (#1041).
+          // Claims reconcile once, after this last assignment pull, as in the
+          // first login above (#1041).
           await reconcilePendingClaimsAfterAssignmentPull(
             userId,
             workResult.assignedChapterIds,
@@ -3149,7 +3145,7 @@ async function savedCatalogueIsQuiet(userId: number): Promise<boolean> {
       return true;
     }
     quietLocalCheck = null;
-    if (await hasPendingChapterClaimsForUser(userId)) return false;
+    if (await hasPendingOrRejectedChapterClaimsForUser(userId)) return false;
     if ((await getPendingStageAdvances()).some(row => row.userId === userId)) {
       return false;
     }

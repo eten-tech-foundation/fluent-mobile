@@ -792,6 +792,34 @@ export async function hasPendingChapterClaimsForUser(
   }
 }
 
+/**
+ * True when the user has a claim row that still needs an assignment pull:
+ * `pending` (not pushed yet) or `claim_rejected` (the server answered 404/403
+ * and the reconcile after the pull resolves it). The catalogue quiet window
+ * must not skip the server for either (#1041).
+ */
+export async function hasPendingOrRejectedChapterClaimsForUser(
+  userId: number,
+): Promise<boolean> {
+  const db = getDatabase();
+  try {
+    const result = await db.execute(
+      `SELECT 1 AS present
+       FROM chapter_claim_queue
+       WHERE sync_status IN ('pending', 'claim_rejected') AND user_id = ?
+       LIMIT 1`,
+      [userId],
+    );
+    return (result.rows?.length ?? 0) > 0;
+  } catch (error) {
+    log.error('Error checking pending or rejected chapter claims', {
+      error,
+      userId,
+    });
+    throw error;
+  }
+}
+
 export async function hasPendingStageAdvancesForUser(
   userId: number,
 ): Promise<boolean> {

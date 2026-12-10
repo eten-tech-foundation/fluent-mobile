@@ -528,6 +528,10 @@ jest.mock('../db/queries', () => ({
     mockGetFirstVisibleMyWorkChapterGroups(...args),
   hasPendingChapterClaimsForUser: (userId: number) =>
     mockHasPendingChapterClaimsForUser(userId),
+  // The quiet check also counts rejected claims; one "claim waiting" answer
+  // serves both here (rejected rows: sync.quietCheck.realSqlite.test.ts).
+  hasPendingOrRejectedChapterClaimsForUser: (userId: number) =>
+    mockHasPendingChapterClaimsForUser(userId),
   getDatabaseWriteMark: () => mockGetDatabaseWriteMark(),
   sameDatabaseWrites: (
     a: { changes: number } | null,
@@ -4232,6 +4236,25 @@ describe('syncAllData progressive login (#670 / #679)', () => {
       ],
       peerCheckChapters: [],
     });
+    // Tier 2 writes a row, so the reconcile can be checked against that write.
+    (FluentAPI.getChapterAssignments as jest.Mock).mockResolvedValueOnce({
+      syncedAt: '2026-02-01T00:00:00.000Z',
+      data: [
+        {
+          chapterAssignmentId: 300,
+          projectUnitId: 20,
+          projectId: 10,
+          bibleId: 55,
+          bookId: 41,
+          chapterNumber: 2,
+          chapterStatus: 'complete',
+          assignedUserId: 7,
+          totalVerses: 10,
+          completedVerses: 10,
+          updatedAt: '2026-02-01T00:00:00.000Z',
+        },
+      ],
+    });
 
     // Hold the full list catalogue so Tier 1 can assert it is still unresolved.
     let resolveLanguages: (value: unknown) => void = () => undefined;
@@ -4260,6 +4283,9 @@ describe('syncAllData progressive login (#670 / #679)', () => {
     expect(setMasterDataLastSyncedAt).not.toHaveBeenCalled();
     expect(setMasterDataUpdatedAt).not.toHaveBeenCalled();
     expect(FluentAPI.getChapterAssignments).not.toHaveBeenCalled();
+    // The Tier 2 catalogue upsert can overwrite has_conflict, so a claim
+    // conflict set during Tier 1 would be lost (#1041).
+    expect(reconcilePendingClaimsAfterAssignmentPull).not.toHaveBeenCalled();
 
     resolveLanguages([]);
     await pending;
@@ -4280,11 +4306,17 @@ describe('syncAllData progressive login (#670 / #679)', () => {
     const catalogueOrder = (FluentAPI.getChapterAssignments as jest.Mock).mock
       .invocationCallOrder[0];
     expect(masterCursorOrder).toBeLessThan(catalogueOrder);
-    // Tier 1 and Tier 2 check rejected claims against the My Work list (#1041).
+    // One reconcile, after Tier 2 wrote its rows, still checked against the
+    // My Work list from Tier 1 (#1041).
     expect(reconcilePendingClaimsAfterAssignmentPull.mock.calls).toEqual([
       [2, [100]],
-      [2, [100]],
     ]);
+    expect(insertChapterAssignmentSyncData).toHaveBeenCalledTimes(2);
+    expect(
+      reconcilePendingClaimsAfterAssignmentPull.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      Math.max(...insertChapterAssignmentSyncData.mock.invocationCallOrder),
+    );
   });
 
   it('re-login Tier 1 seeds assignment parents without advancing master cursor (#679)', async () => {
@@ -4328,6 +4360,25 @@ describe('syncAllData progressive login (#670 / #679)', () => {
       ],
       peerCheckChapters: [],
     });
+    // Tier 2 writes a row, so the reconcile can be checked against that write.
+    (FluentAPI.getChapterAssignments as jest.Mock).mockResolvedValueOnce({
+      syncedAt: '2026-02-01T00:00:00.000Z',
+      data: [
+        {
+          chapterAssignmentId: 300,
+          projectUnitId: 21,
+          projectId: 10,
+          bibleId: 9,
+          bookId: 41,
+          chapterNumber: 3,
+          chapterStatus: 'complete',
+          assignedUserId: 7,
+          totalVerses: 10,
+          completedVerses: 10,
+          updatedAt: '2026-02-01T00:00:00.000Z',
+        },
+      ],
+    });
 
     let resolveLanguages: (value: unknown) => void = () => undefined;
     (FluentAPI.getLanguages as jest.Mock).mockImplementationOnce(
@@ -4364,6 +4415,8 @@ describe('syncAllData progressive login (#670 / #679)', () => {
     expect(setMasterDataUpdatedAt).not.toHaveBeenCalled();
     expect(setMasterDataLastSyncedAt).not.toHaveBeenCalled();
     expect(FluentAPI.getChapterAssignments).not.toHaveBeenCalled();
+    // Same as the first login: no claim conflict before the catalogue (#1041).
+    expect(reconcilePendingClaimsAfterAssignmentPull).not.toHaveBeenCalled();
 
     resolveLanguages([]);
     await pending;
@@ -4375,12 +4428,83 @@ describe('syncAllData progressive login (#670 / #679)', () => {
       undefined,
       'relogin-scoped',
     );
-    // Tier 1 and Tier 2 check rejected claims against the My Work list (#1041).
+    // One reconcile, after Tier 2 wrote its rows, still checked against the
+    // My Work list from Tier 1 (#1041).
     expect(reconcilePendingClaimsAfterAssignmentPull.mock.calls).toEqual([
       [2, [101, 102]],
-      [2, [101, 102]],
     ]);
+    expect(insertChapterAssignmentSyncData).toHaveBeenCalledTimes(2);
+    expect(
+      reconcilePendingClaimsAfterAssignmentPull.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      Math.max(...insertChapterAssignmentSyncData.mock.invocationCallOrder),
+    );
   });
+
+  it.each([
+    ['first login', []],
+    ['re-login', [10]],
+  ])(
+    '%s does not reconcile claims when the Tier 2 catalogue pull fails (#1041)',
+    async (_login, localProjectIds) => {
+      jest.useFakeTimers();
+      const preloadedUser = { id: 2, email: 'user2@test.com' };
+      (getTempCredentials as jest.Mock).mockResolvedValue({
+        token: 'tier2-fail-token',
+      });
+      (getCredentials as jest.Mock).mockResolvedValue({
+        token: 'tier2-fail-token',
+      });
+      getLocalProjectIds.mockResolvedValue(localProjectIds);
+      (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+        data: [
+          {
+            id: 10,
+            name: 'Alpha',
+            sourceLanguageId: 7,
+            targetLanguageId: 7,
+          },
+        ],
+      });
+      (FluentAPI.getUserChapterAssignments as jest.Mock).mockResolvedValue({
+        assignedChapters: [
+          {
+            chapterAssignmentId: 101,
+            projectId: 10,
+            projectUnitId: 21,
+            bibleId: 9,
+            bookId: 41,
+            chapterNumber: 1,
+          },
+        ],
+        peerCheckChapters: [],
+      });
+      const upstream = new ApiError(502, 'upstream');
+      // Every attempt of the catalogue step fails.
+      (FluentAPI.getChapterAssignments as jest.Mock)
+        .mockRejectedValueOnce(upstream)
+        .mockRejectedValueOnce(upstream)
+        .mockRejectedValueOnce(upstream);
+
+      try {
+        const pending = syncAllData(false, preloadedUser.email, preloadedUser);
+        const expectation = expect(pending).rejects.toThrow('upstream');
+
+        await jest.advanceTimersByTimeAsync(500);
+        await jest.advanceTimersByTimeAsync(1000);
+        await expectation;
+
+        expect(FluentAPI.getUserChapterAssignments).toHaveBeenCalled();
+        expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(3);
+        // Rows stay queued; the next pull that gets the catalogue reconciles them.
+        expect(
+          reconcilePendingClaimsAfterAssignmentPull,
+        ).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it('empty My Work skips assignment seed and still completes Tier 1 (#679)', async () => {
     const preloadedUser = { id: 2, email: 'user2@test.com' };

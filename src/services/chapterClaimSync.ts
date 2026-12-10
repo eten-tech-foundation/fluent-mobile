@@ -148,9 +148,9 @@ export async function syncPendingChapterClaims(
 }
 
 /**
- * Run AFTER the assignment pull (#610). The pull upserts `has_conflict` from
- * the server and can clear a flag written earlier, so conflicts are persisted
- * here:
+ * Run AFTER the last assignment pull of a sync pass (#610). A pull upserts
+ * `has_conflict` from the server and can clear a flag written earlier, so
+ * conflicts are persisted here (login runs it after Tier 2, #1041):
  * 1. Rows the claim POST rejected with 404 or 403 (PM assign, expired race window,
  *    still unassigned) get `has_conflict` + queue resolve. When the server
  *    confirms the claimant holds the chapter (e.g. 403 because their own
