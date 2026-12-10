@@ -2134,6 +2134,7 @@ export { claimChapterOffline } from './repositories/chapterClaimsRepository';
 
 export {
   addRecordingTake,
+  getRecordingById,
   getLatestRecordingForVerse,
   getTakesForVerse,
   getAllTakesForVerse,
