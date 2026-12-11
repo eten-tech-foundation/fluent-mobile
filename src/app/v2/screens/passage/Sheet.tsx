@@ -16,6 +16,7 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Gesture } from 'react-native-gesture-handler';
 import {
+  cancelAnimation,
   interpolate,
   LayoutAnimationConfig,
   useAnimatedStyle,
@@ -546,7 +547,12 @@ export function Sheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playAt, stepCurrent, loadState, showRecord, expanded]);
 
+  // Drag-to-open can leave progress at 1 before the spring runs; Reanimated
+  // then may skip the completion callback, so the open tick never fired (#790).
+  const openSettleArmed = useRef(false);
   const settled = useCallback(() => {
+    if (!openSettleArmed.current) return;
+    openSettleArmed.current = false;
     haptics.press();
     setAtRest(true);
   }, [haptics]);
@@ -560,6 +566,14 @@ export function Sheet({
       // The hero previews the first verses, wherever the player was scrolled.
       if (!open) scriptRef.current?.scrollTo({ y: 0, animated: true });
       const target = open ? 1 : 0;
+      openSettleArmed.current = open;
+      cancelAnimation(progress);
+      // Already fully open from the drag: no spring travel — still tick.
+      if (open && Math.abs(progress.value - 1) < 0.01) {
+        progress.value = 1;
+        settled();
+        return;
+      }
       const done = (finished?: boolean) => {
         'worklet';
         if (finished && open) scheduleOnRN(settled);
