@@ -1635,10 +1635,23 @@ describe('PassageScreen', () => {
 
     await fireEvent.press(screen.getByTestId('passage-sync'));
     expect(mockOpenSync).toHaveBeenCalledTimes(1);
+    // The passage hook owns the sync-completion reload, so the header does not.
     expect(mockUseHeaderSync.mock.calls.at(-1)?.[0]).toEqual({
-      onSyncComplete: expect.any(Function),
       guard: expect.any(Function),
     });
+  });
+
+  it('offers Retry and Go back when the passage could not be read', async () => {
+    mockPassage = { status: 'error' };
+
+    await render(<PassageScreen />);
+
+    expect(screen.getByText("This couldn't be loaded.")).toBeTruthy();
+    expect(screen.queryByTestId('passage-record')).toBeNull();
+    await fireEvent.press(screen.getByTestId('passage-error-retry'));
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('passage-error-back'));
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
@@ -3583,6 +3596,42 @@ describe('PassageScreen', () => {
 
       expect(ejectState()).toMatchObject({ disabled: true });
     });
+  });
+
+  it('keeps the recording controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it('keeps paused recovery controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockPassage.status).toBe('ready');
+
+    // Same-key ready refresh (as after a background SQLite refetch) must keep
+    // the paused recovery chrome mounted — not drop to loading/error.
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    expect(mockPassage.status).toBe('ready');
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
   });
 
   it('asks before closing the player on a take in progress', async () => {

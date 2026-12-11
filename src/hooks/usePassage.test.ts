@@ -1,5 +1,11 @@
+import React from 'react';
+import { onlineManager } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { usePassage } from './usePassage';
+import {
+  createTestQueryClient,
+  QueryClientTestWrapper,
+} from '../test/queryClientWrapper';
 import {
   getBibleTextId,
   getBibleTexts,
@@ -42,6 +48,16 @@ jest.mock('../services/sync', () => ({
   syncBibleTexts: jest.fn(),
   ensureSourceLanguageIso: jest.fn(),
   releaseSourceLanguageIsoEnsure: jest.fn(),
+}));
+
+let mockEpoch = 0;
+jest.mock('../navigation/AuthSessionProvider', () => ({
+  useAuthSession: () => ({ userSwitchEpoch: mockEpoch }),
+}));
+
+let mockOwner: number | null = 42;
+jest.mock('../utils/parseUserId', () => ({
+  parseUserId: () => mockOwner,
 }));
 
 let mockOnline = false;
@@ -101,9 +117,21 @@ const baseAssignment = {
   totalVerses: 0,
 };
 
+/** A fresh query client per test, shared by the renders inside it. */
+let testClient = createTestQueryClient();
+function wrapper({ children }: { children: React.ReactNode }) {
+  return React.createElement(QueryClientTestWrapper, {
+    client: testClient,
+    children,
+  });
+}
+
 describe('usePassage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    testClient = createTestQueryClient();
+    mockEpoch = 0;
+    mockOwner = 42;
     mockUnit = 'pericope';
     mockOnline = false;
     mockEnsureIso.mockResolvedValue(false);
@@ -139,7 +167,9 @@ describe('usePassage', () => {
   });
 
   it('loads the passage text, status and its whole-passage takes', async () => {
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toEqual({
@@ -173,19 +203,227 @@ describe('usePassage', () => {
         },
       ],
     });
-    expect(mockPericope).toHaveBeenCalledWith(41, 14, 22, 7);
+    expect(mockPericope).toHaveBeenCalledWith(
+      41,
+      14,
+      22,
+      7,
+      expect.any(Function),
+    );
     expect(mockTakes).toHaveBeenCalledWith(
       1022,
-      undefined,
+      42,
       { chapterNumber: 14, verseNumber: 22 },
       3,
     );
+    expect(mockCoverages).toHaveBeenCalledWith(
+      1,
+      41,
+      3,
+      expect.any(Function),
+      42,
+    );
+  });
+
+  it('reads takes and coverage as the signed-out owner when there is none', async () => {
+    mockOwner = null;
+
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(mockTakes).toHaveBeenCalledWith(
+      1022,
+      null,
+      { chapterNumber: 14, verseNumber: 22 },
+      3,
+    );
+    expect(mockCoverages).toHaveBeenCalledWith(
+      1,
+      41,
+      3,
+      expect.any(Function),
+      null,
+    );
+  });
+
+  it('is an error, not an empty passage, when getBibleTexts reports failure', async () => {
+    mockTexts.mockImplementation(
+      async (
+        _bibleId: number,
+        _bookId: number,
+        _chapter: number,
+        onError?: () => void,
+      ) => {
+        onError?.();
+        return [];
+      },
+    );
+
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+  });
+
+  it('is an error, not an unscoped passage, when getPericopeForVerse reports failure', async () => {
+    mockPericope.mockImplementation(
+      async (
+        _bookId: number,
+        _chapter: number,
+        _verse: number,
+        _setId: number,
+        onError?: () => void,
+      ) => {
+        onError?.();
+        return null;
+      },
+    );
+
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+  });
+
+  it('is an error, not unrecorded, when getSelectedTakeCoverages reports failure', async () => {
+    mockCoverages.mockImplementation(
+      async (
+        _bibleId: number,
+        _bookId: number,
+        _unit: number,
+        onError?: () => void,
+      ) => {
+        onError?.();
+        return [];
+      },
+    );
+
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+  });
+
+  it('is an error, not takeless, when getBibleTextId reports failure', async () => {
+    mockTextId.mockImplementation(
+      async (
+        _bibleId: number,
+        _bookId: number,
+        _chapter: number,
+        _verse: number,
+        onError?: () => void,
+      ) => {
+        onError?.();
+        return null;
+      },
+    );
+
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+  });
+
+  it('loads once per sync completion', async () => {
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    const readsBeforeSync = mockAssignment.mock.calls.length;
+
+    await act(() => emitSyncComplete());
+
+    await waitFor(() =>
+      expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 1),
+    );
+    // A duplicate listener would land a second read just after the first.
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+    });
+    // AC6: one sync completion → one loader call (was also 1 before via
+    // React batching of two setEpoch listeners; pilot drops the duplicate
+    // listener, measured count stays 1).
+    expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 1);
+  });
+
+  it('invalidates the passage root once when two Passages share a client', async () => {
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    const second = await renderHook(() => usePassage(6, 1, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage.status).toBe('ready'),
+    );
+    await waitFor(() =>
+      expect(second.result.current.passage.status).toBe('ready'),
+    );
+    const readsBeforeSync = mockAssignment.mock.calls.length;
+
+    await act(() => emitSyncComplete());
+
+    await waitFor(() =>
+      expect(mockAssignment.mock.calls.length).toBeGreaterThan(readsBeforeSync),
+    );
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+    });
+    // One root invalidation refreshes each active key once — not twice.
+    expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 2);
+    await second.unmount();
+    await first.unmount();
+  });
+
+  it('does not show the previous account as a placeholder after a switch', async () => {
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+
+    const releaseAssignment = holdNextCall(mockAssignment);
+    mockEpoch = 1;
+    await rerender({});
+
+    expect(result.current.passage.status).toBe('loading');
+    await act(async () => releaseAssignment());
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+  });
+
+  it('does not show the previous account as a placeholder when the owner changes', async () => {
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+
+    const releaseAssignment = holdNextCall(mockAssignment);
+    mockOwner = 43;
+    await rerender({});
+
+    expect(result.current.passage.status).toBe('loading');
+    await act(async () => releaseAssignment());
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(mockTakes).toHaveBeenLastCalledWith(1022, 43, expect.anything(), 3);
+  });
+
+  it('retries a failed first read when reload is called', async () => {
+    mockAssignment.mockRejectedValueOnce(new Error('db'));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+
+    await act(async () => result.current.reload());
+
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
   });
 
   it('is the whole chapter without a pericope set', async () => {
     mockSetId.mockResolvedValue(null);
 
-    const { result } = await renderHook(() => usePassage(5, 1, 3));
+    const { result } = await renderHook(() => usePassage(5, 1, 3), { wrapper });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({
@@ -200,7 +438,9 @@ describe('usePassage', () => {
   it('is the whole chapter when recording verse by verse', async () => {
     mockUnit = 'verse';
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(mockSetId).not.toHaveBeenCalled();
@@ -215,15 +455,26 @@ describe('usePassage', () => {
   it("loads in a recovered take's unit rather than the setting's", async () => {
     mockUnit = 'verse';
 
-    const { result } = await renderHook(() => usePassage(5, 23, 3, 'pericope'));
+    const { result } = await renderHook(
+      () => usePassage(5, 23, 3, 'pericope'),
+      { wrapper },
+    );
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
-    expect(mockPericope).toHaveBeenCalledWith(41, 14, 23, 7);
+    expect(mockPericope).toHaveBeenCalledWith(
+      41,
+      14,
+      23,
+      7,
+      expect.any(Function),
+    );
     expect(result.current.passage).toMatchObject({ wholeChapter: false });
   });
 
   it('shows loading, not the old passage, while the other unit loads', async () => {
-    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3));
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
 
     // The other unit's coverage read stays in flight until released.
@@ -238,15 +489,17 @@ describe('usePassage', () => {
     );
   });
 
-  it('is missing, not stuck loading, when the other unit fails to load', async () => {
-    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3));
+  it('is an error, not missing, when the other unit fails to load', async () => {
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
 
     mockAssignment.mockRejectedValueOnce(new Error('db'));
     mockUnit = 'verse';
     await rerender({});
 
-    await waitFor(() => expect(result.current.passage.status).toBe('missing'));
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
   });
 
   it('counts a one-verse pericope take as a passage take', async () => {
@@ -260,7 +513,9 @@ describe('usePassage', () => {
       },
     ]);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     const passage = result.current.passage;
@@ -287,7 +542,9 @@ describe('usePassage', () => {
       },
     ]);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     const passage = result.current.passage;
@@ -299,7 +556,9 @@ describe('usePassage', () => {
   it('is missing when the chapter is gone', async () => {
     mockAssignment.mockResolvedValue(null);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('missing'));
   });
@@ -308,7 +567,9 @@ describe('usePassage', () => {
     mockTexts.mockResolvedValueOnce([]);
     mockSync.mockResolvedValue(undefined);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: false });
 
@@ -323,27 +584,253 @@ describe('usePassage', () => {
     expect(result.current.downloadState).toBe('idle');
   });
 
+  it('keeps committed text when an older refetch finishes last', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    mockSync.mockResolvedValue(undefined);
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    let release!: () => void;
+    mockTexts.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = () => resolve([]);
+        }),
+    );
+    await act(() => emitSyncComplete());
+    await waitFor(() => expect(release).toBeDefined());
+    await act(() => result.current.download());
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: true }),
+    );
+
+    await act(() => release());
+    await waitFor(() => expect(testClient.isFetching()).toBe(0));
+    expect(testClient.getQueryCache().getAll()[0]?.state.data).toMatchObject({
+      downloaded: true,
+    });
+    expect(result.current.passage).toMatchObject({ downloaded: true });
+    expect(result.current.downloadState).toBe('idle');
+  });
+
+  it('does not mark download failed when sync supersedes the post-download read', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    let finishTransfer!: () => void;
+    mockSync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishTransfer = resolve;
+        }),
+    );
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    let releasePostDownload!: () => void;
+    mockTexts.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releasePostDownload = () => resolve(verseTexts);
+        }),
+    );
+    await act(() => finishTransfer());
+    await waitFor(() => expect(releasePostDownload).toBeDefined());
+
+    await act(() => emitSyncComplete());
+    await act(() => releasePostDownload());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+    expect(result.current.passage).toMatchObject({ downloaded: true });
+  });
+
+  it('marks download failed when the text transfer rejects', async () => {
+    mockTexts.mockResolvedValue([]);
+    mockSync.mockRejectedValueOnce(new Error('network'));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    await waitFor(() => expect(result.current.downloadState).toBe('failed'));
+  });
+
+  it('keeps a pending download status separate when the drafting unit changes', async () => {
+    mockTexts.mockResolvedValue([]);
+    let rejectOld!: (error: Error) => void;
+    let finishNew!: () => void;
+    mockSync
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOld = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishNew = resolve;
+          }),
+      );
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    mockUnit = 'verse';
+    await rerender({});
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(result.current.downloadState).toBe('idle');
+    await act(() => result.current.download());
+    expect(finishNew).toBeDefined();
+
+    await act(() => rejectOld(new Error('older download failed')));
+    expect(result.current.downloadState).toBe('downloading');
+    mockTexts.mockResolvedValue(verseTexts);
+    await act(() => finishNew());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+  });
+
+  it('does not inherit a prior download status after an account switch', async () => {
+    mockTexts.mockResolvedValue([]);
+    let rejectOld!: (error: Error) => void;
+    mockSync.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    mockOwner = 99;
+    mockEpoch = 1;
+    mockTexts.mockResolvedValue(verseTexts);
+    await rerender({});
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(result.current.downloadState).toBe('idle');
+
+    await act(() => rejectOld(new Error('prior account download failed')));
+    expect(result.current.downloadState).toBe('idle');
+  });
+
+  it('leaves download idle after a post-sync SQLite read failure so Retry can reload', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    mockSync.mockResolvedValue(undefined);
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    mockAssignment.mockRejectedValueOnce(new Error('SQLite read failed'));
+    await act(() => result.current.download());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+    expect(mockSync).toHaveBeenCalledTimes(1);
+
+    mockAssignment.mockResolvedValue(baseAssignment);
+    mockTexts.mockResolvedValue(verseTexts);
+    await act(async () => result.current.reload());
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: true }),
+    );
+    expect(mockSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows cached content but checks SQLite before auto-downloading on reopen', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage).toMatchObject({ downloaded: false }),
+    );
+    await first.unmount();
+
+    const releaseRead = holdNextCall(mockAssignment);
+    mockOnline = true;
+    const reopened = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    expect(reopened.result.current.passage).toMatchObject({
+      downloaded: false,
+    });
+    expect(mockSync).not.toHaveBeenCalled();
+    await act(() => releaseRead());
+    await waitFor(() =>
+      expect(reopened.result.current.passage).toMatchObject({
+        downloaded: true,
+      }),
+    );
+    expect(mockSync).not.toHaveBeenCalled();
+  });
+
+  it('reads SQLite even when TanStack Query is offline', async () => {
+    const wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    try {
+      const { result } = await renderHook(() => usePassage(5, 22, 3), {
+        wrapper,
+      });
+      await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    } finally {
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
+  it('exposes the first failure without retrying even with a retrying client', async () => {
+    const defaults = testClient.getDefaultOptions();
+    testClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retry: 1, retryDelay: 0 },
+    });
+    mockAssignment.mockRejectedValueOnce(new Error('SQLite read failed'));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
+    expect(mockAssignment).toHaveBeenCalledTimes(1);
+  });
+
   it('downloads the missing text once on open when online, like Legacy drafting', async () => {
     mockOnline = true;
     mockTexts.mockResolvedValueOnce([]);
     mockSync.mockResolvedValue(undefined);
 
-    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3));
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() =>
       expect(result.current.passage).toMatchObject({ downloaded: true }),
     );
     expect(mockSync).toHaveBeenCalledTimes(1);
+    const readsBeforeFocus = mockAssignment.mock.calls.length;
     await rerender({});
     await act(() => focusEffect?.());
-    await waitFor(() => expect(mockAssignment).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeFocus + 1),
+    );
     expect(mockSync).toHaveBeenCalledTimes(1);
   });
 
   it("doesn't download on open while offline", async () => {
     mockTexts.mockResolvedValue([]);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() =>
       expect(result.current.passage).toMatchObject({ downloaded: false }),
@@ -356,7 +843,9 @@ describe('usePassage', () => {
     mockTexts.mockResolvedValue([]);
     mockSync.mockResolvedValue(undefined);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.downloadState).toBe('failed'));
     expect(mockSync).toHaveBeenCalledTimes(1);
@@ -375,7 +864,9 @@ describe('usePassage', () => {
     });
     mockEnsureIso.mockResolvedValueOnce(true);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     await waitFor(() =>
@@ -395,7 +886,9 @@ describe('usePassage', () => {
       sourceLanguageCode: '',
     });
 
-    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3));
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(mockEnsureIso).not.toHaveBeenCalled();
@@ -409,7 +902,9 @@ describe('usePassage', () => {
 
   it("doesn't repair the code when it's there", async () => {
     mockOnline = true;
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(mockEnsureIso).not.toHaveBeenCalled();
@@ -420,7 +915,9 @@ describe('usePassage', () => {
       verseTexts.map(v => (v.verseNumber === 25 ? { ...v, text: '' } : v)),
     );
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: false });
@@ -433,7 +930,7 @@ describe('usePassage', () => {
       totalVerses: 0,
     });
 
-    const { result } = await renderHook(() => usePassage(5, 1, 3));
+    const { result } = await renderHook(() => usePassage(5, 1, 3), { wrapper });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: true });
@@ -447,7 +944,7 @@ describe('usePassage', () => {
     });
     mockTexts.mockResolvedValue([]);
 
-    const { result } = await renderHook(() => usePassage(5, 1, 3));
+    const { result } = await renderHook(() => usePassage(5, 1, 3), { wrapper });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: false });
@@ -460,7 +957,7 @@ describe('usePassage', () => {
       totalVerses: verseTexts.length,
     });
 
-    const { result } = await renderHook(() => usePassage(5, 1, 3));
+    const { result } = await renderHook(() => usePassage(5, 1, 3), { wrapper });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: true });
@@ -473,7 +970,7 @@ describe('usePassage', () => {
       totalVerses: verseTexts.length + 1,
     });
 
-    const { result } = await renderHook(() => usePassage(5, 1, 3));
+    const { result } = await renderHook(() => usePassage(5, 1, 3), { wrapper });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: false });
@@ -482,7 +979,9 @@ describe('usePassage', () => {
   it("judges a pericope on its own verses, not the chapter's count", async () => {
     mockAssignment.mockResolvedValue({ ...baseAssignment, totalVerses: 99 });
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
     expect(result.current.passage).toMatchObject({ downloaded: true });
@@ -501,7 +1000,9 @@ describe('usePassage', () => {
     mockTexts.mockResolvedValue([]);
     mockSync.mockResolvedValue(undefined);
 
-    const { result } = await renderHook(() => usePassage(5, 25, 3));
+    const { result } = await renderHook(() => usePassage(5, 25, 3), {
+      wrapper,
+    });
     await waitFor(() =>
       expect(result.current.passage).toMatchObject({ downloaded: false }),
     );
@@ -525,7 +1026,9 @@ describe('usePassage', () => {
   it('shows waiting to send while a stage advance is queued', async () => {
     mockPending.mockResolvedValue(true);
 
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
 
     await waitFor(() =>
       expect(result.current.passage).toMatchObject({ waitingToSend: true }),
@@ -533,7 +1036,9 @@ describe('usePassage', () => {
   });
 
   it('reloads after a sync and keeps the passage when the reload fails', async () => {
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
 
     mockAssignment.mockRejectedValueOnce(new Error('offline'));
@@ -543,21 +1048,23 @@ describe('usePassage', () => {
     expect(result.current.passage.status).toBe('ready');
   });
 
-  it('drops the previous passage when a different chapter fails to load', async () => {
+  it('drops the previous passage to an error when a different chapter fails to load', async () => {
     const { result, rerender } = await renderHook(
       ({ id }: { id: number }) => usePassage(id, 22, 3),
-      { initialProps: { id: 5 } },
+      { initialProps: { id: 5 }, wrapper },
     );
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
 
     mockAssignment.mockRejectedValueOnce(new Error('gone'));
     await rerender({ id: 6 });
 
-    await waitFor(() => expect(result.current.passage.status).toBe('missing'));
+    await waitFor(() => expect(result.current.passage.status).toBe('error'));
   });
 
   it('reloads when the screen is focused again', async () => {
-    const { result } = await renderHook(() => usePassage(5, 22, 3));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
     await waitFor(() => expect(result.current.passage.status).toBe('ready'));
 
     await act(() => focusEffect?.());
