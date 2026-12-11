@@ -47,15 +47,17 @@ function recordingTake(over: Partial<FrontTake> = {}): FrontTake {
 function Card({
   take,
   firstVerse = 1,
+  blockedReason = null,
 }: {
   take: FrontTake;
   firstVerse?: number;
+  blockedReason?: string | null;
 }) {
   const mode = useSharedValue(1);
   return (
     <TakeCard
       take={take}
-      blockedReason={null}
+      blockedReason={blockedReason}
       firstVerse={firstVerse}
       mode={mode}
       shown
@@ -63,8 +65,14 @@ function Card({
   );
 }
 
-async function renderTake(take: FrontTake, firstVerse = 1) {
-  const result = await render(<Card take={take} firstVerse={firstVerse} />);
+async function renderTake(
+  take: FrontTake,
+  firstVerse = 1,
+  blockedReason: string | null = null,
+) {
+  const result = await render(
+    <Card take={take} firstVerse={firstVerse} blockedReason={blockedReason} />,
+  );
   await fireEvent(screen.getByTestId('passage-take-wave-slot'), 'layout', {
     nativeEvent: { layout: { width: SLOT, height: 52 } },
   });
@@ -188,5 +196,27 @@ describe('TakeCard live waveform', () => {
     await renderTake(recordingTake());
 
     expect(barCount()).toBe(SLOT_BARS);
+  });
+
+  it('shows the full five-take cap message without clipping to one line', async () => {
+    const reason =
+      'A verse here has 5 takes. Switch to verse by verse in Settings and delete one to record.';
+    await renderTake(
+      recordingTake({
+        recording: false,
+        durationMs: 1200,
+        onToggleOfficial: () => {},
+      }),
+      1,
+      reason,
+    );
+
+    const label = screen.getByText(reason);
+    expect(label).toBeTruthy();
+    expect(label.props.numberOfLines).toBeUndefined();
+    const rowStyle = StyleSheet.flatten(label.parent?.props?.style ?? []);
+    expect(rowStyle).toEqual(
+      expect.objectContaining({ alignItems: 'flex-start' }),
+    );
   });
 });
