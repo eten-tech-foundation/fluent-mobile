@@ -32,7 +32,9 @@ import { type Ready } from './ready';
 
 export type { ScriptNotes } from './noteWords';
 import { useScriptMetrics } from './scriptMetrics';
+import type { ChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
 import type { VerseSteps } from './useRecorder';
+import { PericopePages } from './PericopePages';
 import { VersePages } from './VersePages';
 
 /**
@@ -49,6 +51,8 @@ export function ScriptPager({
   playingVerse,
   verseSteps,
   versePages,
+  pericopeSteps,
+  pericopePages,
   top,
   height,
   scriptRef,
@@ -65,6 +69,9 @@ export function ScriptPager({
   verseSteps: VerseSteps | null;
   /** The open player in verse mode shows a page per verse instead. */
   versePages: boolean;
+  /** Pericope mode: swipe between units in the chapter (#884). */
+  pericopeSteps: ChapterPericopeSteps | null;
+  pericopePages: boolean;
   /** Where the script sits, hero then player. */
   top: readonly [number, number];
   height: readonly [number, number];
@@ -111,7 +118,9 @@ export function ScriptPager({
   // Notes quoting another translation have no phrase to tap. The script lists
   // the passage's; a verse page, its verse's.
   const [pageMore, setPageMore] = useState<number[]>([]);
-  const onPages = versePages && verseSteps !== null;
+  const onPages =
+    (versePages && verseSteps !== null) ||
+    (pericopePages && pericopeSteps !== null);
   const allMore = useMemo(() => {
     const count = notes?.unplaced ?? 0;
     const from = (notes?.quotes.length ?? 0) - count;
@@ -268,8 +277,11 @@ export function ScriptPager({
             onMoreNotes={setPageMore}
           />
         ) : null}
+        {pericopePages && pericopeSteps ? (
+          <PericopePages steps={pericopeSteps} verses={passage.verses} />
+        ) : null}
         <ScrollView
-          style={versePages && verseSteps ? styles.hidden : undefined}
+          style={onPages ? styles.hidden : undefined}
           ref={scriptRef}
           // Room for the first line's chip outlines.
           contentContainerStyle={

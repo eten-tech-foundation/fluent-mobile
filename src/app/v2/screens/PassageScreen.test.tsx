@@ -2316,7 +2316,43 @@ describe('PassageScreen', () => {
         verse: 22,
         enabled: true,
       });
+      // Seek even when the verse starts at 0s so Listen does not keep an old place (#884).
+      expect(mockSeekSource).toHaveBeenCalledWith(0);
       expect(mockPlaySource).toHaveBeenCalledTimes(1);
+    });
+
+    it('restarts Listen at a tapped verse while source audio is already playing (#884)', async () => {
+      mockSource = {
+        ...mockSource,
+        isPlaying: true,
+        status: 'playing',
+        verseTimestamps: [
+          { verse: 22, startSeconds: 0 },
+          { verse: 23, startSeconds: 6 },
+        ],
+      };
+      mockPassage = {
+        ...ready,
+        verses: [ready.verses[0]!, { ...ready.verses[1]!, recorded: null }],
+      };
+      await render(<PassageScreen />);
+      mockPauseSource.mockClear();
+      mockSeekSource.mockClear();
+      mockPlaySource.mockClear();
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-verse-row-23'));
+      });
+
+      expect(mockPauseSource).toHaveBeenCalled();
+      expect(mockSeekSource).toHaveBeenCalledWith(6000);
+      expect(mockPlaySource).toHaveBeenCalled();
+      expect(mockPauseSource.mock.invocationCallOrder[0]).toBeLessThan(
+        mockSeekSource.mock.invocationCallOrder[0]!,
+      );
+      expect(mockSeekSource.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPlaySource.mock.invocationCallOrder[0]!,
+      );
     });
 
     it("opens a row's verse without playing when the source has no verse timings", async () => {
@@ -3590,16 +3626,31 @@ describe('PassageScreen', () => {
     await render(<PassageScreen />);
     await fireEvent.press(screen.getByTestId('passage-record'));
 
-    await fireEvent.press(screen.getByTestId('passage-close'));
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-close'));
+    });
     expect(screen.getByTestId('passage-confirm')).toBeTruthy();
     expect(screen.getByLabelText('Close the player')).toBeTruthy();
+    // Pause while the leave prompt is open so Resume does not leave silence (#884).
+    expect(mockPause).toHaveBeenCalledTimes(1);
 
-    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    });
     expect(mockDiscard).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(mockResume).toHaveBeenCalledTimes(1);
+
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    mockPause.mockClear();
+    await screen.rerender(<PassageScreen />);
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-close'));
+    });
     await act(async () => {
       await fireEvent.press(screen.getByTestId('passage-confirm-confirm'));
     });
+    expect(mockPause).toHaveBeenCalledTimes(1);
     expect(mockDiscard).toHaveBeenCalledTimes(1);
   });
 
