@@ -3614,6 +3614,26 @@ describe('PassageScreen', () => {
     expect(mockDiscard).not.toHaveBeenCalled();
   });
 
+  it('keeps paused recovery controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockPassage.status).toBe('ready');
+
+    // Same-key ready refresh (as after a background SQLite refetch) must keep
+    // the paused recovery chrome mounted — not drop to loading/error.
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    expect(mockPassage.status).toBe('ready');
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
   it('asks before closing the player on a take in progress', async () => {
     mockSession = { ...mockSession, state: 'recording', captureActive: true };
     await render(<PassageScreen />);

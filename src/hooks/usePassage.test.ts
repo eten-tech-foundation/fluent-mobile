@@ -346,7 +346,35 @@ describe('usePassage', () => {
     await act(async () => {
       await new Promise<void>(resolve => setTimeout(resolve, 20));
     });
+    // AC6: one sync completion → one loader call (was also 1 before via
+    // React batching of two setEpoch listeners; pilot drops the duplicate
+    // listener, measured count stays 1).
     expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 1);
+  });
+
+  it('invalidates the passage root once when two Passages share a client', async () => {
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    const second = await renderHook(() => usePassage(6, 1, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage.status).toBe('ready'),
+    );
+    await waitFor(() =>
+      expect(second.result.current.passage.status).toBe('ready'),
+    );
+    const readsBeforeSync = mockAssignment.mock.calls.length;
+
+    await act(() => emitSyncComplete());
+
+    await waitFor(() =>
+      expect(mockAssignment.mock.calls.length).toBeGreaterThan(readsBeforeSync),
+    );
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+    });
+    // One root invalidation refreshes each active key once — not twice.
+    expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 2);
+    await second.unmount();
+    await first.unmount();
   });
 
   it('does not show the previous account as a placeholder after a switch', async () => {
@@ -589,6 +617,52 @@ describe('usePassage', () => {
     expect(result.current.downloadState).toBe('idle');
   });
 
+  it('does not mark download failed when sync supersedes the post-download read', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    let finishTransfer!: () => void;
+    mockSync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishTransfer = resolve;
+        }),
+    );
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    let releasePostDownload!: () => void;
+    mockTexts.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releasePostDownload = () => resolve(verseTexts);
+        }),
+    );
+    await act(() => finishTransfer());
+    await waitFor(() => expect(releasePostDownload).toBeDefined());
+
+    await act(() => emitSyncComplete());
+    await act(() => releasePostDownload());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+    expect(result.current.passage).toMatchObject({ downloaded: true });
+  });
+
+  it('marks download failed when the text transfer rejects', async () => {
+    mockTexts.mockResolvedValue([]);
+    mockSync.mockRejectedValueOnce(new Error('network'));
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    await waitFor(() => expect(result.current.downloadState).toBe('failed'));
+  });
+
   it('keeps a pending download status separate when the drafting unit changes', async () => {
     mockTexts.mockResolvedValue([]);
     let rejectOld!: (error: Error) => void;
@@ -625,6 +699,57 @@ describe('usePassage', () => {
     mockTexts.mockResolvedValue(verseTexts);
     await act(() => finishNew());
     await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+  });
+
+  it('does not inherit a prior download status after an account switch', async () => {
+    mockTexts.mockResolvedValue([]);
+    let rejectOld!: (error: Error) => void;
+    mockSync.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    const { result, rerender } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    await act(() => result.current.download());
+    expect(result.current.downloadState).toBe('downloading');
+
+    mockOwner = 99;
+    mockEpoch = 1;
+    mockTexts.mockResolvedValue(verseTexts);
+    await rerender({});
+    await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    expect(result.current.downloadState).toBe('idle');
+
+    await act(() => rejectOld(new Error('prior account download failed')));
+    expect(result.current.downloadState).toBe('idle');
+  });
+
+  it('leaves download idle after a post-sync SQLite read failure so Retry can reload', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    mockSync.mockResolvedValue(undefined);
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    mockAssignment.mockRejectedValueOnce(new Error('SQLite read failed'));
+    await act(() => result.current.download());
+    await waitFor(() => expect(result.current.downloadState).toBe('idle'));
+    expect(mockSync).toHaveBeenCalledTimes(1);
+
+    mockAssignment.mockResolvedValue(baseAssignment);
+    mockTexts.mockResolvedValue(verseTexts);
+    await act(async () => result.current.reload());
+    await waitFor(() =>
+      expect(result.current.passage).toMatchObject({ downloaded: true }),
+    );
+    expect(mockSync).toHaveBeenCalledTimes(1);
   });
 
   it('shows cached content but checks SQLite before auto-downloading on reopen', async () => {

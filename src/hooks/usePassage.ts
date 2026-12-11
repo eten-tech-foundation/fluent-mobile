@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  hashKey,
+  isCancelledError,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useFocusEffect } from 'expo-router';
 import { getChapterAssignmentById } from '../db/queries';
 import { useAuthSession } from '../navigation/AuthSessionProvider';
@@ -10,7 +22,6 @@ import {
   releaseSourceLanguageIsoEnsure,
   syncBibleTexts,
 } from '../services/sync';
-import { onSyncComplete } from '../services/syncEvents';
 import { logger } from '../utils/logger';
 import { parseUserId } from '../utils/parseUserId';
 import { useConnectivity } from './useConnectivity';
@@ -21,6 +32,7 @@ import {
   type PassageMissing,
   type PassageReady,
 } from './loadPassageQuery';
+import { retainPassageSyncInvalidation } from './passageQuerySync';
 
 export type { PassageTake, PassageVerse } from './loadPassageQuery';
 
@@ -84,7 +96,9 @@ export function usePassage(
     ],
   );
   const queryKeyRef = useRef(queryKey);
-  queryKeyRef.current = queryKey;
+  useLayoutEffect(() => {
+    queryKeyRef.current = queryKey;
+  }, [queryKey]);
 
   const query = useQuery<PassageLoaded>({
     queryKey,
@@ -128,12 +142,8 @@ export function usePassage(
   );
   const sawFocus = useRef(false);
 
-  // The one sync-completion reload path for every Passage query.
-  useEffect(() => {
-    return onSyncComplete(() => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.passage.root });
-    });
-  }, [queryClient]);
+  // One sync-completion invalidation per QueryClient, not per mounted Passage.
+  useEffect(() => retainPassageSyncInvalidation(queryClient), [queryClient]);
 
   const reload = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: queryKeyRef.current });
@@ -169,20 +179,54 @@ export function usePassage(
         ],
       ]),
     })
-      .then(() =>
-        loadPassageQuery({
-          chapterAssignmentId,
-          anchorVerse,
-          projectUnitId,
-          draftingUnit,
-          ownerUserId: accountId,
-        }),
-      )
-      .then(async next => {
-        // A focus/sync read that started before the download committed must
-        // not replace the freshly published SQLite snapshot.
-        await queryClient.cancelQueries({ queryKey: capturedKey, exact: true });
-        queryClient.setQueryData(capturedKey, next);
+      .then(async () => {
+        // Drop pre-transfer reads, then load through the query cache so a
+        // later sync invalidation can still supersede this one (retry on
+        // CancelledError; wait for fetchStatus idle before publishing).
+        await queryClient.cancelQueries({
+          queryKey: capturedKey,
+          exact: true,
+        });
+        const readAfterTransfer = () =>
+          queryClient.fetchQuery({
+            queryKey: capturedKey,
+            networkMode: 'always',
+            retry: false,
+            queryFn: () =>
+              loadPassageQuery({
+                chapterAssignmentId,
+                anchorVerse,
+                projectUnitId,
+                draftingUnit,
+                ownerUserId: accountId,
+              }),
+          });
+        let next: PassageLoaded;
+        for (;;) {
+          try {
+            next = await readAfterTransfer();
+            break;
+          } catch (error) {
+            if (isCancelledError(error)) continue;
+            log.warn('Passage post-download read failed', { error });
+            publishDownloadState(downloadKey, 'idle');
+            return;
+          }
+        }
+        if (
+          queryClient.getQueryState(capturedKey)?.fetchStatus === 'fetching'
+        ) {
+          await queryClient.refetchQueries({
+            queryKey: capturedKey,
+            exact: true,
+          });
+          const settled = queryClient.getQueryState<PassageLoaded>(capturedKey);
+          if (settled?.status === 'error') {
+            publishDownloadState(downloadKey, 'idle');
+            return;
+          }
+          if (settled?.data) next = settled.data;
+        }
         publishDownloadState(
           downloadKey,
           next.status === 'ready' && next.downloaded ? 'idle' : 'failed',
