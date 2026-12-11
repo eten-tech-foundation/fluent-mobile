@@ -168,6 +168,8 @@ export function TakeCard({
       gap: t.spacing.md,
       minHeight: OFFICIAL_TOGGLE,
     },
+    // Cap / blocked copy wraps on small screens (#799); keep the toggle top-aligned.
+    rowBlocked: { alignItems: 'flex-start' },
     label: { ...t.type.label, color: t.roles.fgPrimary, flex: 1 },
     meta: { ...t.type.meta, color: t.roles.fgSecondary },
     onAccent: { color: t.roles.fgOnAccent },
@@ -270,7 +272,11 @@ export function TakeCard({
         </Animated.View>
       </Animated.View>
       <Animated.View
-        style={[styles.row, contentStyle]}
+        style={[
+          styles.row,
+          blockedReason ? styles.rowBlocked : null,
+          contentStyle,
+        ]}
         pointerEvents={live ? 'auto' : 'none'}
         importantForAccessibility={live ? 'auto' : 'no-hide-descendants'}
       >
@@ -280,7 +286,8 @@ export function TakeCard({
           entering={FadeIn.duration(OFFICIAL_MS)}
           exiting={FadeOut.duration(EDGE_MS)}
           style={[styles.label, take.official && styles.onAccent]}
-          numberOfLines={1}
+          // Take names stay on one line; blocked reasons (e.g. 5-take cap) wrap.
+          numberOfLines={blockedReason ? undefined : 1}
           accessibilityLiveRegion={blockedReason ? 'polite' : 'none'}
         >
           {blockedReason ?? takeLabel}
