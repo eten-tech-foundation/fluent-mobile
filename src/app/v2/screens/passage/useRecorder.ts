@@ -1158,6 +1158,26 @@ export function useRecorder({
     releaseReview,
     discardCapture: verseAudio.discardCapture,
     /**
+     * Pauses a live take (e.g. before the leave prompt). Returns whether a
+     * recording was paused so Resume can continue it (#884).
+     */
+    pauseCaptureIfRecording: async () => {
+      if (verseAudio.state !== 'recording') return false;
+      await verseAudio.pause();
+      return true;
+    },
+    /** Continues a take that was paused for the leave prompt (#884). */
+    resumeCaptureIfPaused: async () => {
+      await verseAudio.resume();
+    },
+    /** Shared leave-prompt guards for pericope swipe (#884). */
+    stepGuard: {
+      audioState: verseAudio.state,
+      discardCapture: verseAudio.discardCapture,
+      isStopPending: verseAudio.isStopPending,
+      resetCapture: session.resetCapture,
+    },
+    /**
      * Makes one of this account's takes official. Only while someone else's
      * take is official, and only from Everyone's takes, where that take is
      * on screen. The card's check stays off so it is not taken over unseen.

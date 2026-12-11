@@ -32,6 +32,7 @@ import {
   CAPTURE_LEAVE_RESUME,
   CAPTURE_LEAVE_TITLE,
 } from '../../../../constants/messages';
+import { useChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
 import { useConnectivity } from '../../../../hooks/useConnectivity';
 import { useDraftingUnit } from '../../../../hooks/useDraftingUnit';
 import { useHaptics } from '../../../../hooks/useHaptics';
@@ -116,6 +117,28 @@ function verseTurn(
   };
 }
 
+/** Pericope mode's Previous and Next step units in the chapter (#884). */
+function pericopeTurn(
+  steps: ReturnType<typeof useChapterPericopeSteps>,
+  side: 'previous' | 'next',
+): KeyAction {
+  const label = side === 'previous' ? 'Previous' : 'Next';
+  if (!steps) return NO_TURN(label);
+  const target = steps[side];
+  const unit =
+    target === null
+      ? null
+      : steps.units.find(u => u.anchorVerse === target) ?? null;
+  return {
+    label: unit === null ? label : `${label}: ${unit.title}`,
+    disabled: target === null || steps.locked,
+    onPress: () => {
+      if (target === null) return;
+      steps.go(target);
+    },
+  };
+}
+
 function listenKeys(
   source: {
     loadState: SourceAudioLoadState;
@@ -188,6 +211,7 @@ export function Sheet({
   downloadState,
   onCaptureActiveChange,
   onRegisterCaptureControls,
+  onPericopeAnchorChange,
 }: {
   passage: Ready;
   userId: number | null;
@@ -195,6 +219,8 @@ export function Sheet({
   onReload: () => void;
   /** Verse this passage was opened on; source audio seeks here. */
   anchorVerse: number;
+  /** Pericope swipe / Previous–Next updates the active unit (#884). */
+  onPericopeAnchorChange?: (anchorVerse: number) => void;
   /** In verse mode, the verse Record opens on, e.g. a recovered take's. */
   openVerse?: number;
   /** A paused take this page was opened to pick back up, as it was saved. */
@@ -425,6 +451,25 @@ export function Sheet({
   // Until the text is in, the script shows why instead.
   const versePages =
     steps !== null && expanded && passage.downloaded && steps.verses.length > 0;
+  const pericopeNav = useChapterPericopeSteps({
+    enabled:
+      unit === 'pericope' &&
+      !passage.wholeChapter &&
+      onPericopeAnchorChange !== undefined,
+    bookId: passage.assignment.bookId ?? 0,
+    chapterNumber: passage.assignment.chapterNumber,
+    projectId: passage.assignment.projectId,
+    chapterName: chapterName,
+    bookName: passage.assignment.bookName ?? '',
+    activeAnchor: anchorVerse,
+    onChange: onPericopeAnchorChange ?? (() => undefined),
+    audioState: recorder.stepGuard.audioState,
+    discardCapture: recorder.stepGuard.discardCapture,
+    isStopPending: recorder.stepGuard.isStopPending,
+    resetCapture: recorder.stepGuard.resetCapture,
+    locked: capturing,
+  });
+  const pericopePages = pericopeNav !== null && expanded && passage.downloaded;
   // Same gate as Legacy's source bar: no API until /health resolves.
   const source = useSourceAudio({
     projectId: passage.assignment.projectId,
@@ -530,17 +575,16 @@ export function Sheet({
     if (loadState !== 'ready') return;
     setPlayAt(null);
     // Without its timing it would play from the top of the chapter.
-    if (isPlaying || !hasVerseStart(playAt, verseTimestamps, dblAudioBibleId)) {
+    if (!hasVerseStart(playAt, verseTimestamps, dblAudioBibleId)) {
       return;
     }
     void (async () => {
       await pauseTakePlayback();
-      // Paused partway, play would resume there rather than at the verse.
-      if (source.status === 'paused') {
-        await source.seek(
-          verseStartMs(playAt, verseTimestamps, dblAudioBibleId),
-        );
+      // Restart at the tapped verse even when source audio was already playing (#884).
+      if (isPlaying) {
+        await source.pause();
       }
+      await source.seek(verseStartMs(playAt, verseTimestamps, dblAudioBibleId));
       await source.play();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -580,19 +624,35 @@ export function Sheet({
   );
 
   // A take in progress asks first, the same leave prompt as backing out.
-  const { discardCapture } = recorder;
+  const { discardCapture, pauseCaptureIfRecording, resumeCaptureIfPaused } =
+    recorder;
   const [leaving, setLeaving] = useState(false);
+  // True when close() paused a live take for the leave prompt (#884).
+  const pausedForLeave = useRef(false);
   // Nothing to leave once the take ends on its own.
   useEffect(() => {
-    if (!capturing) setLeaving(false);
+    if (!capturing) {
+      setLeaving(false);
+      pausedForLeave.current = false;
+    }
   }, [capturing]);
   const close = useCallback(() => {
     if (!capturing) {
       animateTo(false);
       return;
     }
-    setLeaving(true);
-  }, [capturing, animateTo]);
+    // One leave prompt at a time — a second Close during pause must not clear
+    // pausedForLeave and strand a paused take (#884).
+    if (leaving) return;
+    // Pause while the prompt is open so Resume doesn't leave silence in the take.
+    void (async () => {
+      const paused = await pauseCaptureIfRecording();
+      if (!pausedForLeave.current) pausedForLeave.current = paused;
+      // Take may have ended while we awaited pause — don't show a stale prompt.
+      if (!recorder.capturing && !pausedForLeave.current) return;
+      setLeaving(true);
+    })();
+  }, [capturing, leaving, animateTo, pauseCaptureIfRecording, recorder]);
   const leaveDialog: Omit<DialogProps, 'visible'> | null = leaving
     ? {
         title: CAPTURE_LEAVE_TITLE,
@@ -600,10 +660,16 @@ export function Sheet({
         confirmLabel: CAPTURE_LEAVE_DISCARD,
         cancelLabel: CAPTURE_LEAVE_RESUME,
         onConfirm: () => {
+          pausedForLeave.current = false;
           setLeaving(false);
           void discardCapture().then(() => animateTo(false));
         },
-        onCancel: () => setLeaving(false),
+        onCancel: () => {
+          const resume = pausedForLeave.current;
+          pausedForLeave.current = false;
+          setLeaving(false);
+          if (resume) void resumeCaptureIfPaused();
+        },
       }
     : null;
   const send = useStageSend({
@@ -686,6 +752,8 @@ export function Sheet({
           verseSteps={steps}
           versesAreDraft={recorder.versesAreDraft}
           versePages={versePages}
+          pericopeSteps={pericopeNav}
+          pericopePages={pericopePages}
           recordBlocked={recorder.cannotRecord}
           notices={recorder.notices}
           layout={{
@@ -840,12 +908,16 @@ export function Sheet({
             previous={
               noteOpen
                 ? noteKey(noteIndex - 1, 'Previous')
-                : verseTurn(steps, 'previous', heardVerse, replayVerse)
+                : steps
+                ? verseTurn(steps, 'previous', heardVerse, replayVerse)
+                : pericopeTurn(pericopeNav, 'previous')
             }
             next={
               noteOpen
                 ? noteKey(noteIndex + 1, 'Next')
-                : verseTurn(steps, 'next', heardVerse, replayVerse)
+                : steps
+                ? verseTurn(steps, 'next', heardVerse, replayVerse)
+                : pericopeTurn(pericopeNav, 'next')
             }
           />
         }

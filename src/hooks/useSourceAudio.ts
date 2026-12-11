@@ -408,13 +408,20 @@ export function useSourceAudio({
     if (playbackRef.current.status === 'paused') {
       if (seekToVerseOnNextPlayRef.current) {
         seekToVerseOnNextPlayRef.current = false;
-        const startMs = verseStartMs(
-          verseRef.current,
-          timestampsRef.current,
-          dblIdRef.current,
-        );
-        if (startMs > 0) {
-          await playbackRef.current.seek(startMs);
+        if (
+          hasVerseStart(
+            verseRef.current,
+            timestampsRef.current,
+            dblIdRef.current,
+          )
+        ) {
+          await playbackRef.current.seek(
+            verseStartMs(
+              verseRef.current,
+              timestampsRef.current,
+              dblIdRef.current,
+            ),
+          );
           if (playGeneration !== playGenerationRef.current) return;
         }
       }
@@ -426,15 +433,19 @@ export function useSourceAudio({
 
     const shouldSeekToVerse = seekToVerseOnNextPlayRef.current;
     seekToVerseOnNextPlayRef.current = false;
-    const startMs = shouldSeekToVerse
+    const timed =
+      shouldSeekToVerse &&
+      hasVerseStart(verseRef.current, timestampsRef.current, dblIdRef.current);
+    const startMs = timed
       ? verseStartMs(verseRef.current, timestampsRef.current, dblIdRef.current)
-      : 0;
+      : null;
     // Load + optional verse seek before play so first start is not 0:00.
+    // Seek even when startMs is 0 (verse 1 timed at the top) (#884).
     setIsLoadingAudio(true);
     try {
       await playbackRef.current.load(currentUri);
       if (playGeneration !== playGenerationRef.current) return;
-      if (startMs > 0) {
+      if (startMs !== null) {
         await playbackRef.current.seek(startMs);
         if (playGeneration !== playGenerationRef.current) return;
       }
