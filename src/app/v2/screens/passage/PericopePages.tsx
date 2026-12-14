@@ -8,8 +8,8 @@ import {
 } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { INACTIVE_SIZE } from '../../../../components/ui/PageDots';
+import { BUTTON_SIZE } from '../../../../components/ui/RoundButton';
 import type { ChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
-import type { PassageVerse } from '../../../../hooks/usePassage';
 import { useTheme, useThemedStyles } from '../../../../theme/useTheme';
 import type { BibleUnit } from '../../../../utils/bibleTabUnits';
 import { useScriptMetrics } from './scriptMetrics';
@@ -24,14 +24,16 @@ const MAX_DOTS = 12;
  */
 export function PericopePages({
   steps,
-  verses,
+  script,
+  hasMoreNotes,
 }: {
   steps: ChapterPericopeSteps;
-  /** Script for the active pericope only. */
-  verses: PassageVerse[];
+  /** The same interactive script shown on the passage hero. */
+  script: React.ReactElement | null;
+  hasMoreNotes: boolean;
 }) {
   const reduceMotion = useReducedMotion();
-  const { largeLine, fadeLarge } = useScriptMetrics();
+  const { fadeLarge } = useScriptMetrics();
   const theme = useTheme();
   const styles = useThemedStyles(t => ({
     pages: { flex: 1 },
@@ -55,7 +57,6 @@ export function PericopePages({
     },
     count: { ...t.type.meta, color: t.roles.fgSecondary },
     title: { ...t.type.label, color: t.roles.fgPrimary, flexShrink: 1 },
-    reading: { ...t.type.lead, color: t.roles.fgPrimary },
     placeholder: { ...t.type.body, color: t.roles.fgSecondary },
   }));
   const [width, setWidth] = useState(0);
@@ -98,8 +99,7 @@ export function PericopePages({
           const up = e.nativeEvent.actionName === 'increment';
           const at = index + (up ? 1 : -1);
           const to = steps.units[at];
-          if (!to || !turnable) return;
-          steps.go(to.anchorVerse);
+          if (!to || !turnable || !steps.go(to.anchorVerse)) return;
           AccessibilityInfo.announceForAccessibility(
             `${to.title}, ${at + 1} of ${count}`,
           );
@@ -142,17 +142,30 @@ export function PericopePages({
             const i = Math.round(e.nativeEvent.contentOffset.x / width);
             const next = steps.units[i];
             if (!next || i === shown.current) return;
+            if (!steps.go(next.anchorVerse)) {
+              // A save may begin after the swipe starts. Restore the real
+              // page rather than leaving the stopped gesture on a neighbor.
+              listRef.current?.scrollToIndex({
+                index,
+                animated: !reduceMotion,
+              });
+              return;
+            }
             shown.current = i;
-            steps.go(next.anchorVerse);
           }}
-          extraData={verses}
+          extraData={script}
           renderItem={({ item }) => {
             const active = item.anchorVerse === steps.current;
             return (
               <ScrollView
                 style={{ width }}
                 contentContainerStyle={{
-                  paddingBottom: fadeLarge + theme.spacing.lg,
+                  paddingBottom: Math.max(
+                    fadeLarge + theme.spacing.lg,
+                    hasMoreNotes
+                      ? BUTTON_SIZE + theme.spacing.md + theme.spacing.lg
+                      : 0,
+                  ),
                   gap: theme.spacing.md,
                 }}
                 showsVerticalScrollIndicator={false}
@@ -160,12 +173,9 @@ export function PericopePages({
               >
                 <Text style={styles.title}>{item.title}</Text>
                 {active ? (
-                  <Text
-                    style={[styles.reading, { lineHeight: largeLine }]}
-                    maxFontSizeMultiplier={theme.fontScale.readingMax}
-                  >
-                    {verses.map(v => `${v.verseNumber} ${v.text}`).join('\n\n')}
-                  </Text>
+                  script ?? (
+                    <Text style={styles.placeholder}>Loading passage…</Text>
+                  )
                 ) : (
                   <Text style={styles.placeholder}>Swipe to open</Text>
                 )}

@@ -971,42 +971,125 @@ export function useVerseAudio({
     verseNumber,
   ]);
 
-  const pause = useCallback(async () => {
-    try {
-      const paused = await recording.pause();
-      if (paused && sessionKey !== null) {
-        const segments = appendSegment(
-          recoveredSegmentsRef.current,
-          paused.uri,
-        );
-        recoveredSegmentsRef.current = segments;
-        const snapshot = capturePersistRef.current;
-        // A failed Stop left a take id on the marker; keep it so the eventual
-        // save still commits under that id (#1047).
-        const priorMarker = findOwnPausedTake(sessionKey, userId);
-        upsertPausedTake({
-          sessionKey,
-          segments,
-          elapsedMs: recoveredElapsedMsRef.current + paused.durationMs,
-          startedAt: new Date().toISOString(),
-          chapterAssignmentId: chapterAssignmentId ?? undefined,
-          verseNumber,
-          // Freeze the capture span so recovery persists the same unit even if
-          // the drafting mode changed before the take is resumed (#567).
-          capture: snapshot ? toMarkerCapture(snapshot) : undefined,
-          userId: userId ?? undefined,
-          ...(priorMarker?.takeId !== undefined
-            ? { takeId: priorMarker.takeId, phase: 'paused' as const }
-            : {}),
-        });
+  const pauseImpl = useCallback(
+    async (expectedCapture?: object) => {
+      if (
+        expectedCapture &&
+        (capturePersistRef.current !== expectedCapture ||
+          recording.getStatus() !== 'recording' ||
+          isStopPending())
+      )
+        return false;
+      try {
+        const paused = await recording.pause();
+        if (
+          expectedCapture &&
+          (capturePersistRef.current !== expectedCapture ||
+            recording.getStatus() !== 'paused' ||
+            isStopPending())
+        )
+          return false;
+        if (!paused) return false;
+        if (paused.uri !== null && sessionKey !== null) {
+          const segments = appendSegment(
+            recoveredSegmentsRef.current,
+            paused.uri,
+          );
+          recoveredSegmentsRef.current = segments;
+          const snapshot = capturePersistRef.current;
+          // A failed Stop left a take id on the marker; keep it so the eventual
+          // save still commits under that id (#1047).
+          const priorMarker = findOwnPausedTake(sessionKey, userId);
+          upsertPausedTake({
+            sessionKey,
+            segments,
+            elapsedMs: recoveredElapsedMsRef.current + paused.durationMs,
+            startedAt: new Date().toISOString(),
+            chapterAssignmentId: chapterAssignmentId ?? undefined,
+            verseNumber,
+            // Freeze the capture span so recovery persists the same unit even if
+            // the drafting mode changed before the take is resumed (#567).
+            capture: snapshot ? toMarkerCapture(snapshot) : undefined,
+            userId: userId ?? undefined,
+            ...(priorMarker?.takeId !== undefined
+              ? { takeId: priorMarker.takeId, phase: 'paused' as const }
+              : {}),
+          });
+        }
+        dispatch({ type: 'PAUSE' });
+        return true;
+      } catch (error) {
+        if (expectedCapture && capturePersistRef.current !== expectedCapture)
+          return false;
+        const message = error instanceof Error ? error.message : 'pause failed';
+        setErrorMessage(message);
+        dispatch({ type: 'ERROR', message });
+        return false;
       }
-      dispatch({ type: 'PAUSE' });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'pause failed';
-      setErrorMessage(message);
-      dispatch({ type: 'ERROR', message });
-    }
-  }, [chapterAssignmentId, recording, sessionKey, userId, verseNumber]);
+    },
+    [
+      chapterAssignmentId,
+      isStopPending,
+      recording,
+      sessionKey,
+      userId,
+      verseNumber,
+    ],
+  );
+
+  const pause = useCallback(async () => {
+    await pauseImpl();
+  }, [pauseImpl]);
+  // An object identity changes when a take ends or a replacement capture starts.
+  const getCaptureToken = useCallback(
+    (): object | null => capturePersistRef.current,
+    [],
+  );
+  const pausedForLeaveRef = useRef<object | null>(null);
+  const pauseForLeave = useCallback(
+    async (token: object) => {
+      if (
+        !(await pauseImpl(token)) ||
+        capturePersistRef.current !== token ||
+        recording.getStatus() !== 'paused'
+      )
+        return false;
+      pausedForLeaveRef.current = token;
+      return true;
+    },
+    [pauseImpl, recording],
+  );
+  const resumeForLeave = useCallback(
+    async (token: object) => {
+      if (pausedForLeaveRef.current !== token) return;
+      pausedForLeaveRef.current = null;
+      if (
+        capturePersistRef.current !== token ||
+        recording.getStatus() !== 'paused' ||
+        isStopPending()
+      )
+        return;
+      setErrorMessage(null);
+      try {
+        // Never use the generic recovery path, which can start a new segment.
+        await recording.resume();
+        if (
+          capturePersistRef.current === token &&
+          recording.getStatus() === 'recording' &&
+          !isStopPending()
+        ) {
+          dispatch({ type: 'RESUME' });
+        }
+      } catch (error) {
+        if (capturePersistRef.current !== token) return;
+        const message =
+          error instanceof Error ? error.message : 'resume failed';
+        setErrorMessage(message);
+        dispatch({ type: 'ERROR', message });
+      }
+    },
+    [isStopPending, recording],
+  );
 
   // Background auto-pause runs the exact same path as the Pause button (#567).
   autoPauseRef.current = () => {
@@ -1014,6 +1097,7 @@ export function useVerseAudio({
   };
 
   const resume = useCallback(async () => {
+    pausedForLeaveRef.current = null;
     const recovering = recording.status === 'idle';
     setErrorMessage(null);
     try {
@@ -1977,6 +2061,9 @@ export function useVerseAudio({
     start,
     pause,
     resume,
+    getCaptureToken,
+    pauseForLeave,
+    resumeForLeave,
     stop,
     isStopPending,
     discardCapture,

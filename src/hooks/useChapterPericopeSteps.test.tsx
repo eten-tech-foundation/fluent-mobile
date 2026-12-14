@@ -30,6 +30,10 @@ const base = {
   discardCapture: jest.fn(async () => {}),
   isStopPending: () => false,
   resetCapture: jest.fn(),
+  stepAfterDelete: (request: () => void) => {
+    request();
+    return true;
+  },
   locked: false,
 };
 

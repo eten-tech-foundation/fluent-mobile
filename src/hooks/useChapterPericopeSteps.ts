@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getPericopesForChapter } from '../db/queries';
 import { getProjectPericopeSetId } from '../db/repository';
-import { buildBibleUnits, type BibleUnit } from '../utils/bibleTabUnits';
+import {
+  buildBibleUnits,
+  unitContainsVerse,
+  type BibleUnit,
+} from '../utils/bibleTabUnits';
 import { logger } from '../utils/logger';
 import type { VerseAudioState } from './verseAudioReducer';
 import { useVerseStep } from './useVerseStep';
@@ -25,6 +29,7 @@ export function useChapterPericopeSteps({
   discardCapture,
   isStopPending,
   resetCapture,
+  stepAfterDelete,
   locked,
 }: {
   enabled: boolean;
@@ -39,6 +44,7 @@ export function useChapterPericopeSteps({
   discardCapture: () => Promise<void>;
   isStopPending: () => boolean;
   resetCapture: () => void;
+  stepAfterDelete: (request: () => void) => boolean;
   /** Capture in progress or saving — same lock as verse pages. */
   locked: boolean;
 }): ChapterPericopeSteps | null {
@@ -70,7 +76,7 @@ export function useChapterPericopeSteps({
           chapterName,
           bookName,
         });
-        // Book tiles only list units whose anchor sits in this chapter.
+        // Each unit must have a verse in the chapter we are paging.
         const inChapter = built.filter(u =>
           u.verses.some(v => v.chapterNumber === chapterNumber),
         );
@@ -94,9 +100,14 @@ export function useChapterPericopeSteps({
     () => units.map(u => ({ verseNumber: u.anchorVerse })),
     [units],
   );
+  // Other entry points can open any verse in the pericope, not just the
+  // anchor used by the book tiles. Keep the displayed page and stepping aligned.
+  const selected =
+    units.find(u => u.anchorVerse === activeAnchor) ??
+    units.find(u => unitContainsVerse(u, chapterNumber, activeAnchor));
   const step = useVerseStep({
     verses: stepVerses,
-    selectedVerse: activeAnchor,
+    selectedVerse: selected?.anchorVerse ?? activeAnchor,
     onChange,
     audioState,
     discardCapture,
@@ -104,15 +115,18 @@ export function useChapterPericopeSteps({
     resetCapture,
   });
 
-  if (!enabled || units.length < 2) return null;
+  if (!enabled || units.length < 2 || !selected) return null;
 
   return {
     units,
     index: Math.max(0, step.index),
     previous: step.previous,
     next: step.next,
-    current: activeAnchor,
-    go: (anchor: number) => step.request(anchor),
+    current: selected.anchorVerse,
+    go: (anchor: number) =>
+      !locked &&
+      anchor !== selected.anchorVerse &&
+      stepAfterDelete(() => step.request(anchor)),
     locked,
   };
 }
@@ -123,6 +137,7 @@ export type ChapterPericopeSteps = {
   previous: number | null;
   next: number | null;
   current: number;
-  go: (anchorVerse: number) => void;
+  /** Whether the requested page turn was accepted. */
+  go: (anchorVerse: number) => boolean;
   locked: boolean;
 };

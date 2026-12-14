@@ -467,7 +467,8 @@ export function Sheet({
     discardCapture: recorder.stepGuard.discardCapture,
     isStopPending: recorder.stepGuard.isStopPending,
     resetCapture: recorder.stepGuard.resetCapture,
-    locked: capturing,
+    stepAfterDelete: recorder.stepGuard.stepAfterDelete,
+    locked: recorder.stepGuard.locked,
   });
   const pericopePages = pericopeNav !== null && expanded && passage.downloaded;
   // Same gate as Legacy's source bar: no API until /health resolves.
@@ -580,12 +581,8 @@ export function Sheet({
     }
     void (async () => {
       await pauseTakePlayback();
-      // Restart at the tapped verse even when source audio was already playing (#884).
-      if (isPlaying) {
-        await source.pause();
-      }
-      await source.seek(verseStartMs(playAt, verseTimestamps, dblAudioBibleId));
-      await source.play();
+      // Keep the target attached to playback, including when Listen is already playing.
+      await source.play(verseStartMs(playAt, verseTimestamps, dblAudioBibleId));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playAt, stepCurrent, loadState, showRecord, expanded]);
@@ -624,35 +621,62 @@ export function Sheet({
   );
 
   // A take in progress asks first, the same leave prompt as backing out.
-  const { discardCapture, pauseCaptureIfRecording, resumeCaptureIfPaused } =
-    recorder;
-  const [leaving, setLeaving] = useState(false);
-  // True when close() paused a live take for the leave prompt (#884).
-  const pausedForLeave = useRef(false);
-  // Nothing to leave once the take ends on its own.
+  const {
+    discardCapture,
+    getCaptureToken,
+    pauseForLeave,
+    resumeForLeave,
+    captureState,
+  } = recorder;
+  type LeavePrompt = { token: object; pausedByPrompt: boolean };
+  const [leaving, setLeaving] = useState<LeavePrompt | null>(null);
+  // Reserve the operation synchronously, before pause can yield or re-render.
+  const leaveAttempt = useRef<LeavePrompt | null>(null);
+  const currentCaptureToken = capturing ? getCaptureToken() : null;
   useEffect(() => {
-    if (!capturing) {
-      setLeaving(false);
-      pausedForLeave.current = false;
+    if (
+      leaveAttempt.current &&
+      leaveAttempt.current.token !== currentCaptureToken
+    ) {
+      leaveAttempt.current = null;
+      setLeaving(null);
     }
-  }, [capturing]);
+  }, [currentCaptureToken]);
+  useEffect(
+    () => () => {
+      leaveAttempt.current = null;
+    },
+    [],
+  );
   const close = useCallback(() => {
     if (!capturing) {
       animateTo(false);
       return;
     }
-    // One leave prompt at a time — a second Close during pause must not clear
-    // pausedForLeave and strand a paused take (#884).
-    if (leaving) return;
-    // Pause while the prompt is open so Resume doesn't leave silence in the take.
+    const token = getCaptureToken();
+    if (
+      !token ||
+      leaveAttempt.current ||
+      (captureState !== 'recording' && captureState !== 'paused')
+    )
+      return;
+    const attempt: LeavePrompt = { token, pausedByPrompt: false };
+    leaveAttempt.current = attempt;
     void (async () => {
-      const paused = await pauseCaptureIfRecording();
-      if (!pausedForLeave.current) pausedForLeave.current = paused;
-      // Take may have ended while we awaited pause — don't show a stale prompt.
-      if (!recorder.capturing && !pausedForLeave.current) return;
-      setLeaving(true);
+      if (captureState === 'recording') {
+        attempt.pausedByPrompt = await pauseForLeave(token);
+      }
+      if (leaveAttempt.current !== attempt) return;
+      if (
+        getCaptureToken() !== token ||
+        (captureState === 'recording' && !attempt.pausedByPrompt)
+      ) {
+        leaveAttempt.current = null;
+        return;
+      }
+      setLeaving(attempt);
     })();
-  }, [capturing, leaving, animateTo, pauseCaptureIfRecording, recorder]);
+  }, [capturing, captureState, animateTo, getCaptureToken, pauseForLeave]);
   const leaveDialog: Omit<DialogProps, 'visible'> | null = leaving
     ? {
         title: CAPTURE_LEAVE_TITLE,
@@ -660,15 +684,17 @@ export function Sheet({
         confirmLabel: CAPTURE_LEAVE_DISCARD,
         cancelLabel: CAPTURE_LEAVE_RESUME,
         onConfirm: () => {
-          pausedForLeave.current = false;
-          setLeaving(false);
+          if (leaveAttempt.current !== leaving) return;
+          leaveAttempt.current = null;
+          setLeaving(null);
+          if (getCaptureToken() !== leaving.token) return;
           void discardCapture().then(() => animateTo(false));
         },
         onCancel: () => {
-          const resume = pausedForLeave.current;
-          pausedForLeave.current = false;
-          setLeaving(false);
-          if (resume) void resumeCaptureIfPaused();
+          if (leaveAttempt.current !== leaving) return;
+          leaveAttempt.current = null;
+          setLeaving(null);
+          if (leaving.pausedByPrompt) void resumeForLeave(leaving.token);
         },
       }
     : null;

@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { useSourceAudio } from './useSourceAudio';
+import { createPlaybackEngine } from '../audio/createPlaybackEngine';
 import { ApiError } from '../types/api/errors';
 import { clearPassageResourceReuse } from '../services/passageResourceReuse';
 import type { UseSourceAudioArgs } from './useSourceAudio';
@@ -22,6 +23,7 @@ jest.mock('../services/offlineSourceAudio', () => ({
 }));
 
 const mockPlaybackPlay = jest.fn();
+const mockPlaybackResume = jest.fn();
 const mockPlaybackStop = jest.fn();
 const mockPlaybackPause = jest.fn();
 const mockPlaybackLoad = jest.fn();
@@ -50,6 +52,10 @@ jest.mock('./usePlaybackEngine', () => {
         play: async (...args: unknown[]) => {
           setStatus('playing');
           return mockPlaybackPlay(...args);
+        },
+        resume: async (...args: unknown[]) => {
+          await mockPlaybackResume(...args);
+          setStatus('playing');
         },
         stop: async (...args: unknown[]) => {
           setStatus('idle');
@@ -101,6 +107,7 @@ describe('useSourceAudio', () => {
     switchAccount('', null);
     jest.clearAllMocks();
     mockPlaybackPlay.mockResolvedValue(undefined);
+    mockPlaybackResume.mockReset();
     mockPlaybackStop.mockResolvedValue(undefined);
     mockPlaybackPause.mockResolvedValue(undefined);
     mockPlaybackLoad.mockResolvedValue(undefined);
@@ -179,6 +186,211 @@ describe('useSourceAudio', () => {
     await waitFor(() => {
       expect(mockPlaybackSeek).toHaveBeenCalledWith(4000);
     });
+  });
+
+  it.each([
+    { verse: 1, atMs: 0 },
+    { verse: 2, atMs: 4000 },
+  ])(
+    'keeps an explicit Listen target of $atMs ms when native play resets the position',
+    async ({ verse, atMs }) => {
+      const uri = 'https://cdn.example/ch.mp3';
+      fetchChapterSourceAudio.mockResolvedValue({
+        provider: 'aquifer',
+        bible: { name: 'BSB', abbreviation: 'BSB' },
+        bookCode: 'MRK',
+        chapter: 1,
+        items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+        verseTimestamps: [
+          { verse: 1, startSeconds: 0 },
+          { verse: 2, startSeconds: 4 },
+        ],
+      });
+      let position = 8;
+      let playing = true;
+      const player = {
+        isLoaded: true,
+        duration: 20,
+        get currentTime() {
+          return position;
+        },
+        get playing() {
+          return playing;
+        },
+        replace: jest.fn(),
+        pause: jest.fn(() => {
+          playing = false;
+        }),
+        // Simulate the device losing the pre-play seek.
+        play: jest.fn(() => {
+          position = 1;
+          playing = true;
+        }),
+        seekTo: jest.fn(async (seconds: number) => {
+          position = seconds;
+        }),
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => undefined,
+        onPositionChange: ms => {
+          playbackState.positionMs = ms;
+        },
+      });
+      await engine.load(uri);
+      mockPlaybackResume.mockImplementation(engine.resume);
+      const { result } = await renderHook(() =>
+        useSourceAudio({ ...baseArgs(), verse }),
+      );
+      await waitFor(() => expect(result.current.loadState).toBe('ready'));
+      await act(async () => {
+        await result.current.play();
+      });
+      expect(result.current.status).toBe('playing');
+      mockPlaybackLoad.mockClear();
+      mockPlaybackPlay.mockClear();
+      onPlayingVerseChange.mockClear();
+
+      await act(async () => {
+        await result.current.play(atMs);
+      });
+
+      expect(mockPlaybackResume).toHaveBeenCalledWith(atMs, uri);
+      expect(mockPlaybackLoad).not.toHaveBeenCalled();
+      expect(mockPlaybackPlay).not.toHaveBeenCalled();
+      expect(mockPlaybackPause).not.toHaveBeenCalled();
+      expect(player.currentTime).toBe(atMs / 1000);
+      expect(player.playing).toBe(true);
+      expect(onPlayingVerseChange).toHaveBeenLastCalledWith(verse);
+    },
+  );
+
+  it('does not replace a newer scrub highlight when initial Listen playback settles', async () => {
+    const uri = 'https://cdn.example/ch.mp3';
+    fetchChapterSourceAudio.mockResolvedValue({
+      provider: 'aquifer',
+      bible: { name: 'BSB', abbreviation: 'BSB' },
+      bookCode: 'MRK',
+      chapter: 1,
+      items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+      verseTimestamps: [
+        { verse: 1, startSeconds: 0 },
+        { verse: 2, startSeconds: 4 },
+      ],
+    });
+    let release!: () => void;
+    mockPlaybackResume.mockReturnValue(
+      new Promise<void>(resolve => {
+        release = resolve;
+      }),
+    );
+    mockPlaybackSeek.mockImplementation(async (ms: number) => {
+      playbackState.positionMs = ms;
+    });
+    const { result } = await renderHook(() => useSourceAudio(baseArgs()));
+    await waitFor(() => expect(result.current.loadState).toBe('ready'));
+
+    const starting = result.current.play(0);
+    await waitFor(() =>
+      expect(mockPlaybackResume).toHaveBeenCalledWith(0, uri),
+    );
+    const loads = mockPlaybackLoad.mock.calls.length;
+    await act(async () => {
+      await result.current.seek(4500);
+    });
+    expect(mockPlaybackLoad).toHaveBeenCalledTimes(loads);
+    expect(onPlayingVerseChange).toHaveBeenLastCalledWith(2);
+
+    onPlayingVerseChange.mockClear();
+    await act(async () => {
+      release();
+      await starting;
+    });
+    expect(result.current.status).toBe('playing');
+    expect(onPlayingVerseChange).not.toHaveBeenCalledWith(1);
+    expect(result.current.positionMs).toBe(4500);
+  });
+
+  it('starts Listen at the latest scrub after both initial load and native seek finish', async () => {
+    const uri = 'https://cdn.example/ch.mp3';
+    fetchChapterSourceAudio.mockResolvedValue({
+      provider: 'aquifer',
+      bible: { name: 'BSB', abbreviation: 'BSB' },
+      bookCode: 'MRK',
+      chapter: 1,
+      items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+      verseTimestamps: [
+        { verse: 1, startSeconds: 0 },
+        { verse: 2, startSeconds: 4 },
+      ],
+    });
+    let canLoad = false;
+    let position = 0;
+    let playing = false;
+    let releaseLoad!: () => void;
+    let releaseSeek!: () => void;
+    const loadGate = new Promise<void>(resolve => {
+      releaseLoad = resolve;
+    });
+    const seekGate = new Promise<void>(resolve => {
+      releaseSeek = resolve;
+    });
+    const startPositions: number[] = [];
+    const player = {
+      get isLoaded() {
+        return canLoad;
+      },
+      get currentTime() {
+        return position;
+      },
+      get playing() {
+        return playing;
+      },
+      duration: 20,
+      replace: jest.fn(),
+      pause: jest.fn(),
+      play: jest.fn(() => {
+        startPositions.push(position);
+        playing = true;
+      }),
+      seekTo: jest.fn(async (seconds: number) => {
+        await seekGate;
+        position = seconds;
+      }),
+    };
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: ms => (ms === 50 ? loadGate : Promise.resolve()),
+      onPositionChange: ms => {
+        playbackState.positionMs = ms;
+      },
+    });
+    mockPlaybackLoad.mockImplementation(engine.load);
+    mockPlaybackResume.mockImplementation(engine.resume);
+    mockPlaybackSeek.mockImplementation(engine.seek);
+    const { result } = await renderHook(() => useSourceAudio(baseArgs()));
+    await waitFor(() => expect(result.current.loadState).toBe('ready'));
+
+    const starting = result.current.play(0);
+    await waitFor(() => expect(player.replace).toHaveBeenCalledTimes(1));
+    const scrubbing = result.current.seek(4500);
+    expect(player.seekTo).not.toHaveBeenCalled();
+    expect(player.play).not.toHaveBeenCalled();
+
+    canLoad = true;
+    releaseLoad();
+    await waitFor(() => expect(player.seekTo).toHaveBeenCalledWith(4.5));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mockPlaybackResume).toHaveBeenCalledWith(undefined, uri);
+    expect(player.play).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseSeek();
+      await Promise.all([starting, scrubbing]);
+    });
+    expect(startPositions).toEqual([4.5]);
+    expect(result.current.status).toBe('playing');
+    expect(onPlayingVerseChange).toHaveBeenLastCalledWith(2);
   });
 
   it('seeks to 0 when the selected verse is timed at the start of the chapter (#884)', async () => {
