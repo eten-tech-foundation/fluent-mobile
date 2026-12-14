@@ -25,6 +25,8 @@ import { useAuthSession } from '../../../navigation/AuthSessionProvider';
 import { resolveChapterOpen } from '../../../navigation/chapterOpen';
 import { hrefs } from '../../../navigation/hrefs';
 import { hideSplash } from '../../../navigation/splashGate';
+import { getActiveUserId } from '../../../services/storage';
+import { refreshChapterMetadataIfOnline } from '../../../services/sync';
 import { useTheme, useThemedStyles } from '../../../theme/useTheme';
 import type { HomeBookSummary, MyWorkChapter } from '../../../types/db/types';
 import {
@@ -119,6 +121,10 @@ function HomeBody({
   const pullToRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
+      const activeUserId = getActiveUserId();
+      if (activeUserId) {
+        await refreshChapterMetadataIfOnline(Number(activeUserId), 'home-pull');
+      }
       await Promise.all([refresh(), refreshBooks()]);
     } finally {
       setRefreshing(false);
