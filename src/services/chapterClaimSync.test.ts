@@ -235,7 +235,7 @@ describe('syncPendingChapterClaims', () => {
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
 
-  it('treats claim 403 like 404: marks the row rejected, no pre-pull conflict write or resolve (#1041)', async () => {
+  it('treats the claim policy 403 (Forbidden) like 404: marks the row rejected, no pre-pull conflict write or resolve (#1041)', async () => {
     mockGetPendingChapterClaims.mockResolvedValue([
       {
         id: 10,
@@ -252,6 +252,31 @@ describe('syncPendingChapterClaims', () => {
       failed: 0,
     });
     expect(mockMarkChapterClaimQueueEntryRejected).toHaveBeenCalledWith(10);
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
+  });
+
+  it('leaves the queue row pending when the claim 403 comes from an inactive account (#1041)', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 11,
+        chapterAssignmentId: 20,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    // authenticateUser answers this before the claim policy runs, so the claim
+    // was never judged: it must go out again once the account is active.
+    mockFluentClaim.mockRejectedValue(
+      new ApiError(403, 'User account is inactive'),
+    );
+
+    await expect(syncPendingChapterClaims(9)).resolves.toEqual({
+      synced: 0,
+      conflicts: 0,
+      failed: 1,
+    });
+    expect(mockMarkChapterClaimQueueEntryRejected).not.toHaveBeenCalled();
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
@@ -362,7 +387,7 @@ describe('syncPendingChapterClaims', () => {
 });
 
 describe('isClaimHeldByOtherError', () => {
-  it('matches ApiError 404 and 403 only', () => {
+  it('matches ApiError 404 and the claim policy 403 (Forbidden) only', () => {
     expect(
       isClaimHeldByOtherError(
         new ApiError(404, 'Chapter assignment not found'),
@@ -375,6 +400,13 @@ describe('isClaimHeldByOtherError', () => {
     expect(isClaimHeldByOtherError(new ApiError(409, 'Conflict'))).toBe(false);
     expect(isClaimHeldByOtherError(new ApiError(500, 'boom'))).toBe(false);
     expect(isClaimHeldByOtherError(new Error('network'))).toBe(false);
+  });
+
+  it.each([
+    ['an inactive account', 'User account is inactive'],
+    ['a proxy page', '<html><body><h1>403 Forbidden</h1></body></html>'],
+  ])('does not match a 403 from %s (#1041)', (_label, message) => {
+    expect(isClaimHeldByOtherError(new ApiError(403, message))).toBe(false);
   });
 });
 

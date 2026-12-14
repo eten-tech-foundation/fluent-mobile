@@ -21,16 +21,28 @@ function isFinitePositiveId(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
+/** Body message of the 403 fluent-api's claim policy sends for a denied claim. */
+const CLAIM_POLICY_DENIED_MESSAGE = 'Forbidden';
+
 /**
- * Claim 404 or 403 means fluent-api will not return a race conflict for this
- * reconnect (PM assign, elapsed CLAIM_RACE_WINDOW, etc.) — treat as a terminal
- * conflict (stop retrying), persisted after the assignment pull (#610).
- * fluent-api answers 403 instead of 404 when the caller can read the
- * assignment but the claim is denied, e.g. a rival holds complete work or the
- * caller's own chapter is past draft (#1041).
+ * Claim 404, or the claim policy's 403 `Forbidden`, means fluent-api will not
+ * return a race conflict for this reconnect (PM assign, elapsed
+ * CLAIM_RACE_WINDOW, etc.) — treat as a terminal conflict (stop retrying),
+ * persisted after the assignment pull (#610). fluent-api answers that 403
+ * instead of 404 when the caller can read the assignment but the claim is
+ * denied, e.g. a rival holds complete work or the caller's own chapter is past
+ * draft (#1041). Any other 403 never judged the claim, so the row stays
+ * pending: an inactive account (`User account is inactive`, sent before the
+ * policy runs) or a proxy error page.
  */
 export function isClaimHeldByOtherError(error: unknown): boolean {
-  return isApiError(error) && (error.status === 404 || error.status === 403);
+  if (!isApiError(error)) {
+    return false;
+  }
+  if (error.status === 404) {
+    return true;
+  }
+  return error.status === 403 && error.message === CLAIM_POLICY_DENIED_MESSAGE;
 }
 
 /**
@@ -74,12 +86,13 @@ export type SyncPendingChapterClaimsResult = {
 /**
  * Syncs pending offline claims from `chapter_claim_queue` for the given user (#271).
  * Resolves each row on a definitive API outcome (win, conflict flag, other
- * finite assignee). A claim 404 or 403 (#610, #1041) counts as a conflict but marks the row
+ * finite assignee). A claim 404 or the claim policy's 403 (#610, #1041) counts as a conflict but marks the row
  * `claim_rejected` instead of resolving it — conflict is persisted and the row
  * dropped by `reconcilePendingClaimsAfterAssignmentPull` after the pull. Leaves rows pending on
- * transient failure or malformed / non-finite assignee so the next sync
- * cycle retries (#470). An expired session (`AuthError`) is rethrown so the
- * caller can mark the account for re-auth instead of retrying with it (#886).
+ * transient failure, any other 403 (e.g. an inactive account) or malformed /
+ * non-finite assignee so the next sync cycle retries (#470). An expired session
+ * (`AuthError`) is rethrown so the caller can mark the account for re-auth
+ * instead of retrying with it (#886).
  */
 export async function syncPendingChapterClaims(
   userId: number,
