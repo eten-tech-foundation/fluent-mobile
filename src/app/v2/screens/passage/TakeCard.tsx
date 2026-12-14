@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -140,13 +140,9 @@ export function TakeCard({
   // in from the screen, its wave 24 inside).
   const styles = useThemedStyles(t => ({
     over: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
       paddingHorizontal: t.spacing.lg + t.spacing.xl,
       paddingTop: t.spacing.lg,
+      paddingBottom: t.spacing.xxl + t.spacing.lg,
       gap: t.spacing.lg,
     },
     card: {
@@ -168,8 +164,6 @@ export function TakeCard({
       gap: t.spacing.md,
       minHeight: OFFICIAL_TOGGLE,
     },
-    // Cap / blocked copy wraps on small screens (#799); keep the toggle top-aligned.
-    rowBlocked: { alignItems: 'flex-start' },
     label: { ...t.type.label, color: t.roles.fgPrimary, flex: 1 },
     meta: { ...t.type.meta, color: t.roles.fgSecondary },
     onAccent: { color: t.roles.fgOnAccent },
@@ -235,7 +229,8 @@ export function TakeCard({
 
   return (
     <View
-      style={styles.over}
+      style={[styles.over, !shown && StyleSheet.absoluteFill]}
+      testID="passage-take-layout"
       pointerEvents={shown ? 'box-none' : 'none'}
       importantForAccessibility={shown ? 'auto' : 'no-hide-descendants'}
     >
@@ -272,11 +267,8 @@ export function TakeCard({
         </Animated.View>
       </Animated.View>
       <Animated.View
-        style={[
-          styles.row,
-          blockedReason ? styles.rowBlocked : null,
-          contentStyle,
-        ]}
+        style={[styles.row, contentStyle]}
+        testID="passage-take-row"
         pointerEvents={live ? 'auto' : 'none'}
         importantForAccessibility={live ? 'auto' : 'no-hide-descendants'}
       >

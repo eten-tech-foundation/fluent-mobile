@@ -214,9 +214,34 @@ describe('TakeCard live waveform', () => {
     const label = screen.getByText(reason);
     expect(label).toBeTruthy();
     expect(label.props.numberOfLines).toBeUndefined();
-    const rowStyle = StyleSheet.flatten(label.parent?.props?.style ?? []);
-    expect(rowStyle).toEqual(
-      expect.objectContaining({ alignItems: 'flex-start' }),
+    expect(
+      StyleSheet.flatten(screen.getByTestId('passage-take-layout').props.style)
+        .position,
+    ).not.toBe('absolute');
+    expect(screen.getByText('0:01')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Make Take 1 official' }),
+    ).toBeTruthy();
+  });
+
+  it('centers the controls beside a short blocked reason', async () => {
+    const reason = 'Paused. Eject finishes the take.';
+    await renderTake(
+      recordingTake({ paused: true, recording: false }),
+      1,
+      reason,
     );
+
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(
+      StyleSheet.flatten(screen.getByTestId('passage-take-row').props.style)
+        .alignItems,
+    ).toBe('center');
+  });
+
+  it('leaves unblocked take names on one line', async () => {
+    await renderTake(recordingTake());
+
+    expect(screen.getByText('Take 1').props.numberOfLines).toBe(1);
   });
 });
