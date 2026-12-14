@@ -24,6 +24,11 @@ import {
 } from '../../../navigation/recordCaptureGate';
 import { logger } from '../../../utils/logger';
 import { getStageAdvanceDestination } from '../../../utils/stageAdvancement';
+import { queryKeys } from '../../../services/queryKeys';
+import {
+  createTestQueryClient,
+  QueryClientTestWrapper,
+} from '../../../test/queryClientWrapper';
 
 const mockAddListener = jest.fn(
   (
@@ -75,6 +80,7 @@ type MockTake = {
   localFilePath?: string;
 };
 const mockSessionArgs = jest.fn();
+const mockRecorderMount = jest.fn();
 const mockReload = jest.fn();
 const sessionDefaults = {
   state: 'idle' as string,
@@ -131,6 +137,8 @@ let mockParams: Record<string, string> = { ...baseParams };
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: mockBack }),
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useLocalSearchParams: () => mockParams,
   useIsFocused: () => mockFocused,
   useNavigation: () => ({
@@ -162,6 +170,9 @@ jest.mock('../../../hooks/useRecordSession', () => {
       ) => void;
     }) => {
       mockSessionArgs(args);
+      React.useEffect(() => {
+        mockRecorderMount();
+      }, []);
       const blocked =
         mockSession.captureActive || mockSession.state === 'saving';
       const onCaptureActiveChange = args.onCaptureActiveChange;
@@ -296,8 +307,19 @@ jest.mock('../../../hooks/useDraftingUnit', () => ({
 }));
 
 const mockUnuploadable = jest.fn(async () => false);
+const mockReadPassageAssignment = jest.fn();
 jest.mock('../../../db/queries', () => ({
   chapterHasUnuploadableSelectedTakes: () => mockUnuploadable(),
+  getChapterAssignmentById: () => mockReadPassageAssignment(),
+  getBibleTexts: async () => [
+    { chapterNumber: 14, verseNumber: 22, text: 'While they were eating' },
+  ],
+  getSelectedTakeCoverages: async () => [],
+  hasPendingStageAdvance: async () => false,
+}));
+
+jest.mock('../../../navigation/AuthSessionProvider', () => ({
+  useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
 
 let mockStageSend: unknown = null;
@@ -385,8 +407,16 @@ jest.mock('../../../hooks/useResourcesInventory', () => ({
 }));
 
 const mockUsePassage = jest.fn();
+let mockUseRealPassage = false;
 jest.mock('../../../hooks/usePassage', () => ({
-  usePassage: (...args: unknown[]) => {
+  usePassage: (
+    ...args: Parameters<typeof import('../../../hooks/usePassage').usePassage>
+  ) => {
+    if (mockUseRealPassage) {
+      return jest
+        .requireActual('../../../hooks/usePassage')
+        .usePassage(...args);
+    }
     mockUsePassage(...args);
     return {
       passage: mockPassage,
@@ -523,6 +553,7 @@ describe('PassageScreen', () => {
     mockMissingAudio.clear();
     mockParams = { ...baseParams };
     mockPassage = ready;
+    mockUseRealPassage = false;
     mockDownloadState = 'idle';
     mockRefreshSync.mockClear();
     mockSource = { ...sourceDefaults };
@@ -3607,6 +3638,7 @@ describe('PassageScreen', () => {
     mockPassage = { ...ready, takes: [...ready.takes] };
     await screen.rerender(<PassageScreen />);
     expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
     expect(mockStop).not.toHaveBeenCalled();
     await fireEvent.press(screen.getByTestId('passage-close'));
     expect(screen.getByTestId('passage-confirm')).toBeTruthy();
@@ -3627,12 +3659,56 @@ describe('PassageScreen', () => {
     expect(mockPassage.status).toBe('ready');
     await screen.rerender(<PassageScreen />);
     expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
     expect(mockStop).not.toHaveBeenCalled();
     await fireEvent.press(screen.getByTestId('passage-close'));
     expect(screen.getByTestId('passage-confirm')).toBeTruthy();
     await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
     expect(mockDiscard).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['recording', 'Pause recording'],
+    ['paused', 'Resume recording'],
+  ])(
+    'keeps %s controls mounted when the real Passage query fails to refresh',
+    async (state, control) => {
+      mockUseRealPassage = true;
+      mockDraftingUnit = 'verse';
+      mockSession = { ...mockSession, state, captureActive: true };
+      mockReadPassageAssignment.mockResolvedValue({
+        ...ready.assignment,
+        bookId: 41,
+        bookName: 'Mark',
+        totalVerses: 1,
+      });
+      const client = createTestQueryClient();
+      await render(
+        <QueryClientTestWrapper client={client}>
+          <PassageScreen />
+        </QueryClientTestWrapper>,
+      );
+      await fireEvent.press(await screen.findByTestId('passage-record'));
+      expect(screen.getByLabelText(control)).toBeTruthy();
+
+      mockReadPassageAssignment.mockRejectedValueOnce(
+        new Error('SQLite read failed'),
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: queryKeys.passage.root });
+      });
+      expect(mockReadPassageAssignment).toHaveBeenCalledTimes(2);
+      expect(
+        client
+          .getQueriesData({ queryKey: queryKeys.passage.root })
+          .map(([key]) => client.getQueryState(key)?.status),
+      ).toEqual(['error']);
+      expect(screen.getByLabelText(control)).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    },
+  );
 
   it('asks before closing the player on a take in progress', async () => {
     mockSession = { ...mockSession, state: 'recording', captureActive: true };

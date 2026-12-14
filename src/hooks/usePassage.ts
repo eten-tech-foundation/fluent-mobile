@@ -4,13 +4,14 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
+  useSyncExternalStore,
 } from 'react';
 import {
   hashKey,
   isCancelledError,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from '@tanstack/react-query';
 import { useFocusEffect } from 'expo-router';
 import { getChapterAssignmentById } from '../db/queries';
@@ -32,7 +33,6 @@ import {
   type PassageMissing,
   type PassageReady,
 } from './loadPassageQuery';
-import { retainPassageSyncInvalidation } from './passageQuerySync';
 
 export type { PassageTake, PassageVerse } from './loadPassageQuery';
 
@@ -40,7 +40,7 @@ const log = logger.create('usePassage');
 
 export type Passage =
   | { status: 'loading' }
-  /** A read failed and nothing was ever loaded for this passage. */
+  /** A read failed and there is no ready passage to keep on screen. */
   | { status: 'error' }
   | PassageMissing
   | PassageReady;
@@ -49,6 +49,80 @@ export type PassageDownload = 'idle' | 'downloading' | 'failed';
 
 const LOADING: Passage = { status: 'loading' };
 const ERROR: Passage = { status: 'error' };
+
+type DownloadEntry = {
+  state: PassageDownload;
+  listeners: Set<() => void>;
+};
+
+// A text transfer outlives its screen. Use the query client and full Passage
+// key so reopening can join it, without coupling accounts or drafting units.
+const downloadsByClient = new WeakMap<
+  QueryClient,
+  Map<string, DownloadEntry>
+>();
+
+function downloadsForClient(client: QueryClient) {
+  let downloads = downloadsByClient.get(client);
+  if (!downloads) {
+    downloads = new Map();
+    downloadsByClient.set(client, downloads);
+  }
+  return downloads;
+}
+
+function getDownloadEntry(downloads: Map<string, DownloadEntry>, key: string) {
+  let entry = downloads.get(key);
+  if (!entry) {
+    entry = { state: 'idle', listeners: new Set() };
+    downloads.set(key, entry);
+  }
+  return entry;
+}
+
+function releaseDownloadEntry(
+  downloads: Map<string, DownloadEntry>,
+  key: string,
+  entry: DownloadEntry,
+) {
+  if (!entry.listeners.size && entry.state !== 'downloading') {
+    downloads.delete(key);
+  }
+}
+
+function usePassageDownload(client: QueryClient, key: string) {
+  const downloads = useMemo(() => downloadsForClient(client), [client]);
+  const getState = useCallback(
+    () => downloads.get(key)?.state ?? 'idle',
+    [downloads, key],
+  );
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const entry = getDownloadEntry(downloads, key);
+      entry.listeners.add(listener);
+      return () => {
+        entry.listeners.delete(listener);
+        releaseDownloadEntry(downloads, key, entry);
+      };
+    },
+    [downloads, key],
+  );
+  const setState = useCallback(
+    (state: PassageDownload) => {
+      const entry = getDownloadEntry(downloads, key);
+      entry.state = state;
+      entry.listeners.forEach(listener => listener());
+      releaseDownloadEntry(downloads, key, entry);
+    },
+    [downloads, key],
+  );
+
+  return [
+    useSyncExternalStore(subscribe, getState),
+    getState,
+    setState,
+  ] as const;
+}
 
 /**
  * One passage for the Next passage page: its text, how much is recorded and
@@ -117,33 +191,18 @@ export function usePassage(
   // A refetch that fails keeps the passage it had, so a recording in progress
   // isn't unmounted by a transient read error.
   let passage: Passage = LOADING;
-  if (data?.status === 'ready' || data?.status === 'missing') {
+  if (data?.status === 'ready') {
     passage = data;
   } else if (query.isError) {
     passage = ERROR;
+  } else if (data?.status === 'missing') {
+    passage = data;
   }
   const assignment = data?.status === 'ready' ? data.assignment : null;
   const downloadKey = hashKey(queryKey);
-  const [downloadStates, setDownloadStates] = useState<
-    ReadonlyMap<string, Exclude<PassageDownload, 'idle'>>
-  >(() => new Map());
-  const activeDownloads = useRef(new Set<string>());
-  const downloadState = downloadStates.get(downloadKey) ?? 'idle';
-  const publishDownloadState = useCallback(
-    (key: string, state: PassageDownload) => {
-      setDownloadStates(previous => {
-        const next = new Map(previous);
-        if (state === 'idle') next.delete(key);
-        else next.set(key, state);
-        return next;
-      });
-    },
-    [],
-  );
+  const [downloadState, getDownloadState, publishDownloadState] =
+    usePassageDownload(queryClient, downloadKey);
   const sawFocus = useRef(false);
-
-  // One sync-completion invalidation per QueryClient, not per mounted Passage.
-  useEffect(() => retainPassageSyncInvalidation(queryClient), [queryClient]);
 
   const reload = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: queryKeyRef.current });
@@ -160,17 +219,28 @@ export function usePassage(
   );
 
   const download = useCallback(() => {
-    if (!assignment || activeDownloads.current.has(downloadKey)) return;
-    // A switch while it downloads must not write into the new passage.
+    if (!assignment || getDownloadState() === 'downloading') return;
+    // Check the current cache, not the render snapshot: another observer's
+    // transfer may have just completed while this button is still visible.
     const capturedKey = queryKey;
+    const current = queryClient.getQueryState<PassageLoaded>(capturedKey);
+    if (current?.data?.status === 'ready' && current.data.downloaded) return;
+    // A failed SQLite read may hide text that the transfer already committed.
+    // Retry that read without requiring a network connection.
+    if (current?.status === 'error') {
+      void queryClient.invalidateQueries({
+        queryKey: capturedKey,
+        exact: true,
+      });
+      return;
+    }
     const { bibleId, bookId, chapterNumber } = assignment;
     const requested =
       passage.status === 'ready'
         ? Array.from(new Set(passage.verses.map(verse => verse.chapterNumber)))
         : [chapterNumber];
     const chapters = requested.length > 0 ? requested : [chapterNumber];
-    activeDownloads.current.add(downloadKey);
-    publishDownloadState(downloadKey, 'downloading');
+    publishDownloadState('downloading');
     syncBibleTexts(undefined, {
       chapterGroups: new Map([
         [
@@ -209,7 +279,7 @@ export function usePassage(
           } catch (error) {
             if (isCancelledError(error)) continue;
             log.warn('Passage post-download read failed', { error });
-            publishDownloadState(downloadKey, 'idle');
+            publishDownloadState('idle');
             return;
           }
         }
@@ -222,21 +292,19 @@ export function usePassage(
           });
           const settled = queryClient.getQueryState<PassageLoaded>(capturedKey);
           if (settled?.status === 'error') {
-            publishDownloadState(downloadKey, 'idle');
+            publishDownloadState('idle');
             return;
           }
           if (settled?.data) next = settled.data;
         }
         publishDownloadState(
-          downloadKey,
           next.status === 'ready' && next.downloaded ? 'idle' : 'failed',
         );
       })
       .catch(error => {
         log.warn('Passage download failed', { error });
-        publishDownloadState(downloadKey, 'failed');
-      })
-      .finally(() => activeDownloads.current.delete(downloadKey));
+        publishDownloadState('failed');
+      });
   }, [
     assignment,
     passage,
@@ -247,7 +315,7 @@ export function usePassage(
     projectUnitId,
     draftingUnit,
     accountId,
-    downloadKey,
+    getDownloadState,
     publishDownloadState,
   ]);
 

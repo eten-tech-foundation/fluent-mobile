@@ -2,6 +2,7 @@ import React from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { usePassage } from './usePassage';
+import { subscribePassageSyncInvalidation } from './passageQuerySync';
 import {
   createTestQueryClient,
   QueryClientTestWrapper,
@@ -127,9 +128,13 @@ function wrapper({ children }: { children: React.ReactNode }) {
 }
 
 describe('usePassage', () => {
+  let unsubscribeSync: () => void;
+
   beforeEach(() => {
     jest.clearAllMocks();
     testClient = createTestQueryClient();
+    // The app layout owns this subscription outside the individual screens.
+    unsubscribeSync = subscribePassageSyncInvalidation(testClient);
     mockEpoch = 0;
     mockOwner = 42;
     mockUnit = 'pericope';
@@ -165,6 +170,8 @@ describe('usePassage', () => {
       take({ id: 'x', takeNumber: 4, endVerse: 24 }),
     ]);
   });
+
+  afterEach(() => unsubscribeSync());
 
   it('loads the passage text, status and its whole-passage takes', async () => {
     const { result } = await renderHook(() => usePassage(5, 22, 3), {
@@ -351,6 +358,90 @@ describe('usePassage', () => {
     // listener, measured count stays 1).
     expect(mockAssignment).toHaveBeenCalledTimes(readsBeforeSync + 1);
   });
+
+  it('restarts a pre-sync initial read that saw no text', async () => {
+    mockOnline = true;
+    mockTexts.mockResolvedValueOnce([]);
+    const releaseInitialRead = holdNextCall(mockPending);
+    const { result } = await renderHook(() => usePassage(5, 22, 3), {
+      wrapper,
+    });
+    await waitFor(() => expect(mockPending).toHaveBeenCalledTimes(1));
+    expect(result.current.passage.status).toBe('loading');
+
+    await act(() => emitSyncComplete());
+    try {
+      await waitFor(() =>
+        expect(result.current.passage).toMatchObject({ downloaded: true }),
+      );
+    } finally {
+      await act(() => releaseInitialRead());
+    }
+    expect(result.current.passage).toMatchObject({ downloaded: true });
+    expect(mockSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    'discards an inactive pre-sync read on reopen (cached: %s, other Passage: %s)',
+    async (cached, otherPassageMounted) => {
+      if (otherPassageMounted) {
+        const mounted = await renderHook(() => usePassage(6, 1, 3), {
+          wrapper,
+        });
+        await waitFor(() =>
+          expect(mounted.result.current.passage.status).toBe('ready'),
+        );
+      }
+      const renderWatched = () =>
+        renderHook(() => usePassage(5, 22, 3), { wrapper });
+      const cachedMount = cached ? await renderWatched() : null;
+      if (cachedMount) {
+        await waitFor(() =>
+          expect(cachedMount.result.current.passage.status).toBe('ready'),
+        );
+      }
+
+      let finishOldRead!: () => void;
+      mockTexts.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishOldRead = () => resolve([]);
+          }),
+      );
+      if (cachedMount) await act(() => cachedMount.result.current.reload());
+      const mountedBeforeSync = cachedMount ?? (await renderWatched());
+      await waitFor(() => expect(finishOldRead).toBeDefined());
+      await mountedBeforeSync.unmount();
+
+      mockTexts.mockResolvedValue(
+        verseTexts.map(verse => ({ ...verse, text: 'Post-sync text' })),
+      );
+      await act(() => emitSyncComplete());
+      const reopened = await renderHook(() => usePassage(5, 22, 3), {
+        wrapper,
+      });
+      try {
+        await waitFor(() =>
+          expect(reopened.result.current.passage).toMatchObject({
+            downloaded: true,
+            verses: expect.arrayContaining([
+              expect.objectContaining({ text: 'Post-sync text' }),
+            ]),
+          }),
+        );
+      } finally {
+        await act(() => finishOldRead());
+      }
+      expect(reopened.result.current.passage).toMatchObject({
+        downloaded: true,
+      });
+    },
+  );
 
   it('invalidates the passage root once when two Passages share a client', async () => {
     const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
@@ -563,6 +654,27 @@ describe('usePassage', () => {
     await waitFor(() => expect(result.current.passage.status).toBe('missing'));
   });
 
+  it('shows Retry when a fresh read fails over cached missing data', async () => {
+    mockAssignment.mockResolvedValue(null);
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage.status).toBe('missing'),
+    );
+    await first.unmount();
+
+    mockAssignment.mockRejectedValueOnce(new Error('SQLite read failed'));
+    const reopened = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(reopened.result.current.passage.status).toBe('error'),
+    );
+
+    await act(() => reopened.result.current.reload());
+    await waitFor(() =>
+      expect(reopened.result.current.passage.status).toBe('missing'),
+    );
+    expect(mockSync).not.toHaveBeenCalled();
+  });
+
   it("downloads the chapter's text when it isn't on the phone", async () => {
     mockTexts.mockResolvedValueOnce([]);
     mockSync.mockResolvedValue(undefined);
@@ -640,7 +752,7 @@ describe('usePassage', () => {
     mockTexts.mockImplementationOnce(
       () =>
         new Promise(resolve => {
-          releasePostDownload = () => resolve(verseTexts);
+          releasePostDownload = () => resolve([]);
         }),
     );
     await act(() => finishTransfer());
@@ -728,7 +840,7 @@ describe('usePassage', () => {
     expect(result.current.downloadState).toBe('idle');
   });
 
-  it('leaves download idle after a post-sync SQLite read failure so Retry can reload', async () => {
+  it('retries a post-sync SQLite read via the download button while offline', async () => {
     mockTexts.mockResolvedValueOnce([]);
     mockSync.mockResolvedValue(undefined);
     const { result } = await renderHook(() => usePassage(5, 22, 3), {
@@ -745,10 +857,16 @@ describe('usePassage', () => {
 
     mockAssignment.mockResolvedValue(baseAssignment);
     mockTexts.mockResolvedValue(verseTexts);
-    await act(async () => result.current.reload());
-    await waitFor(() =>
-      expect(result.current.passage).toMatchObject({ downloaded: true }),
-    );
+    const wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    try {
+      await act(() => result.current.download());
+      await waitFor(() =>
+        expect(result.current.passage).toMatchObject({ downloaded: true }),
+      );
+    } finally {
+      onlineManager.setOnline(wasOnline);
+    }
     expect(mockSync).toHaveBeenCalledTimes(1);
   });
 
@@ -774,6 +892,37 @@ describe('usePassage', () => {
       }),
     );
     expect(mockSync).not.toHaveBeenCalled();
+  });
+
+  it('shares a pending text download across overlapping Passage mounts', async () => {
+    mockOnline = true;
+    mockTexts.mockResolvedValue([]);
+    mockSync.mockResolvedValue(undefined);
+    const finishTransfer = holdNextCall(mockSync);
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.downloadState).toBe('downloading'),
+    );
+
+    const second = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    expect(second.result.current.downloadState).toBe('downloading');
+    await first.unmount();
+    await second.unmount();
+
+    const reopened = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    expect(reopened.result.current.downloadState).toBe('downloading');
+    await act(() => reopened.result.current.download());
+    expect(mockSync).toHaveBeenCalledTimes(1);
+
+    mockTexts.mockResolvedValue(verseTexts);
+    await act(() => finishTransfer());
+    await waitFor(() => {
+      expect(reopened.result.current.downloadState).toBe('idle');
+      expect(reopened.result.current.passage).toMatchObject({
+        downloaded: true,
+      });
+    });
+    expect(mockSync).toHaveBeenCalledTimes(1);
   });
 
   it('reads SQLite even when TanStack Query is offline', async () => {
