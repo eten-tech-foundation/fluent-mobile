@@ -2,9 +2,11 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import {
   getDownloadQueueSnapshot,
   getResumableDownloadItems,
+  markDownloadItemCancelled,
 } from '../db/repository';
 import {
   getActiveUserId,
+  getActiveUserGeneration,
   setPrepareOfflineDownloadStarted,
 } from '../services/storage';
 import { getTransferTransportSnapshot } from '../services/connectivity';
@@ -16,7 +18,11 @@ import type { DownloadQueueItem } from '../types/download/types';
 
 const mockWorkerStart = jest.fn<
   Promise<void>,
-  [DownloadQueueItem[], ((items: readonly DownloadQueueItem[]) => void)?]
+  [
+    DownloadQueueItem[],
+    ((items: readonly DownloadQueueItem[]) => void)?,
+    (() => boolean)?,
+  ]
 >();
 const admitWorkerStart = async (
   items: DownloadQueueItem[],
@@ -27,6 +33,7 @@ const admitWorkerStart = async (
 const mockWorkerResume = jest.fn();
 const mockWorkerCancel = jest.fn();
 const mockGetState = jest.fn();
+const mockIsUserPausedItem = jest.fn();
 
 jest.mock('../services/connectivity', () => ({
   getTransferTransportSnapshot: jest.fn(),
@@ -37,6 +44,7 @@ jest.mock('../services/userPreferences', () => ({
 }));
 
 jest.mock('../db/repository', () => ({
+  markDownloadItemCancelled: jest.fn(async () => undefined),
   getDownloadQueueSnapshot: jest.fn(() =>
     Promise.resolve({
       items: [],
@@ -61,6 +69,7 @@ jest.mock('../db/repository', () => ({
 
 jest.mock('../services/storage', () => ({
   getActiveUserId: jest.fn(() => '1'),
+  getActiveUserGeneration: jest.fn(() => 0),
   setPrepareOfflineDownloadStarted: jest.fn(),
 }));
 
@@ -90,9 +99,12 @@ describe('useDownloadQueue transport gate', () => {
     mockWorkerStart.mockImplementation(admitWorkerStart);
     mockWorkerResume.mockResolvedValue(undefined);
     mockGetState.mockReturnValue('idle');
-    mockWorkerCancel.mockResolvedValue(undefined);
+    jest.mocked(getActiveUserGeneration).mockReturnValue(0);
+    mockIsUserPausedItem.mockReturnValue(false);
+    mockWorkerCancel.mockResolvedValue(true);
     (getSharedDownloadQueueWorker as jest.Mock).mockReturnValue({
       getState: mockGetState,
+      isUserPausedItem: mockIsUserPausedItem,
       start: mockWorkerStart,
       resume: mockWorkerResume,
       pause: jest.fn(),
@@ -105,6 +117,156 @@ describe('useDownloadQueue transport gate', () => {
       isCellular: false,
       connectionType: 'wifi',
     });
+  });
+
+  it.each(['resume', 'cancel'] as const)(
+    'scopes detached manual %s to the returned account and project',
+    async action => {
+      const a = { ...queuedItem, id: 'paused-a', progress: 0.5 };
+      const otherProject = { ...a, id: 'other-project', projectId: 2 };
+      const otherAccount = { ...a, id: 'other-account', userId: 2 };
+      const unpaused = { ...a, id: 'unpaused' };
+      (getActiveUserId as jest.Mock).mockReturnValue('1');
+      mockIsUserPausedItem.mockImplementation(id => id !== unpaused.id);
+      (getResumableDownloadItems as jest.Mock).mockResolvedValueOnce([
+        a,
+        otherProject,
+        otherAccount,
+        unpaused,
+      ]);
+      const { result } = await renderHook(() => useDownloadQueue());
+      await act(async () => {
+        await result.current[action]({ projectId: 1, userId: 1 });
+      });
+      if (action === 'resume') {
+        expect(mockWorkerStart).toHaveBeenCalledWith(
+          [a],
+          expect.any(Function),
+          expect.any(Function),
+        );
+        expect(mockWorkerResume).not.toHaveBeenCalled();
+      } else {
+        expect(markDownloadItemCancelled).toHaveBeenCalledTimes(1);
+        expect(markDownloadItemCancelled).toHaveBeenCalledWith(a.id);
+        expect(mockWorkerCancel).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    ['resume', false],
+    ['resume', true],
+    ['cancel', false],
+    ['cancel', true],
+  ] as const)(
+    'rejects a stale detached %s after its queue query (round trip %s)',
+    async (action, roundTrip) => {
+      jest.mocked(getActiveUserId).mockReturnValue('1');
+      mockIsUserPausedItem.mockReturnValue(true);
+      let release!: (rows: DownloadQueueItem[]) => void;
+      jest.mocked(getResumableDownloadItems).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = resolve;
+          }),
+      );
+      const { result } = await renderHook(() => useDownloadQueue());
+      let pending!: Promise<unknown>;
+      await act(async () => {
+        pending = result.current[action]({ projectId: 1, userId: 1 });
+      });
+      await waitFor(() => expect(release).toBeDefined());
+      jest.mocked(getActiveUserId).mockReturnValue('2');
+      jest.mocked(getActiveUserGeneration).mockReturnValue(1);
+      if (roundTrip) {
+        jest.mocked(getActiveUserId).mockReturnValue('1');
+        jest.mocked(getActiveUserGeneration).mockReturnValue(2);
+      }
+
+      await act(async () => {
+        release([queuedItem]);
+        expect(await pending).toEqual(
+          action === 'resume' ? { ok: false } : false,
+        );
+      });
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+      expect(markDownloadItemCancelled).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    'rejects a detached Resume during the transport await (second check %s)',
+    async secondCheck => {
+      jest.mocked(getActiveUserId).mockReturnValue('1');
+      mockIsUserPausedItem.mockReturnValue(true);
+      jest
+        .mocked(getResumableDownloadItems)
+        .mockResolvedValueOnce([queuedItem]);
+      const connected = {
+        isLinkOnline: true,
+        isWifi: true,
+        isCellular: false,
+        connectionType: 'wifi' as const,
+      };
+      const transport = jest.mocked(getTransferTransportSnapshot);
+      if (secondCheck) transport.mockResolvedValueOnce(connected);
+      let release!: () => void;
+      transport.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = () => resolve(connected);
+          }),
+      );
+      const { result } = await renderHook(() => useDownloadQueue());
+      let pending!: Promise<unknown>;
+      await act(async () => {
+        pending = result.current.resume({ projectId: 1, userId: 1 });
+      });
+      await waitFor(() => expect(release).toBeDefined());
+      jest.mocked(getActiveUserId).mockReturnValue('2');
+      jest.mocked(getActiveUserGeneration).mockReturnValue(1);
+      jest.mocked(getActiveUserId).mockReturnValue('1');
+      jest.mocked(getActiveUserGeneration).mockReturnValue(2);
+      await act(async () => {
+        release();
+        expect(await pending).toEqual({ ok: false });
+      });
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+    },
+  );
+
+  it('stops detached cancellation between writes after an account round trip', async () => {
+    jest.mocked(getActiveUserId).mockReturnValue('1');
+    mockIsUserPausedItem.mockReturnValue(true);
+    jest
+      .mocked(getResumableDownloadItems)
+      .mockResolvedValueOnce([
+        queuedItem,
+        { ...queuedItem, id: 'another-paused-row' },
+      ]);
+    let release!: () => void;
+    jest.mocked(markDownloadItemCancelled).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+        }),
+    );
+    const { result } = await renderHook(() => useDownloadQueue());
+    let pending!: Promise<boolean>;
+    await act(async () => {
+      pending = result.current.cancel({ projectId: 1, userId: 1 });
+    });
+    await waitFor(() => expect(release).toBeDefined());
+    jest.mocked(getActiveUserId).mockReturnValue('2');
+    jest.mocked(getActiveUserGeneration).mockReturnValue(1);
+    jest.mocked(getActiveUserId).mockReturnValue('1');
+    jest.mocked(getActiveUserGeneration).mockReturnValue(2);
+    await act(async () => {
+      release();
+      expect(await pending).toBe(false);
+    });
+    expect(markDownloadItemCancelled).toHaveBeenCalledTimes(1);
+    expect(markDownloadItemCancelled).toHaveBeenCalledWith(queuedItem.id);
   });
 
   it('skips start on cellular when the toggle is off', async () => {

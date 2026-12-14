@@ -1820,6 +1820,48 @@ describe('DownloadQueueWorker', () => {
         expect(worker.getState()).toBe('idle');
       });
 
+      it('rechecks detached manual admission after the suspension barrier', async () => {
+        let release!: (value: unknown) => void;
+        let downloading!: () => void;
+        const started = new Promise<void>(resolve => {
+          downloading = resolve;
+        });
+        spyResumable({
+          downloadAsync: jest.fn(() => {
+            downloading();
+            return new Promise(() => {});
+          }),
+          pauseAsync: jest.fn(
+            () =>
+              new Promise(resolve => {
+                release = resolve;
+              }),
+          ),
+        });
+        const resolver = jest
+          .fn()
+          .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
+        const worker = new DownloadQueueWorker(resolver);
+        void worker.start([makeItem({ id: 'first-a', userId: 7 })]);
+        await started;
+        const suspending = worker.suspendForAccountSwitch();
+        let generation = 1;
+        const onAdmitted = jest.fn();
+        const stale = worker.start(
+          [makeItem({ id: 'stale-a', userId: 7 })],
+          onAdmitted,
+          () => generation === 1,
+        );
+        generation = 3; // A → B → A while the previous suspension still holds.
+        release({ resumeData: 'token', url: 'u', fileUri: 'f', options: {} });
+        await suspending;
+        await stale;
+
+        expect(onAdmitted).not.toHaveBeenCalled();
+        expect(resolver).toHaveBeenCalledTimes(1);
+        expect(worker.getState()).toBe('idle');
+      });
+
       it('enqueueAdditional during a suspension is applied after it settles', async () => {
         let releasePause!: (value: unknown) => void;
         spyResumable({
@@ -1855,10 +1897,17 @@ describe('DownloadQueueWorker', () => {
         expect(worker.getState()).toBe('downloading');
       });
 
-      it('enqueueAdditional rechecks the owner before applying a deferred batch', async () => {
+      it('does not append a deferred A row to B’s already-admitted batch', async () => {
         let releasePause!: (value: unknown) => void;
+        let aDownloading!: () => void;
+        const aStarted = new Promise<void>(resolve => {
+          aDownloading = resolve;
+        });
         spyResumable({
-          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          downloadAsync: jest.fn(() => {
+            aDownloading();
+            return new Promise(() => {});
+          }),
           pauseAsync: jest.fn().mockReturnValue(
             new Promise(resolve => {
               releasePause = resolve;
@@ -1870,27 +1919,194 @@ describe('DownloadQueueWorker', () => {
           .mockResolvedValue({ url: 'https://example.com/x.mp3', ext: 'mp3' });
         const worker = new DownloadQueueWorker(resolver);
         void worker.start([makeItem({ userId: 7 })]);
-        await flushMicrotasks();
-        await flushMicrotasks();
+        await aStarted;
 
         const suspending = worker.suspendForAccountSwitch();
-        worker.enqueueAdditional([makeItem({ id: 'a-scripture', userId: 7 })]);
-        await flushMicrotasks();
-        // Owner A is no longer active when the deferred batch applies.
+        // Let subsequent native attempts complete with a real test file.
+        spyResumable();
         jest
           .mocked(filterDownloadItemsForActiveAccount)
           .mockImplementation((items: DownloadQueueItem[]) =>
             items.filter(item => item.userId === 8),
           );
 
+        // Register B's start ahead of the deferred enqueue continuation.
+        const admitted = jest.fn();
+        const bDone = worker.start(
+          [makeItem({ id: 'b-1', userId: 8 })],
+          admitted,
+        );
+        worker.enqueueAdditional([makeItem({ id: 'a-scripture', userId: 7 })]);
+
         releasePause({ resumeData: 'rt', url: 'u', fileUri: 'f', options: {} });
         await suspending;
-        await flushMicrotasks();
-        await flushMicrotasks();
+        await bDone;
 
-        expect(resolver).toHaveBeenCalledTimes(1);
-        expect(worker.getState()).toBe('idle');
+        expect(admitted).toHaveBeenCalledWith([
+          expect.objectContaining({ id: 'b-1' }),
+        ]);
+        expect(resolver).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'b-1' }),
+          expect.anything(),
+        );
+        expect(resolver).not.toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'a-scripture' }),
+          expect.anything(),
+        );
       });
+
+      it('does not clear B’s active transfer when A’s pending draft drop finishes', async () => {
+        let aDownloading!: () => void;
+        const aStarted = new Promise<void>(resolve => {
+          aDownloading = resolve;
+        });
+        let releaseDrop!: (value: unknown) => void;
+        const pendingDrop = new Promise(resolve => {
+          releaseDrop = resolve;
+        });
+        const pauseState = {
+          resumeData: 'token',
+          url: 'u',
+          fileUri: 'f',
+          options: {},
+        };
+        const pauseA = jest
+          .fn()
+          .mockReturnValueOnce(pendingDrop)
+          .mockResolvedValueOnce(pauseState);
+        spyResumable({
+          downloadAsync: jest.fn(() => {
+            aDownloading();
+            return new Promise(() => {});
+          }),
+          pauseAsync: pauseA,
+        });
+        const worker = new DownloadQueueWorker(
+          jest.fn().mockResolvedValue({
+            url: 'https://example.com/x.mp3',
+            ext: 'mp3',
+          }),
+        );
+        void worker.start([makeItem({ id: 'a-draft', userId: 7 })]);
+        await aStarted;
+        const dropping = worker.dropItems(['a-draft']);
+        expect(pauseA).toHaveBeenCalledTimes(1);
+        await worker.suspendForAccountSwitch();
+        expect(pauseA).toHaveBeenCalledTimes(2);
+
+        let bDownloading!: () => void;
+        const bStarted = new Promise<void>(resolve => {
+          bDownloading = resolve;
+        });
+        const pauseB = jest.fn().mockResolvedValue(pauseState);
+        spyResumable({
+          downloadAsync: jest.fn(() => {
+            bDownloading();
+            return new Promise(() => {});
+          }),
+          pauseAsync: pauseB,
+        });
+        void worker.start([makeItem({ id: 'b-offline', userId: 8 })]);
+        await bStarted;
+
+        releaseDrop(pauseState);
+        await dropping;
+        expect(worker.getState()).toBe('downloading');
+        expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+        await worker.pause();
+        expect(pauseB).toHaveBeenCalledTimes(1);
+        expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+          'b-offline',
+          expect.any(String),
+        );
+      });
+
+      it.each(['native pause', 'row write'] as const)(
+        'keeps B active when A’s Cancel settles late during %s',
+        async boundary => {
+          let signalAStarted!: () => void;
+          const aStarted = new Promise<void>(resolve => {
+            signalAStarted = resolve;
+          });
+          let signalPending!: () => void;
+          const pendingReached = new Promise<void>(resolve => {
+            signalPending = resolve;
+          });
+          let finishPause!: (state: unknown) => void;
+          let finishWrite!: () => void;
+          const pauseState = {
+            resumeData: 'token',
+            url: 'u',
+            fileUri: 'f',
+            options: {},
+          };
+          const pauseA = jest.fn().mockResolvedValue(pauseState);
+          if (boundary === 'native pause') {
+            pauseA.mockImplementationOnce(
+              () =>
+                new Promise(resolve => {
+                  finishPause = resolve;
+                  signalPending();
+                }),
+            );
+          } else {
+            mockMarkDownloadItemCancelled.mockImplementationOnce(
+              () =>
+                new Promise<void>(resolve => {
+                  finishWrite = resolve;
+                  signalPending();
+                }),
+            );
+          }
+          spyResumable({
+            downloadAsync: jest.fn(() => {
+              signalAStarted();
+              return new Promise(() => {});
+            }),
+            pauseAsync: pauseA,
+          });
+          const worker = new DownloadQueueWorker(
+            jest.fn().mockResolvedValue({
+              url: 'https://example.com/x.mp3',
+              ext: 'mp3',
+            }),
+          );
+          void worker.start([makeItem({ id: 'a-offline', userId: 7 })]);
+          await aStarted;
+          const cancelling = worker.cancel();
+          await pendingReached;
+          await worker.suspendForAccountSwitch();
+
+          let signalBStarted!: () => void;
+          const bStarted = new Promise<void>(resolve => {
+            signalBStarted = resolve;
+          });
+          const pauseB = jest.fn().mockResolvedValue(pauseState);
+          spyResumable({
+            downloadAsync: jest.fn(() => {
+              signalBStarted();
+              return new Promise(() => {});
+            }),
+            pauseAsync: pauseB,
+          });
+          void worker.start([makeItem({ id: 'b-offline', userId: 8 })]);
+          await bStarted;
+
+          if (boundary === 'native pause') finishPause(pauseState);
+          else finishWrite();
+          expect(await cancelling).toBe(false);
+          expect(mockMarkDownloadItemCancelled).toHaveBeenCalledTimes(
+            boundary === 'native pause' ? 0 : 1,
+          );
+          expect(worker.getState()).toBe('downloading');
+          await worker.pause();
+          expect(pauseB).toHaveBeenCalledTimes(1);
+          expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+            'b-offline',
+            expect.any(String),
+          );
+        },
+      );
 
       it('a stale resolver continuation cannot drive or idle the next account session', async () => {
         let releaseOld!: (value: { url: string; ext: string }) => void;

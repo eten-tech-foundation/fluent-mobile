@@ -28,6 +28,10 @@ const mockPause = jest.fn();
 const mockResume = jest.fn();
 const mockCancel = jest.fn();
 const mockRefresh = jest.fn();
+const mockIsUserPausedItem = jest.fn<
+  boolean,
+  [{ id: string; userId?: number }]
+>(() => false);
 
 let mockSnapshot = {
   items: [] as {
@@ -37,6 +41,7 @@ let mockSnapshot = {
     progress: number;
     status: string;
     projectId: number;
+    userId?: number;
   }[],
   completedCount: 0,
   totalCount: 0,
@@ -61,6 +66,7 @@ jest.mock('./useDownloadQueue', () => ({
   useDownloadQueue: () => ({
     snapshot: mockSnapshot,
     workerSessionState: mockWorkerState,
+    isUserPausedItem: mockIsUserPausedItem,
     start: mockStart,
     pause: mockPause,
     resume: mockResume,
@@ -200,8 +206,9 @@ describe('usePrepareOfflineDownload', () => {
     };
     mockStart.mockResolvedValue({ ok: true });
     mockPause.mockResolvedValue(undefined);
+    mockIsUserPausedItem.mockReset().mockReturnValue(false);
     mockResume.mockResolvedValue({ ok: true });
-    mockCancel.mockResolvedValue(undefined);
+    mockCancel.mockResolvedValue(true);
     mockRefresh.mockResolvedValue(undefined);
   });
 
@@ -376,6 +383,29 @@ describe('usePrepareOfflineDownload', () => {
     expect(mockStart).toHaveBeenCalled();
   });
 
+  it('explains a download rejected by the worker without a transport error', async () => {
+    mockStart.mockResolvedValueOnce({ ok: false });
+    const { result } = await renderHook(() =>
+      usePrepareOfflineDownload({
+        projectId: 1,
+        userId: 42,
+        catalog,
+        selectedItems: catalog.items,
+        canDownload: true,
+        bibleTextChapters: [],
+        manifestContexts: [],
+      }),
+    );
+
+    await act(async () => result.current.handleDownload());
+
+    expect(result.current.session).toBe('idle');
+    expect(result.current.downloadErrorMessage).toBe(
+      'Could not start the download. Try again.',
+    );
+    expect(result.current.transportBlocked).toBe(false);
+  });
+
   it('transitions to paused when worker is paused', async () => {
     mockWorkerState = 'paused';
     mockSnapshot.items = [
@@ -405,6 +435,124 @@ describe('usePrepareOfflineDownload', () => {
       expect(result.current.session).toBe('paused');
     });
   });
+
+  it.each(['resume', 'cancel'] as const)(
+    'restores queued-only manual pause across A → B → A for %s',
+    async action => {
+      const queueRow = {
+        id: MANIFEST_MEMBER.id,
+        tier: 1 as const,
+        label: 'Audio',
+        progress: 0.5,
+        status: 'queued',
+        projectId: 1,
+        userId: 42,
+      };
+      mockSnapshot = { ...mockSnapshot, items: [queueRow] };
+      mockWorkerState = 'paused';
+      let userId = 42;
+      const { result, rerender } = await renderHook(() =>
+        usePrepareOfflineDownload({
+          projectId: 1,
+          userId,
+          catalog,
+          selectedItems: catalog.items,
+          canDownload: true,
+          bibleTextChapters: [],
+          manifestContexts: [],
+        }),
+      );
+      expect(result.current.session).toBe('paused');
+
+      mockWorkerState = 'idle';
+      mockSnapshot = {
+        ...mockSnapshot,
+        items: [{ ...queueRow, id: 'b-row', userId: 77 }],
+      };
+      mockIsUserPausedItem.mockImplementation(
+        (item?: { id: string; userId?: number }) =>
+          item?.id === queueRow.id && item.userId === 42,
+      );
+      userId = 77;
+      await rerender(undefined);
+      expect(result.current.session).toBe('idle');
+
+      mockSnapshot = { ...mockSnapshot, items: [queueRow] };
+      userId = 42;
+      await rerender(undefined);
+      expect(result.current.session).toBe('paused');
+      expect(result.current.catalogWithProgress.items[0].progress).toBe(0.5);
+      expect(mockResume).not.toHaveBeenCalled();
+      expect(mockStart).not.toHaveBeenCalled();
+
+      await act(async () => result.current.handleDownload());
+      expect(mockStart).not.toHaveBeenCalled();
+      await act(async () => result.current[action]());
+      expect(
+        action === 'resume' ? mockResume : mockCancel,
+      ).toHaveBeenCalledWith({ projectId: 1, userId: 42 });
+      mockIsUserPausedItem.mockReset().mockReturnValue(false);
+    },
+  );
+
+  it.each([false, true])(
+    'ignores a late Cancel after switching accounts (result %s)',
+    async cancelled => {
+      const a = {
+        id: 'a',
+        tier: 1 as const,
+        label: 'A',
+        progress: 0.5,
+        status: 'queued',
+        projectId: 1,
+        userId: 42,
+      };
+      mockSnapshot = { ...mockSnapshot, items: [a] };
+      mockIsUserPausedItem.mockImplementation(item => item.id === a.id);
+      let finishCancel!: (value: boolean) => void;
+      mockCancel.mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            finishCancel = resolve;
+          }),
+      );
+      let userId = 42;
+      const { result, rerender } = await renderHook(() =>
+        usePrepareOfflineDownload({
+          projectId: 1,
+          userId,
+          catalog,
+          selectedItems: catalog.items,
+          canDownload: true,
+          bibleTextChapters: [],
+          manifestContexts: [],
+        }),
+      );
+      expect(result.current.session).toBe('paused');
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.cancel();
+      });
+      expect(mockCancel).toHaveBeenCalledWith({ projectId: 1, userId: 42 });
+
+      userId = 77;
+      mockSnapshot = {
+        ...mockSnapshot,
+        items: [{ ...a, id: 'b', userId, status: 'downloading' }],
+      };
+      await rerender(undefined);
+      expect(result.current.session).toBe('downloading');
+      await act(async () => {
+        finishCancel(cancelled);
+        await pending;
+      });
+      expect(result.current.session).toBe('downloading');
+      expect(result.current.busy).toBe(false);
+      expect(
+        jest.requireMock('../db/repository').cancelProjectDownloadTransfers,
+      ).not.toHaveBeenCalled();
+    },
+  );
 
   it('returns to idle after cancel without resetting forceIdle for queued rows', async () => {
     mockSnapshot.items = [

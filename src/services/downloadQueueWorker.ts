@@ -207,11 +207,13 @@ export class DownloadQueueWorker {
   async start(
     items: DownloadQueueItem[],
     onAdmitted?: (items: readonly DownloadQueueItem[]) => void,
+    canAdmit?: () => boolean,
   ): Promise<void> {
     // Never start mid-suspend: the previous account is still being paused.
     while (this.suspending) {
       await this.suspending;
     }
+    if (canAdmit && !canAdmit()) return;
     // Revalidate after the barrier: a later switch can reuse the same
     // suspension generation, so generation fencing alone is not enough.
     const admitted = filterDownloadItemsForActiveAccount(items);
@@ -311,35 +313,39 @@ export class DownloadQueueWorker {
     active.cancelled = true;
     const wasPaused = this.state === 'paused';
     const { itemId, resumable, savedPauseState } = active;
+    const stillOwnsDrop = () =>
+      generation === this.sessionGeneration && this.active === active;
     try {
       if (wasPaused) {
         await markDownloadItemCancelled(itemId, savedPauseState);
       } else {
         try {
           const pauseState = await resumable.pauseAsync();
-          await markDownloadItemCancelled(
-            itemId,
-            serializeDownloadState(pauseState),
-          );
+          if (stillOwnsDrop()) {
+            await markDownloadItemCancelled(
+              itemId,
+              serializeDownloadState(pauseState),
+            );
+          }
         } catch (error) {
-          log.error('Failed to pause on dropItems', { error, itemId });
-          await markDownloadItemCancelled(itemId, savedPauseState);
+          if (stillOwnsDrop()) {
+            log.error('Failed to pause on dropItems', { error, itemId });
+            await markDownloadItemCancelled(itemId, savedPauseState);
+          }
         }
       }
     } finally {
-      this.active = null;
-      if (this.state === 'cancelled') {
-        this.state = 'idle';
-        return;
-      }
-      if (this.state === 'paused') {
-        // Stay paused — do not auto-resume remaining (possibly PFO) work.
-        return;
-      }
-      if (this.state === 'downloading') {
-        // Do not await the rest of the queue — dropItems callers (e.g. draft
-        // re-download) must not block on unrelated PFO work.
-        void this.processNext(generation);
+      // A switch/replacement can claim the singleton while the old pause or
+      // SQLite write is pending. Do not clear or drive the newer transfer.
+      if (stillOwnsDrop()) {
+        this.active = null;
+        if (this.state === 'cancelled') {
+          this.state = 'idle';
+        } else if (this.state === 'downloading') {
+          // Do not block unrelated PFO work while the draft row winds down.
+          void this.processNext(generation);
+        }
+        // If paused, stay paused and leave the rest of the queue untouched.
       }
     }
   }
@@ -552,7 +558,9 @@ export class DownloadQueueWorker {
     }
   }
 
-  async cancel(): Promise<void> {
+  async cancel(): Promise<boolean> {
+    if (this.suspending) return false;
+    const generation = this.sessionGeneration;
     const wasPaused = this.state === 'paused';
     const active = this.active;
     const resolvingClaim = this.resolving;
@@ -571,6 +579,10 @@ export class DownloadQueueWorker {
     this.state = 'cancelled';
     this.pauseReason = null;
     this.queue = [];
+    const stillOwnsCancel = () =>
+      generation === this.sessionGeneration &&
+      this.active === active &&
+      this.state === 'cancelled';
 
     try {
       if (active) {
@@ -583,11 +595,13 @@ export class DownloadQueueWorker {
         } else {
           try {
             const pauseState = await resumable.pauseAsync();
+            if (!stillOwnsCancel()) return false;
             await markDownloadItemCancelled(
               itemId,
               serializeDownloadState(pauseState),
             );
           } catch (error) {
+            if (!stillOwnsCancel()) return false;
             if (isMissingNativeDownloadObjectError(error)) {
               // Native object already released — cancel still succeeds; retain
               // any previously saved pause state for resume. Do not elevate.
@@ -605,13 +619,15 @@ export class DownloadQueueWorker {
           }
         }
       }
+      return stillOwnsCancel();
     } finally {
-      this.active = null;
-      // Do not clear a newer claim installed while cancel awaited.
-      if (resolvingClaim) {
-        this.clearResolving(resolvingClaim);
+      // A previous account's native pause or SQLite write may complete after
+      // the suspension barrier and a new account has installed its transfer.
+      if (stillOwnsCancel()) {
+        this.active = null;
+        if (resolvingClaim) this.clearResolving(resolvingClaim);
+        this.state = 'idle';
       }
-      this.state = 'idle';
     }
   }
 
