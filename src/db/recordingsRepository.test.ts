@@ -576,6 +576,18 @@ async function mockExecute(
     return { rows: [] };
   }
 
+  if (
+    normalized === 'SELECT id FROM recordings WHERE id = ? LIMIT 1' ||
+    normalized === 'SELECT * FROM recordings WHERE id = ? LIMIT 1'
+  ) {
+    const match = rows.find(r => r.id === (params[0] as string));
+    return {
+      rows: match
+        ? [normalized.startsWith('SELECT id') ? { id: match.id } : match]
+        : [],
+    };
+  }
+
   throw new Error(`Unhandled SQL in recordings mock: ${normalized}`);
 }
 
@@ -600,6 +612,7 @@ import {
   deleteRecordingTake,
   getPendingRecordingDeletions,
   getLatestRecordingForVerse,
+  getRecordingById,
   getTakesForVerse,
   selectRecordingTake,
   setCanonicalTake,
@@ -637,6 +650,44 @@ describe('recordingsRepository multi-take', () => {
     expect(latest?.id).toBe('take-2');
     expect(latest?.takeNumber).toBe(2);
     expect(latest?.recordedByUserId).toBe(1);
+  });
+
+  it('is idempotent for a take id that already committed (#1047)', async () => {
+    await addRecordingTake({
+      bibleTextId: 10,
+      localFilePath: 'file:///a.m4a',
+      id: 'retry-1',
+    });
+    const version = getRecordingDataVersion();
+
+    const again = await addRecordingTake({
+      bibleTextId: 10,
+      localFilePath: 'file:///a-retry.m4a',
+      id: 'retry-1',
+    });
+
+    expect(again).toBe('retry-1');
+    const takes = await getTakesForVerse(10);
+    expect(takes).toHaveLength(1);
+    expect(takes[0]).toMatchObject({
+      id: 'retry-1',
+      takeNumber: 1,
+      localFilePath: 'file:///a.m4a',
+    });
+    expect(getRecordingDataVersion()).toBe(version);
+  });
+
+  it('getRecordingById returns the committed take or null (#1047)', async () => {
+    await expect(getRecordingById('missing')).resolves.toBeNull();
+    await addRecordingTake({
+      bibleTextId: 10,
+      localFilePath: 'file:///a.m4a',
+      id: 'known',
+    });
+    await expect(getRecordingById('known')).resolves.toMatchObject({
+      id: 'known',
+      localFilePath: 'file:///a.m4a',
+    });
   });
 
   it('persists projectUnitId and filters takes by unit (#613)', async () => {
