@@ -52,6 +52,7 @@ import {
   getFirstVisibleMyWorkChapterGroups,
   getPendingChapterClaims,
   hasPendingChapterClaimsForUser,
+  hasPendingOrRejectedChapterClaimsForUser,
   sameDatabaseWrites,
   type DatabaseWriteMark,
 } from '../db/queries';
@@ -1318,9 +1319,19 @@ async function syncUserChapterWork(
   userId: number,
   sessionToken?: string,
   options?: SeedFkParentsWorkOptions,
-): Promise<{ partialSkipWarning?: string; parentSeedIncomplete?: string }> {
+): Promise<{
+  partialSkipWarning?: string;
+  parentSeedIncomplete?: string;
+  /**
+   * Chapters the server lists as assigned to `userId`; empty unless the
+   * response has the confirmed shape. Rejected claims use it to tell a server
+   * owner from a provisional offline claim (#1041).
+   */
+  assignedChapterIds: number[];
+}> {
   let partialSkipWarning: string | undefined;
   let parentSeedIncomplete: string | undefined;
+  let assignedChapterIds: number[] = [];
   const bestEffort = options?.seedFkParentsBestEffort === true;
   await retrySyncStep(
     'User chapter work sync',
@@ -1328,6 +1339,7 @@ async function syncUserChapterWork(
     async () => {
       partialSkipWarning = undefined;
       parentSeedIncomplete = undefined;
+      assignedChapterIds = [];
       const pullRevision = getChapterAssignmentPullRevision();
       const response = await FluentAPI.getUserChapterAssignments(
         userId,
@@ -1371,9 +1383,10 @@ async function syncUserChapterWork(
         }
       }
       if (isConfirmedShape) {
+        assignedChapterIds = assigned.map(a => a.chapterAssignmentId);
         await reconcileUserChapterWork(
           userId,
-          assigned.map(a => a.chapterAssignmentId),
+          assignedChapterIds,
           peerCheck.map(a => a.chapterAssignmentId),
         );
       } else {
@@ -1385,7 +1398,7 @@ async function syncUserChapterWork(
     },
     String(userId),
   );
-  return { partialSkipWarning, parentSeedIncomplete };
+  return { partialSkipWarning, parentSeedIncomplete, assignedChapterIds };
 }
 
 function applyChapterAssignmentSkipWarning(
@@ -1445,6 +1458,7 @@ async function syncChapterAssignmentsForUser(
   const catalogueOptions = options?.seedFkParentsBestEffort
     ? { seedFkParentsBestEffort: true as const }
     : undefined;
+  let serverAssignedChapterIds: number[] = [];
 
   const runFullProjectAssignments = async () => {
     const projectResult = await syncChapterAssignments(
@@ -1459,6 +1473,7 @@ async function syncChapterAssignmentsForUser(
       sessionToken,
       workOptions,
     );
+    serverAssignedChapterIds = workResult.assignedChapterIds;
     const partialSkipWarning = applyChapterAssignmentSkipWarning(
       workResult.partialSkipWarning,
       projectResult.partialSkipWarning,
@@ -1522,6 +1537,7 @@ async function syncChapterAssignmentsForUser(
       sessionToken,
       workOptions,
     );
+    serverAssignedChapterIds = workResult.assignedChapterIds;
     const partialSkipWarning = applyChapterAssignmentSkipWarning(
       workResult.partialSkipWarning,
       projectResult.partialSkipWarning,
@@ -1544,9 +1560,12 @@ async function syncChapterAssignmentsForUser(
     };
   }
 
-  // Post-pull (#610): persist has_conflict for claim-404 rows (the pull above
+  // Post-pull (#610): persist has_conflict for claim 404/403 rows (the pull above
   // may have cleared it) and for pending claims now held by someone else.
-  await reconcilePendingClaimsAfterAssignmentPull(userId);
+  await reconcilePendingClaimsAfterAssignmentPull(
+    userId,
+    serverAssignedChapterIds,
+  );
   return result;
 }
 
@@ -2859,7 +2878,6 @@ export async function syncAllData(
           assignmentPartialSkipWarning = applyChapterAssignmentSkipWarning(
             workResult.partialSkipWarning,
           );
-          await reconcilePendingClaimsAfterAssignmentPull(userId);
           const myWorkChapterGroups = await getMyWorkChaptersToSync(userId);
           // Land pericopes and text for the chapter My Work lists first (same
           // eligibility as Home), unblock, then the rest before Tier 2 (#886).
@@ -2921,7 +2939,13 @@ export async function syncAllData(
             projectResult.partialSkipWarning,
           );
           assignmentSyncedAt = projectResult.syncedAt;
-          await reconcilePendingClaimsAfterAssignmentPull(userId);
+          // Reconcile claims once, after this last pull: the catalogue upsert
+          // can overwrite has_conflict, and if Tier 2 throws the rows wait for
+          // the next pull. The Tier 1 My Work list still stands (#1041).
+          await reconcilePendingClaimsAfterAssignmentPull(
+            userId,
+            workResult.assignedChapterIds,
+          );
           // Catalogue books from Tier 2 assignments need pericopes too (#670).
           // Already-current books skip via stored pericope book version.
           await syncPericopes();
@@ -2952,7 +2976,6 @@ export async function syncAllData(
           assignmentPartialSkipWarning = applyChapterAssignmentSkipWarning(
             workResult.partialSkipWarning,
           );
-          await reconcilePendingClaimsAfterAssignmentPull(userId);
           await syncPericopes();
           const myWorkChapterGroups = await getMyWorkChaptersToSync(userId);
           // Both tiers use the cursor read before Tier 1 so Tier 2 cannot
@@ -2987,7 +3010,12 @@ export async function syncAllData(
             projectResult.partialSkipWarning,
           );
           assignmentSyncedAt = projectResult.syncedAt;
-          await reconcilePendingClaimsAfterAssignmentPull(userId);
+          // Claims reconcile once, after this last assignment pull, as in the
+          // first login above (#1041).
+          await reconcilePendingClaimsAfterAssignmentPull(
+            userId,
+            workResult.assignedChapterIds,
+          );
           await syncPericopes();
           noteBibleTextSyncedAt(
             await syncBibleTexts(bibleTextCursor, {
@@ -3117,7 +3145,7 @@ async function savedCatalogueIsQuiet(userId: number): Promise<boolean> {
       return true;
     }
     quietLocalCheck = null;
-    if (await hasPendingChapterClaimsForUser(userId)) return false;
+    if (await hasPendingOrRejectedChapterClaimsForUser(userId)) return false;
     if ((await getPendingStageAdvances()).some(row => row.userId === userId)) {
       return false;
     }
