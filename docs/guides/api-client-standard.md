@@ -4,7 +4,7 @@ Short contract for HTTP/network code in Fluent Mobile. Refs GitHub [#113](https:
 
 ## Principles
 
-1. **SQLite-first reads** — screens and tabs load data from `src/db/queries.ts` after sync. Do not add react-query `useQuery` hooks for project/chapter/verse lists.
+1. **SQLite-first reads** — screens and tabs load data from `src/db/queries.ts` after sync. Do not add react-query `useQuery` hooks for project/chapter/verse lists, except the Passage `usePassage` pilot (#1049), which stays scoped to Passage.
 2. **FluentAPI for network I/O** — screens never call `fetch` directly. Add endpoints to `src/services/api.ts` (built on `httpClient`).
 3. **Typed responses** — declare shapes in `src/types/api/` and return them from `FluentAPI` methods (no `any`).
 4. **Typed errors** — helpers throw `ApiError` or `AuthError`; UI reads `error.message` for display.
@@ -33,6 +33,7 @@ Both `publicRequest` and `authedRequest` log sanitized metadata via `summarizeAp
 
 - **Provider:** `QueryClientProvider` in `src/routes/_layout.tsx` using the shared `queryClient`.
 - **Mutations:** auth flows (`useLogin`, `useForgotPassword`) and future upload actions.
+- **Passage reads (pilot #1049):** `usePassage` uses `useQuery` with `queryKeys.passage` for account- and passage-scoped SQLite reads only. Do not extend this pattern to Home or Book without a separate adoption decision.
 - **Query keys:** `src/services/queryKeys.ts` — add keys here; do not inline string arrays in hooks.
 - **Retry:** `shouldRetryApiRequest()` in `queryClient.ts` aligns with `ApiError.isRetryable`. Auth errors never retry.
 

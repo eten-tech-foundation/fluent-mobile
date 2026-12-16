@@ -24,6 +24,11 @@ import {
 } from '../../../navigation/recordCaptureGate';
 import { logger } from '../../../utils/logger';
 import { getStageAdvanceDestination } from '../../../utils/stageAdvancement';
+import { queryKeys } from '../../../services/queryKeys';
+import {
+  createTestQueryClient,
+  QueryClientTestWrapper,
+} from '../../../test/queryClientWrapper';
 
 const mockAddListener = jest.fn(
   (
@@ -75,6 +80,7 @@ type MockTake = {
   localFilePath?: string;
 };
 const mockSessionArgs = jest.fn();
+const mockRecorderMount = jest.fn();
 const mockReload = jest.fn();
 const sessionDefaults = {
   state: 'idle' as string,
@@ -131,6 +137,8 @@ let mockParams: Record<string, string> = { ...baseParams };
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: mockBack }),
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useLocalSearchParams: () => mockParams,
   useIsFocused: () => mockFocused,
   useNavigation: () => ({
@@ -162,6 +170,9 @@ jest.mock('../../../hooks/useRecordSession', () => {
       ) => void;
     }) => {
       mockSessionArgs(args);
+      React.useEffect(() => {
+        mockRecorderMount();
+      }, []);
       const blocked =
         mockSession.captureActive || mockSession.state === 'saving';
       const onCaptureActiveChange = args.onCaptureActiveChange;
@@ -296,8 +307,19 @@ jest.mock('../../../hooks/useDraftingUnit', () => ({
 }));
 
 const mockUnuploadable = jest.fn(async () => false);
+const mockReadPassageAssignment = jest.fn();
 jest.mock('../../../db/queries', () => ({
   chapterHasUnuploadableSelectedTakes: () => mockUnuploadable(),
+  getChapterAssignmentById: () => mockReadPassageAssignment(),
+  getBibleTexts: async () => [
+    { chapterNumber: 14, verseNumber: 22, text: 'While they were eating' },
+  ],
+  getSelectedTakeCoverages: async () => [],
+  hasPendingStageAdvance: async () => false,
+}));
+
+jest.mock('../../../navigation/AuthSessionProvider', () => ({
+  useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
 
 let mockStageSend: unknown = null;
@@ -385,8 +407,16 @@ jest.mock('../../../hooks/useResourcesInventory', () => ({
 }));
 
 const mockUsePassage = jest.fn();
+let mockUseRealPassage = false;
 jest.mock('../../../hooks/usePassage', () => ({
-  usePassage: (...args: unknown[]) => {
+  usePassage: (
+    ...args: Parameters<typeof import('../../../hooks/usePassage').usePassage>
+  ) => {
+    if (mockUseRealPassage) {
+      return jest
+        .requireActual('../../../hooks/usePassage')
+        .usePassage(...args);
+    }
     mockUsePassage(...args);
     return {
       passage: mockPassage,
@@ -523,6 +553,7 @@ describe('PassageScreen', () => {
     mockMissingAudio.clear();
     mockParams = { ...baseParams };
     mockPassage = ready;
+    mockUseRealPassage = false;
     mockDownloadState = 'idle';
     mockRefreshSync.mockClear();
     mockSource = { ...sourceDefaults };
@@ -1635,10 +1666,23 @@ describe('PassageScreen', () => {
 
     await fireEvent.press(screen.getByTestId('passage-sync'));
     expect(mockOpenSync).toHaveBeenCalledTimes(1);
+    // The passage hook owns the sync-completion reload, so the header does not.
     expect(mockUseHeaderSync.mock.calls.at(-1)?.[0]).toEqual({
-      onSyncComplete: expect.any(Function),
       guard: expect.any(Function),
     });
+  });
+
+  it('offers Retry and Go back when the passage could not be read', async () => {
+    mockPassage = { status: 'error' };
+
+    await render(<PassageScreen />);
+
+    expect(screen.getByText("This couldn't be loaded.")).toBeTruthy();
+    expect(screen.queryByTestId('passage-record')).toBeNull();
+    await fireEvent.press(screen.getByTestId('passage-error-retry'));
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('passage-error-back'));
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
@@ -3594,6 +3638,87 @@ describe('PassageScreen', () => {
       expect(ejectState()).toMatchObject({ disabled: true });
     });
   });
+
+  it('keeps the recording controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it('keeps paused recovery controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockPassage.status).toBe('ready');
+
+    // Same-key ready refresh (as after a background SQLite refetch) must keep
+    // the paused recovery chrome mounted — not drop to loading/error.
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    expect(mockPassage.status).toBe('ready');
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['recording', 'Pause recording'],
+    ['paused', 'Resume recording'],
+  ])(
+    'keeps %s controls mounted when the real Passage query fails to refresh',
+    async (state, control) => {
+      mockUseRealPassage = true;
+      mockDraftingUnit = 'verse';
+      mockSession = { ...mockSession, state, captureActive: true };
+      mockReadPassageAssignment.mockResolvedValue({
+        ...ready.assignment,
+        bookId: 41,
+        bookName: 'Mark',
+        totalVerses: 1,
+      });
+      const client = createTestQueryClient();
+      await render(
+        <QueryClientTestWrapper client={client}>
+          <PassageScreen />
+        </QueryClientTestWrapper>,
+      );
+      await fireEvent.press(await screen.findByTestId('passage-record'));
+      expect(screen.getByLabelText(control)).toBeTruthy();
+
+      mockReadPassageAssignment.mockRejectedValueOnce(
+        new Error('SQLite read failed'),
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: queryKeys.passage.root });
+      });
+      expect(mockReadPassageAssignment).toHaveBeenCalledTimes(2);
+      expect(
+        client
+          .getQueriesData({ queryKey: queryKeys.passage.root })
+          .map(([key]) => client.getQueryState(key)?.status),
+      ).toEqual(['error']);
+      expect(screen.getByLabelText(control)).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    },
+  );
 
   it('asks before closing the player on a take in progress', async () => {
     mockSession = { ...mockSession, state: 'recording', captureActive: true };
