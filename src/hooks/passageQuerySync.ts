@@ -13,11 +13,17 @@ export function subscribePassageSyncInvalidation(
     const queryKey = queryKeys.passage.root;
     // Invalidate replaces in-flight background reads that have cached data
     // and active observers, but otherwise may leave stale reads in flight.
-    const staleReads = queryClient.cancelQueries({
-      queryKey,
-      fetchStatus: 'fetching',
-      predicate: query => query.state.data === undefined || !query.isActive(),
-    });
+    // Cancel with revert + silent so prior cache state is restored without
+    // setting an error state, while callers (e.g. fetchQuery) receive
+    // CancelledError instead of resolving with the pre-fetch snapshot.
+    const staleReads = queryClient.cancelQueries(
+      {
+        queryKey,
+        fetchStatus: 'fetching',
+        predicate: query => query.state.data === undefined || !query.isActive(),
+      },
+      { revert: true, silent: true },
+    );
     void staleReads.then(() => queryClient.invalidateQueries({ queryKey }));
   });
 }

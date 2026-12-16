@@ -764,6 +764,71 @@ describe('usePassage', () => {
     expect(result.current.passage).toMatchObject({ downloaded: true });
   });
 
+  it('retries an inactive post-download read cancelled by sync without marking download failed', async () => {
+    mockTexts.mockResolvedValueOnce([]);
+    let finishTransfer!: () => void;
+    mockSync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishTransfer = resolve;
+        }),
+    );
+    const first = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    await waitFor(() =>
+      expect(first.result.current.passage).toMatchObject({ downloaded: false }),
+    );
+
+    await act(() => first.result.current.download());
+    expect(first.result.current.downloadState).toBe('downloading');
+
+    let releaseStaleRead!: () => void;
+    mockTexts.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseStaleRead = () => resolve([]);
+        }),
+    );
+    await act(() => finishTransfer());
+    await waitFor(() => expect(releaseStaleRead).toBeDefined());
+
+    // Leave Passage while the post-download read is in flight, with prior
+    // cached data (downloaded: false) still in the query cache.
+    await first.unmount();
+
+    try {
+      await act(() => emitSyncComplete());
+      await waitFor(() => {
+        expect(testClient.isFetching()).toBe(0);
+        expect(
+          testClient.getQueryCache().getAll()[0]?.state.data,
+        ).toMatchObject({
+          downloaded: true,
+        });
+      });
+    } finally {
+      await act(() => releaseStaleRead());
+    }
+
+    // Flush the cancelled read's remaining mocked DB awaits so any late
+    // completion would have a chance to overwrite the cache.
+    await act(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(testClient.isFetching()).toBe(0));
+    expect(testClient.getQueryCache().getAll()[0]?.state.data).toMatchObject({
+      downloaded: true,
+    });
+
+    const reopened = await renderHook(() => usePassage(5, 22, 3), { wrapper });
+    expect(reopened.result.current.downloadState).toBe('idle');
+    await waitFor(() =>
+      expect(reopened.result.current.passage).toMatchObject({
+        downloaded: true,
+      }),
+    );
+    expect(reopened.result.current.downloadState).toBe('idle');
+  });
+
   it('marks download failed when the text transfer rejects', async () => {
     mockTexts.mockResolvedValue([]);
     mockSync.mockRejectedValueOnce(new Error('network'));
