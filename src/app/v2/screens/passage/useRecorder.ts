@@ -489,14 +489,7 @@ export function useRecorder({
     if (othersOfficial) return;
     const latest = passageTakes[passageTakes.length - 1] ?? null;
     if (latest && !latest.isSelected) void verseAudio.selectTake(latest.id);
-  }, [
-    focused,
-    held,
-    othersOfficial,
-    passageTakes,
-    passageVisit,
-    verseAudio,
-  ]);
+  }, [focused, held, othersOfficial, passageTakes, passageVisit, verseAudio]);
   // The new take keeps its tile and wave from Eject until it's saved.
   // A step waits on a pending delete; Record would start on the old verse.
   const [stepping, setStepping] = useState(false);
