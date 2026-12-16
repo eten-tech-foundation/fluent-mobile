@@ -458,6 +458,45 @@ export function useRecorder({
             t.endChapter === last.chapterNumber &&
             t.endVerse === last.verseNumber),
     );
+  // On passage open, the canonical take is the selected one. With no
+  // canonical take, the latest take is selected (#990). A recording during
+  // this visit keeps the selection it just took until the next open.
+  const alignedVisit = useRef<string | null>(null);
+  const openedDuringCapture = useRef<string | null>(null);
+  const passageVisit = `${textId ?? ''}:${verseMode ? verse : 'passage'}`;
+  useEffect(() => {
+    if (!focused) {
+      alignedVisit.current = null;
+      openedDuringCapture.current = null;
+      return;
+    }
+    if (held) {
+      if (alignedVisit.current !== passageVisit) {
+        openedDuringCapture.current = passageVisit;
+      }
+      return;
+    }
+    if (openedDuringCapture.current === passageVisit) return;
+    if (!verseAudio.takesLoaded) return;
+    if (alignedVisit.current === passageVisit) return;
+    alignedVisit.current = passageVisit;
+    const canonical = passageTakes.find(t => t.isCanonical) ?? null;
+    if (canonical) {
+      if (!canonical.isSelected) void verseAudio.selectTake(canonical.id);
+      return;
+    }
+    // Someone else's canonical stays the draft. Don't select our latest over it.
+    if (othersOfficial) return;
+    const latest = passageTakes[passageTakes.length - 1] ?? null;
+    if (latest && !latest.isSelected) void verseAudio.selectTake(latest.id);
+  }, [
+    focused,
+    held,
+    othersOfficial,
+    passageTakes,
+    passageVisit,
+    verseAudio,
+  ]);
   // The new take keeps its tile and wave from Eject until it's saved.
   // A step waits on a pending delete; Record would start on the old verse.
   const [stepping, setStepping] = useState(false);

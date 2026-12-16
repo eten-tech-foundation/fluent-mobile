@@ -58,6 +58,7 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
         return mockSession.allTakes ?? mockSession.takes;
       },
       canRecordNewTake: true,
+      takesLoaded: true,
       pausePlayback: jest.fn(async () => undefined),
       discardCapture: jest.fn(async () => undefined),
       playTake: jest.fn(async () => undefined),
@@ -391,6 +392,67 @@ describe('useRecorder take envelopes', () => {
     expect(tiles.find(t => t.id === 'newest')).toEqual(
       expect.objectContaining({ official: false }),
     );
+    expect(mockSelectTake).toHaveBeenCalledWith('canon');
+    expect(mockSetCanonical).not.toHaveBeenCalled();
+  });
+
+  it('selects the latest take on open when the verse has no canonical take (#990)', async () => {
+    mockSession.takes = [
+      { ...take('older', 1), isSelected: true, isCanonical: false },
+      { ...take('latest', 2), isSelected: false, isCanonical: false },
+    ];
+    await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockSelectTake).toHaveBeenCalledWith('latest');
+    expect(mockSetCanonical).not.toHaveBeenCalled();
+  });
+
+  it('keeps a take recorded in this visit selected until the passage opens again (#990)', async () => {
+    mockSession.takes = [
+      {
+        ...take('canon', 1),
+        isSelected: false,
+        isCanonical: true,
+        syncStatus: 'uploaded',
+      },
+      {
+        ...take('newest', 2),
+        isSelected: true,
+        isCanonical: false,
+        syncStatus: 'pending',
+      },
+    ];
+    const { rerender } = await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    mockSelectTake.mockClear();
+
+    mockSession.state = 'recording';
+    mockSession.captureActive = true;
+    await rerender({ passage });
+    mockSession.state = 'idle';
+    mockSession.captureActive = false;
+    mockSession.takes = [
+      {
+        ...take('canon', 1),
+        isSelected: false,
+        isCanonical: true,
+        syncStatus: 'uploaded',
+      },
+      {
+        ...take('newer', 3),
+        isSelected: true,
+        isCanonical: false,
+        syncStatus: 'pending',
+      },
+    ];
+    await rerender({ passage });
+
+    expect(mockSelectTake).not.toHaveBeenCalled();
   });
 
   it('keeps the card check when no other account has the official take', async () => {
