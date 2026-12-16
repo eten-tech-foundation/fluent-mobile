@@ -30,6 +30,10 @@ export type PlaybackEngine = PlayerApi & {
 };
 
 const DEFAULT_LOAD_TIMEOUT_MS = 8000;
+const PLAY_SETTLE_DELAY_MS = 100;
+const CORRECTION_DELAY_MS = 80;
+const OFFSET_BACKWARD_TOLERANCE_SEC = 0.05;
+const OFFSET_FORWARD_TOLERANCE_SEC = 0.25;
 
 function defaultDelay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -113,6 +117,21 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
       Math.max(0, Math.round(player.currentTime * 1000)),
       Math.max(0, Math.round(player.duration * 1000)),
     );
+  }
+
+  function isPlayable(): boolean {
+    const durationMs = Number.isFinite(player.duration)
+      ? Math.max(0, Math.round(player.duration * 1000))
+      : 0;
+    return player.playing || durationMs > 0;
+  }
+
+  function assertPlayable(): void {
+    if (!isPlayable()) {
+      throw new Error(
+        'Take has no playable audio (duration 0:00). Re-record this verse.',
+      );
+    }
   }
 
   async function ensureMode(): Promise<void> {
@@ -209,14 +228,9 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
         await load(uri);
         if (!(await startAfterSeeks(command, expectedGeneration))) return;
         // Some containers (e.g. raw ADTS) report duration 0 until playback starts.
-        await delayMs(100);
+        await delayMs(PLAY_SETTLE_DELAY_MS);
         if (!ownsPlayback(command, expectedGeneration)) return;
-        const durationMs = Math.max(0, Math.round(player.duration * 1000));
-        if (!player.playing && durationMs <= 0) {
-          throw new Error(
-            'Take has no playable audio (duration 0:00). Re-record this verse.',
-          );
-        }
+        assertPlayable();
         setStatus('playing');
         emitPosition();
       } finally {
@@ -247,18 +261,44 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
           await queueSeek(target, ownsOffset);
         }
         if (!(await startAfterSeeks(command, generation))) return;
+        let waitedMs = 0;
         if (target !== undefined) {
           // The native player can drop the pre-play seek; check twice and restore it.
+          // Compare against an elapsed-time window from target (actual wall clock
+          // floored by nominal delay) so legitimately advancing playback is not
+          // rewound when a JS timer callback runs late.
+          let nominalElapsedSec = 0;
+          let elapsedAnchorMs = Date.now();
           for (let i = 0; i < 2; i++) {
-            await delayMs(80);
+            await delayMs(CORRECTION_DELAY_MS);
             if (!ownsPlayback(command, generation)) return;
+            waitedMs += CORRECTION_DELAY_MS;
             if (!ownsOffset()) break;
-            if (Math.abs(player.currentTime - target) > 0.05) {
+            nominalElapsedSec += CORRECTION_DELAY_MS / 1000;
+            const actualElapsedSec = Math.max(
+              0,
+              (Date.now() - elapsedAnchorMs) / 1000,
+            );
+            const elapsedSec = Math.max(nominalElapsedSec, actualElapsedSec);
+            const currentTime = player.currentTime;
+            if (
+              !Number.isFinite(currentTime) ||
+              currentTime < target - OFFSET_BACKWARD_TOLERANCE_SEC ||
+              currentTime > target + elapsedSec + OFFSET_FORWARD_TOLERANCE_SEC
+            ) {
               await queueSeek(target, ownsOffset);
+              if (!ownsPlayback(command, generation)) return;
+              nominalElapsedSec = 0;
+              elapsedAnchorMs = Date.now();
             }
           }
         }
         if (!ownsPlayback(command, generation)) return;
+        if (!isPlayable() && waitedMs < PLAY_SETTLE_DELAY_MS) {
+          await delayMs(PLAY_SETTLE_DELAY_MS - waitedMs);
+          if (!ownsPlayback(command, generation)) return;
+        }
+        assertPlayable();
         setStatus('playing');
         emitPosition();
       } finally {

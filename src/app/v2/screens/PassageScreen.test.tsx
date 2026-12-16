@@ -901,6 +901,7 @@ describe('PassageScreen', () => {
 
     expect(mockPauseTake).toHaveBeenCalled();
     expect(mockPlaySource).toHaveBeenCalledTimes(1);
+    expect(mockPlaySource).toHaveBeenCalledWith();
     expect(mockPauseTake.mock.invocationCallOrder[0]).toBeLessThan(
       mockPlaySource.mock.invocationCallOrder[0],
     );
