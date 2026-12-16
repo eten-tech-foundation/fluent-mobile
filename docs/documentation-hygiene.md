@@ -49,6 +49,7 @@ them rather than weakening their rules.
 | 31–38 | [assessments/](./assessments/README.md) #526 audits (7 READMEs + 1 ticket) | historical | Matrices preserved |
 | 39–43 | [assessments/maestro-acceptance-coverage/](./assessments/maestro-acceptance-coverage/) (5 files) | historical | #717 Maestro procedures + run evidence; files listed in [assessments/README.md](./assessments/README.md) |
 | — | [features/official-take-replacement/design.md](./features/official-take-replacement/design.md) | design | #895 contract; not implemented. Added 2026-11-13. |
+| - | [tasks/2026-12-16-sqlite-hydration-write-benchmark-762.md](./tasks/2026-12-16-sqlite-hydration-write-benchmark-762.md) | historical | #762 isolated scratch SQLite hydration write benchmark evidence note. Added 2026-12-16. |
 
 The full #717 Maestro acceptance ledger is **not** on `main`; see
 [assessments/README.md](./assessments/README.md#maestro-acceptance-ledger-717).
