@@ -436,6 +436,9 @@ export class DownloadQueueWorker {
         );
       } else if (!active.cancelled) {
         await markDownloadItemPaused(active.itemId, serialized);
+        if (!active.replacedWhilePausing && !superseded()) {
+          this.interruptedPauses.delete(active.itemId);
+        }
       }
     } catch (error) {
       log.error('Failed to pause active download', { error });
@@ -617,6 +620,9 @@ export class DownloadQueueWorker {
             }
             await markDownloadItemCancelled(itemId, savedPauseState);
           }
+        }
+        if (stillOwnsCancel()) {
+          this.interruptedPauses.delete(itemId);
         }
       }
       return stillOwnsCancel();
@@ -1099,6 +1105,13 @@ export class DownloadQueueWorker {
         );
       } else if (!this.isSuperseded(active)) {
         await markDownloadItemPaused(itemId, serialized);
+        if (
+          !active.replacedWhilePausing &&
+          active.generation === this.sessionGeneration &&
+          !this.isSuperseded(active)
+        ) {
+          this.interruptedPauses.delete(itemId);
+        }
       }
     } catch (pauseError) {
       if (active.replacedWhilePausing || this.isSuperseded(active)) return;
@@ -1111,6 +1124,14 @@ export class DownloadQueueWorker {
       );
       try {
         await markDownloadItemPaused(itemId, active.savedPauseState);
+        if (
+          active.savedPauseState !== undefined &&
+          !active.replacedWhilePausing &&
+          active.generation === this.sessionGeneration &&
+          !this.isSuperseded(active)
+        ) {
+          this.interruptedPauses.delete(itemId);
+        }
       } catch (innerError) {
         log.error('Failed to mark item paused after transport loss', {
           error: innerError,
@@ -1180,6 +1201,7 @@ export class DownloadQueueWorker {
         });
       }
       if (this.isSuperseded(active, claim)) return;
+      this.interruptedPauses.delete(itemId);
       this.queue.unshift({
         ...item,
         resumeData: undefined,
@@ -1189,6 +1211,9 @@ export class DownloadQueueWorker {
     } else {
       try {
         await markDownloadItemFailed(itemId);
+        if (!this.isSuperseded(active, claim)) {
+          this.interruptedPauses.delete(itemId);
+        }
       } catch (error) {
         log.error('Failed to mark rejected download as failed', {
           error,
