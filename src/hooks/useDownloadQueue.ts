@@ -6,8 +6,10 @@ import type {
 import {
   getDownloadQueueSnapshot,
   getResumableDownloadItems,
+  markDownloadItemCancelled,
 } from '../db/repository';
 import type { WorkerSessionState } from '../services/downloadQueueWorker';
+import { getActiveDownloadUserId } from '../services/downloadQueueAccount';
 import { getSharedDownloadQueueWorker } from '../services/downloadQueueWorkerSingleton';
 import { getTransferTransportSnapshot } from '../services/connectivity';
 import { getUploadOverCellular } from '../services/userPreferences';
@@ -19,7 +21,7 @@ import {
   type TransportGate,
 } from '../utils/transportPolicy';
 import {
-  getActiveUserId,
+  getActiveUserGeneration,
   setPrepareOfflineDownloadStarted,
 } from '../services/storage';
 
@@ -32,7 +34,11 @@ const ACTIVE_DOWNLOAD_STATUSES = new Set([
 ]);
 
 export type DownloadTransferResult =
-  { ok: true } | { ok: false; gate: TransportGate };
+  | { ok: true }
+  | { ok: false; gate: TransportGate }
+  | { ok: false; gate?: undefined };
+
+type DetachedPauseScope = { projectId: number; userId: number };
 
 const log = logger.create('useDownloadQueue');
 
@@ -226,9 +232,20 @@ export function useDownloadQueue() {
       return;
     }
     const generation = ++refreshGenerationRef.current;
+    // Rows are read for the active account only; nobody signed in shows none (#1048).
+    const userId = getActiveDownloadUserId();
+    if (userId === null) {
+      setSnapshot(EMPTY_DOWNLOAD_SNAPSHOT);
+      setWorkerSessionState(worker.getState());
+      return;
+    }
     try {
-      const next = await getDownloadQueueSnapshot();
-      if (generation !== refreshGenerationRef.current) {
+      const next = await getDownloadQueueSnapshot(userId);
+      // Drop a read that raced an account switch so labels never leak across accounts.
+      if (
+        generation !== refreshGenerationRef.current ||
+        getActiveDownloadUserId() !== userId
+      ) {
         return;
       }
       setSnapshot(next);
@@ -273,8 +290,20 @@ export function useDownloadQueue() {
   }, [snapshot, workerSessionState, refresh]);
 
   const start = useCallback(
-    async (items: DownloadQueueItem[]): Promise<DownloadTransferResult> => {
+    async (
+      items: DownloadQueueItem[],
+      canAdmit?: () => boolean,
+    ): Promise<DownloadTransferResult> => {
+      if (canAdmit && !canAdmit()) return { ok: false };
+      const userId = getActiveDownloadUserId();
       const transportSnapshot = await getTransferTransportSnapshot();
+      if (
+        userId === null ||
+        getActiveDownloadUserId() !== userId ||
+        (canAdmit && !canAdmit())
+      ) {
+        return { ok: false };
+      }
       const uploadOverCellular = getUploadOverCellular();
       const gate = transportAllowsTransfer(
         transferInputFromLinkSnapshot(transportSnapshot, uploadOverCellular),
@@ -291,28 +320,50 @@ export function useDownloadQueue() {
         return { ok: false, gate };
       }
 
-      const userId = getActiveUserId();
-      if (userId) {
-        // #39: mark each affected project as download-started so its
-        // re-surface prompt stops firing once a real download begins.
-        const projectIds = new Set(
-          items
-            .map(item => item.projectId)
-            .filter((id): id is number => id !== undefined),
-        );
-        for (const projectId of projectIds) {
-          setPrepareOfflineDownloadStarted(userId, projectId);
-        }
-      }
+      const ownItems = items.filter(item => item.userId === userId);
+      if (ownItems.length === 0) return { ok: false };
 
-      // Do not await the full queue — worker runs sequentially in the background
-      // so UI can refresh progress and expose pause/cancel while downloading.
-      void worker.start(items).finally(() => {
-        void refresh();
+      // Wait only for admission, not queue completion. The worker checks
+      // ownership again after any account-switch suspension.
+      const admitted = await new Promise<boolean>(resolve => {
+        const onAdmitted = (batch: readonly DownloadQueueItem[]) => {
+          const projectIds = new Set(
+            batch
+              .map(item => item.projectId)
+              .filter((id): id is number => id !== undefined),
+          );
+          for (const projectId of projectIds) {
+            try {
+              setPrepareOfflineDownloadStarted(String(userId), projectId);
+            } catch (error) {
+              log.error('Could not record download admission', {
+                error,
+                projectId,
+              });
+            }
+          }
+          resolve(true);
+        };
+        const work = canAdmit
+          ? worker.start(ownItems, onAdmitted, canAdmit)
+          : worker.start(ownItems, onAdmitted);
+        void work
+          .then(
+            () => resolve(false),
+            error => {
+              log.error('Download worker start failed', { error });
+              resolve(false);
+            },
+          )
+          .finally(() => {
+            void refresh();
+          });
       });
 
       await refresh();
-      return { ok: true };
+      return admitted && (!canAdmit || canAdmit())
+        ? { ok: true }
+        : { ok: false };
     },
     [refresh, worker],
   );
@@ -322,44 +373,113 @@ export function useDownloadQueue() {
     await refresh();
   }, [refresh, worker]);
 
-  const resume = useCallback(async (): Promise<DownloadTransferResult> => {
-    const transportSnapshot = await getTransferTransportSnapshot();
-    const uploadOverCellular = getUploadOverCellular();
-    const gate = transportAllowsTransfer(
-      transferInputFromLinkSnapshot(transportSnapshot, uploadOverCellular),
-    );
-    if (gate !== 'ok') {
-      log.info('Download resume skipped until transport allows transfer', {
-        gate,
-        isLinkOnline: transportSnapshot.isLinkOnline,
-        isWifi: transportSnapshot.isWifi,
-        isCellular: transportSnapshot.isCellular,
-        connectionType: transportSnapshot.connectionType,
-      });
-      await refresh();
-      return { ok: false, gate };
-    }
+  const resume = useCallback(
+    async (scope?: DetachedPauseScope): Promise<DownloadTransferResult> => {
+      const userId = getActiveDownloadUserId();
+      if (userId === null || (scope && scope.userId !== userId))
+        return { ok: false };
+      const generation = getActiveUserGeneration();
+      const stillCurrent = () =>
+        getActiveDownloadUserId() === userId &&
+        getActiveUserGeneration() === generation;
+      const transportSnapshot = await getTransferTransportSnapshot();
+      if (!stillCurrent()) return { ok: false };
 
-    if (worker.getState() === 'paused') {
-      void worker.resume().finally(() => {
+      const uploadOverCellular = getUploadOverCellular();
+      const gate = transportAllowsTransfer(
+        transferInputFromLinkSnapshot(transportSnapshot, uploadOverCellular),
+      );
+      if (gate !== 'ok') {
+        log.info('Download resume skipped until transport allows transfer', {
+          gate,
+          isLinkOnline: transportSnapshot.isLinkOnline,
+          isWifi: transportSnapshot.isWifi,
+          isCellular: transportSnapshot.isCellular,
+          connectionType: transportSnapshot.connectionType,
+        });
+        await refresh();
+        return { ok: false, gate };
+      }
+
+      if (!scope && worker.getState() === 'paused') {
+        void worker.resume().finally(() => {
+          void refresh();
+        });
+        await refresh();
+        return { ok: true };
+      }
+
+      const items = await getResumableDownloadItems(userId, true);
+      // Account may have switched while the query was in flight — discard A's
+      // rows rather than admitting them under B (#1048 / CodeRabbit Major).
+      if (!stillCurrent()) {
+        await refresh();
+        return { ok: false };
+      }
+      const resumable = scope
+        ? items.filter(
+            item =>
+              item.userId === scope.userId &&
+              item.projectId === scope.projectId &&
+              item.status !== 'cancelled' &&
+              worker.isUserPausedItem(item.id),
+          )
+        : items;
+      if (scope) return start(resumable, stillCurrent);
+
+      void worker.start(resumable).finally(() => {
         void refresh();
       });
       await refresh();
       return { ok: true };
-    }
+    },
+    [refresh, start, worker],
+  );
 
-    const items = await getResumableDownloadItems(true);
-    void worker.start(items).finally(() => {
-      void refresh();
-    });
-    await refresh();
-    return { ok: true };
-  }, [refresh, worker]);
+  const cancel = useCallback(
+    async (scope?: DetachedPauseScope): Promise<boolean> => {
+      const generation = getActiveUserGeneration();
+      const userId = getActiveDownloadUserId();
+      const stillCurrent = () =>
+        getActiveDownloadUserId() === userId &&
+        getActiveUserGeneration() === generation;
+      if (!scope) {
+        const cancelled = await worker.cancel();
+        await refresh();
+        return cancelled && stillCurrent();
+      }
+      if (userId !== scope.userId) return false;
+      if (!stillCurrent()) return false;
 
-  const cancel = useCallback(async () => {
-    await worker.cancel();
-    await refresh();
-  }, [refresh, worker]);
+      // A detached pause no longer owns the shared worker. Cancel only the
+      // paused rows from this project, not whatever the worker is doing now.
+      const rows = await getResumableDownloadItems(scope.userId);
+      if (!stillCurrent()) return false;
+      let cancelled = false;
+      for (const item of rows) {
+        if (!stillCurrent()) return false;
+        if (
+          item.userId === scope.userId &&
+          item.projectId === scope.projectId &&
+          worker.isUserPausedItem(item.id)
+        ) {
+          await markDownloadItemCancelled(item.id);
+          cancelled = true;
+        }
+      }
+      await refresh();
+      return cancelled && stillCurrent();
+    },
+    [refresh, worker],
+  );
+
+  const isUserPausedItem = useCallback(
+    (item: DownloadQueueItem) =>
+      typeof item.userId === 'number' &&
+      getActiveDownloadUserId() === item.userId &&
+      worker.isUserPausedItem(item.id),
+    [worker],
+  );
 
   const hasDownloads = hasActiveDownloads(snapshot);
 
@@ -367,6 +487,7 @@ export function useDownloadQueue() {
     snapshot,
     hasDownloads,
     workerSessionState,
+    isUserPausedItem,
     start,
     pause,
     resume,

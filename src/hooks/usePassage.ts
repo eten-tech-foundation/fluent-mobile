@@ -1,222 +1,136 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
 import {
-  getBibleTextId,
-  getBibleTexts,
-  getChapterAssignmentById,
-  getPericopeForVerse,
-  getSelectedTakeCoverages,
-  hasPendingStageAdvance,
-} from '../db/queries';
-import { getTakesForVerse } from '../db/recordingsRepository';
-import { getProjectPericopeSetId } from '../db/repository';
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
+import {
+  hashKey,
+  isCancelledError,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
+import { useFocusEffect } from 'expo-router';
+import { getChapterAssignmentById } from '../db/queries';
+import { useAuthSession } from '../navigation/AuthSessionProvider';
+import type { DraftingUnit } from '../services/draftingUnitPreference';
+import { queryKeys } from '../services/queryKeys';
 import {
   ensureSourceLanguageIso,
   releaseSourceLanguageIsoEnsure,
   syncBibleTexts,
 } from '../services/sync';
-import { onSyncComplete } from '../services/syncEvents';
-import type { DraftingUnit } from '../services/draftingUnitPreference';
+import { logger } from '../utils/logger';
+import { parseUserId } from '../utils/parseUserId';
 import { useConnectivity } from './useConnectivity';
 import { useDraftingUnit } from './useDraftingUnit';
-import type { BibleUnitVerse } from '../utils/bibleTabUnits';
 import {
-  buildBibleUnits,
-  unitRecordedStatus,
-  type BibleUnitRecordedStatus,
-} from '../utils/bibleTabUnits';
-import { logger } from '../utils/logger';
-import { rangeCoversVerse } from '../utils/recordingRange';
+  loadPassageQuery,
+  type PassageLoaded,
+  type PassageMissing,
+  type PassageReady,
+} from './loadPassageQuery';
+
+export type { PassageTake, PassageVerse } from './loadPassageQuery';
 
 const log = logger.create('usePassage');
 
-export interface PassageVerse extends BibleUnitVerse {
-  text: string;
-  /** A selected take of mine covers it: its own take, or a passage take. */
-  recorded: 'verse' | 'passage' | null;
-}
-
-export interface PassageTake {
-  id: string;
-  takeNumber: number;
-  /** The take drafting plays and uploads for this passage. */
-  selected: boolean;
-  /** ISO time it was recorded. */
-  recordedAt: string;
-}
-
-type Assignment = NonNullable<
-  Awaited<ReturnType<typeof getChapterAssignmentById>>
->;
-
 export type Passage =
   | { status: 'loading' }
-  | { status: 'missing' }
-  | {
-      status: 'ready';
-      /** Pericope title; null when the set has none, or for a whole chapter. */
-      title: string | null;
-      /** No pericope here, so the passage is the whole chapter. */
-      wholeChapter: boolean;
-      /** e.g. "Mark 14:22–25". */
-      reference: string;
-      verses: PassageVerse[];
-      /** The passage text is on the device. */
-      downloaded: boolean;
-      recordedStatus: BibleUnitRecordedStatus;
-      /** Takes of the whole passage, oldest first. Verse takes aren't listed. */
-      takes: PassageTake[];
-      /** The chapter it's recorded under, for the shared record session. */
-      assignment: Assignment;
-      /** Verses in that chapter, so recording knows when the text is in. */
-      chapterVerseCount: number;
-      /** The chapter was sent on here and the send hasn't reached the server. */
-      waitingToSend: boolean;
-    };
+  /** A read failed and there is no ready passage to keep on screen. */
+  | { status: 'error' }
+  | PassageMissing
+  | PassageReady;
 
 export type PassageDownload = 'idle' | 'downloading' | 'failed';
 
 const LOADING: Passage = { status: 'loading' };
+const ERROR: Passage = { status: 'error' };
 
-async function loadPassage(
-  assignment: Assignment,
-  anchorVerse: number,
-  projectUnitId: number,
-  unit: DraftingUnit,
-): Promise<Passage> {
-  const { bibleId, bookId, chapterNumber, projectId } = assignment;
-  const bookName = assignment.bookName ?? '';
-  const chapterName = `${bookName} ${chapterNumber}`.trim();
-  // Verse by verse works through the whole chapter, as Legacy does.
-  const pericopeSetId =
-    projectId === null || unit === 'verse'
-      ? null
-      : await getProjectPericopeSetId(projectId);
-  const group =
-    pericopeSetId === null
-      ? null
-      : await getPericopeForVerse(
-          bookId,
-          chapterNumber,
-          anchorVerse,
-          pericopeSetId,
-        );
+type DownloadEntry = {
+  state: PassageDownload;
+  listeners: Set<() => void>;
+};
 
-  const chapters = group
-    ? Array.from(new Set(group.verses.map(v => v.chapterNumber)))
-    : [chapterNumber];
-  const texts = (
-    await Promise.all(chapters.map(c => getBibleTexts(bibleId, bookId, c)))
-  ).flat();
-  const textOf = new Map(
-    texts.map(t => [`${t.chapterNumber}:${t.verseNumber}`, t.text]),
+// A text transfer outlives its screen. Use the query client and full Passage
+// key so reopening can join it, without coupling accounts or drafting units.
+const downloadsByClient = new WeakMap<
+  QueryClient,
+  Map<string, DownloadEntry>
+>();
+
+function downloadsForClient(client: QueryClient) {
+  let downloads = downloadsByClient.get(client);
+  if (!downloads) {
+    downloads = new Map();
+    downloadsByClient.set(client, downloads);
+  }
+  return downloads;
+}
+
+function getDownloadEntry(downloads: Map<string, DownloadEntry>, key: string) {
+  let entry = downloads.get(key);
+  if (!entry) {
+    entry = { state: 'idle', listeners: new Set() };
+    downloads.set(key, entry);
+  }
+  return entry;
+}
+
+function releaseDownloadEntry(
+  downloads: Map<string, DownloadEntry>,
+  key: string,
+  entry: DownloadEntry,
+) {
+  if (!entry.listeners.size && entry.state !== 'downloading') {
+    downloads.delete(key);
+  }
+}
+
+function usePassageDownload(client: QueryClient, key: string) {
+  const downloads = useMemo(() => downloadsForClient(client), [client]);
+  const getState = useCallback(
+    () => downloads.get(key)?.state ?? 'idle',
+    [downloads, key],
   );
-  const unitVerses: BibleUnitVerse[] =
-    group?.verses ??
-    texts.map(t => ({
-      chapterNumber: t.chapterNumber,
-      verseNumber: t.verseNumber,
-    }));
-  const expectedVerses = group ? group.verses.length : assignment.totalVerses;
-  // Others' chapters often store no count (0). Sync fetches a chapter's text
-  // whole, so any text means it's in, as the sync chrome reads it.
-  const downloaded =
-    unitVerses.length > 0 &&
-    unitVerses.length >= expectedVerses &&
-    unitVerses.every(v => textOf.get(`${v.chapterNumber}:${v.verseNumber}`));
-
-  const reference = group
-    ? (buildBibleUnits({
-        draftingUnit: 'pericope',
-        verses: [],
-        pericopes: [group],
-        chapterNumber,
-        chapterName,
-        bookName,
-      })[0]?.title ?? chapterName)
-    : chapterName;
-
-  const coverages = await getSelectedTakeCoverages(
-    bibleId,
-    bookId,
-    projectUnitId,
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const entry = getDownloadEntry(downloads, key);
+      entry.listeners.add(listener);
+      return () => {
+        entry.listeners.delete(listener);
+        releaseDownloadEntry(downloads, key, entry);
+      };
+    },
+    [downloads, key],
   );
-  const verses: PassageVerse[] = unitVerses.map(v => {
-    const cover = coverages.find(range =>
-      rangeCoversVerse(range, v.chapterNumber, v.verseNumber),
-    );
-    return {
-      ...v,
-      text: textOf.get(`${v.chapterNumber}:${v.verseNumber}`) ?? '',
-      recorded: !cover
-        ? null
-        : cover.granularity === 'pericope'
-          ? 'passage'
-          : 'verse',
-    };
-  });
-  const first = unitVerses[0];
-  const last = unitVerses[unitVerses.length - 1];
-  const anchorId =
-    group && first
-      ? await getBibleTextId(
-          bibleId,
-          bookId,
-          first.chapterNumber,
-          first.verseNumber,
-        )
-      : null;
-  const takes =
-    anchorId === null || !first || !last
-      ? []
-      : (
-          await getTakesForVerse(
-            anchorId,
-            undefined,
-            {
-              chapterNumber: first.chapterNumber,
-              verseNumber: first.verseNumber,
-            },
-            projectUnitId,
-          )
-        )
-          .filter(
-            r =>
-              r.granularity === 'pericope' &&
-              r.startChapter === first.chapterNumber &&
-              r.startVerse === first.verseNumber &&
-              r.endChapter === last.chapterNumber &&
-              r.endVerse === last.verseNumber,
-          )
-          .map(r => ({
-            id: r.id,
-            takeNumber: r.takeNumber,
-            selected: r.isSelected,
-            recordedAt: r.createdAt,
-          }));
+  const setState = useCallback(
+    (state: PassageDownload) => {
+      const entry = getDownloadEntry(downloads, key);
+      entry.state = state;
+      entry.listeners.forEach(listener => listener());
+      releaseDownloadEntry(downloads, key, entry);
+    },
+    [downloads, key],
+  );
 
-  return {
-    status: 'ready',
-    title: group?.pericopeTitle?.trim() || null,
-    wholeChapter: group === null,
-    reference,
-    verses,
-    downloaded,
-    recordedStatus: unitRecordedStatus(unitVerses, coverages),
-    takes,
-    assignment,
-    chapterVerseCount: texts.filter(t => t.chapterNumber === chapterNumber)
-      .length,
-    waitingToSend: await hasPendingStageAdvance(assignment.id),
-  };
+  return [
+    useSyncExternalStore(subscribe, getState),
+    getState,
+    setState,
+  ] as const;
 }
 
 /**
  * One passage for the Next passage page: its text, how much is recorded and
- * its takes, read from the local DB, plus a download for its chapter's text
- * when it isn't on the device yet. Without a pericope set, or verse by
- * verse, it's the chapter. `unit` overrides the drafting setting, e.g. for a
- * recovered take saved in the other unit.
+ * its takes, read from the local DB through react-query (the Passage read
+ * pilot, #1049; SQLite stays authoritative), plus a download for its
+ * chapter's text when it isn't on the device yet. Without a pericope set, or
+ * verse by verse, it's the chapter. `unit` overrides the drafting setting,
+ * e.g. for a recovered take saved in the other unit.
  */
 export function usePassage(
   chapterAssignmentId: number,
@@ -231,23 +145,68 @@ export function usePassage(
 } {
   const setting = useDraftingUnit().draftingUnit;
   const draftingUnit = unit ?? setting;
-  // Tagged with the unit it was loaded under, so a switch doesn't show the
-  // old passage.
-  const [loaded, setLoaded] = useState<{
-    passage: Passage;
-    unit: DraftingUnit;
-  }>({ passage: LOADING, unit: draftingUnit });
-  const passage = loaded.unit === draftingUnit ? loaded.passage : LOADING;
-  const [assignment, setAssignment] = useState<Assignment | null>(null);
-  const [downloadState, setDownloadState] = useState<PassageDownload>('idle');
-  const [epoch, setEpoch] = useState(0);
-  const sawFocus = useRef(false);
-  const showedReady = useRef(false);
-  const loadedKey = useRef('');
+  const { userSwitchEpoch } = useAuthSession();
+  const queryClient = useQueryClient();
+  const accountId = parseUserId();
+  // The account and switch epoch are in the key, so another account never
+  // sees this one's passage.
+  const queryKey = useMemo(
+    () =>
+      queryKeys.passage.detail({
+        accountId,
+        userSwitchEpoch,
+        chapterAssignmentId,
+        projectUnitId,
+        anchorVerse,
+        draftingUnit,
+      }),
+    [
+      accountId,
+      userSwitchEpoch,
+      chapterAssignmentId,
+      projectUnitId,
+      anchorVerse,
+      draftingUnit,
+    ],
+  );
+  const queryKeyRef = useRef(queryKey);
+  useLayoutEffect(() => {
+    queryKeyRef.current = queryKey;
+  }, [queryKey]);
 
-  useEffect(() => {
-    return onSyncComplete(() => setEpoch(value => value + 1));
-  }, []);
+  const query = useQuery<PassageLoaded>({
+    queryKey,
+    queryFn: () =>
+      loadPassageQuery({
+        chapterAssignmentId,
+        anchorVerse,
+        projectUnitId,
+        draftingUnit,
+        ownerUserId: accountId,
+      }),
+    networkMode: 'always',
+    retry: false,
+  });
+  const { data } = query;
+  // A refetch that fails keeps the passage it had, so a recording in progress
+  // isn't unmounted by a transient read error.
+  let passage: Passage = LOADING;
+  if (data?.status === 'ready') {
+    passage = data;
+  } else if (query.isError) {
+    passage = ERROR;
+  } else if (data?.status === 'missing') {
+    passage = data;
+  }
+  const assignment = data?.status === 'ready' ? data.assignment : null;
+  const downloadKey = hashKey(queryKey);
+  const [downloadState, getDownloadState, publishDownloadState] =
+    usePassageDownload(queryClient, downloadKey);
+  const sawFocus = useRef(false);
+
+  const reload = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeyRef.current });
+  }, [queryClient]);
 
   useFocusEffect(
     useCallback(() => {
@@ -255,58 +214,33 @@ export function usePassage(
         sawFocus.current = true;
         return;
       }
-      setEpoch(value => value + 1);
-    }, []),
+      void queryClient.invalidateQueries({ queryKey: queryKeyRef.current });
+    }, [queryClient]),
   );
 
-  useEffect(() => {
-    const key = `${chapterAssignmentId}:${anchorVerse}:${projectUnitId}:${draftingUnit}`;
-    if (loadedKey.current !== key) {
-      loadedKey.current = key;
-      showedReady.current = false;
-    }
-    let cancelled = false;
-    (async () => {
-      const found = await getChapterAssignmentById(chapterAssignmentId);
-      if (!found) return { found, next: { status: 'missing' } as const };
-      return {
-        found,
-        next: await loadPassage(
-          found,
-          anchorVerse,
-          projectUnitId,
-          draftingUnit,
-        ),
-      };
-    })()
-      .then(({ found, next }) => {
-        if (cancelled) return;
-        if (next.status === 'ready') showedReady.current = true;
-        setAssignment(found);
-        setLoaded({ passage: next, unit: draftingUnit });
-      })
-      .catch(error => {
-        log.error('Failed to load passage', { error });
-        if (!cancelled && !showedReady.current) {
-          setLoaded({ passage: { status: 'missing' }, unit: draftingUnit });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [chapterAssignmentId, anchorVerse, projectUnitId, epoch, draftingUnit]);
-
-  const reload = useCallback(() => setEpoch(e => e + 1), []);
-
   const download = useCallback(() => {
-    if (!assignment || downloadState === 'downloading') return;
+    if (!assignment || getDownloadState() === 'downloading') return;
+    // Check the current cache, not the render snapshot: another observer's
+    // transfer may have just completed while this button is still visible.
+    const capturedKey = queryKey;
+    const current = queryClient.getQueryState<PassageLoaded>(capturedKey);
+    if (current?.data?.status === 'ready' && current.data.downloaded) return;
+    // A failed SQLite read may hide text that the transfer already committed.
+    // Retry that read without requiring a network connection.
+    if (current?.status === 'error') {
+      void queryClient.invalidateQueries({
+        queryKey: capturedKey,
+        exact: true,
+      });
+      return;
+    }
     const { bibleId, bookId, chapterNumber } = assignment;
     const requested =
       passage.status === 'ready'
         ? Array.from(new Set(passage.verses.map(verse => verse.chapterNumber)))
         : [chapterNumber];
     const chapters = requested.length > 0 ? requested : [chapterNumber];
-    setDownloadState('downloading');
+    publishDownloadState('downloading');
     syncBibleTexts(undefined, {
       chapterGroups: new Map([
         [
@@ -315,31 +249,74 @@ export function usePassage(
         ],
       ]),
     })
-      .then(() =>
-        loadPassage(assignment, anchorVerse, projectUnitId, draftingUnit),
-      )
-      .then(next => {
-        // A switch while it downloaded has loaded the other unit already.
-        setLoaded(current =>
-          current.unit === draftingUnit
-            ? { passage: next, unit: draftingUnit }
-            : current,
-        );
-        setDownloadState(
+      .then(async () => {
+        // Drop pre-transfer reads, then load through the query cache so a
+        // later sync invalidation can still supersede this one (retry on
+        // CancelledError; wait for fetchStatus idle before publishing).
+        await queryClient.cancelQueries({
+          queryKey: capturedKey,
+          exact: true,
+        });
+        const readAfterTransfer = () =>
+          queryClient.fetchQuery({
+            queryKey: capturedKey,
+            networkMode: 'always',
+            retry: false,
+            queryFn: () =>
+              loadPassageQuery({
+                chapterAssignmentId,
+                anchorVerse,
+                projectUnitId,
+                draftingUnit,
+                ownerUserId: accountId,
+              }),
+          });
+        let next: PassageLoaded;
+        for (;;) {
+          try {
+            next = await readAfterTransfer();
+            break;
+          } catch (error) {
+            if (isCancelledError(error)) continue;
+            log.warn('Passage post-download read failed', { error });
+            publishDownloadState('idle');
+            return;
+          }
+        }
+        if (
+          queryClient.getQueryState(capturedKey)?.fetchStatus === 'fetching'
+        ) {
+          await queryClient.refetchQueries({
+            queryKey: capturedKey,
+            exact: true,
+          });
+          const settled = queryClient.getQueryState<PassageLoaded>(capturedKey);
+          if (settled?.status === 'error') {
+            publishDownloadState('idle');
+            return;
+          }
+          if (settled?.data) next = settled.data;
+        }
+        publishDownloadState(
           next.status === 'ready' && next.downloaded ? 'idle' : 'failed',
         );
       })
       .catch(error => {
         log.warn('Passage download failed', { error });
-        setDownloadState('failed');
+        publishDownloadState('failed');
       });
   }, [
     assignment,
     passage,
+    queryKey,
+    queryClient,
+    chapterAssignmentId,
     anchorVerse,
     projectUnitId,
-    downloadState,
     draftingUnit,
+    accountId,
+    getDownloadState,
+    publishDownloadState,
   ]);
 
   const { isOnline, hasResolved } = useConnectivity();
@@ -377,14 +354,19 @@ export function usePassage(
 
   // And fetch the text once when it isn't here, rather than waiting on the
   // Download button, which stays as the retry.
-  const autoDownloadedFor = useRef<number | null>(null);
-  const needsText = passage.status === 'ready' && !passage.downloaded;
+  const autoDownloadedFor = useRef(new Set<string>());
+  const needsText =
+    passage.status === 'ready' &&
+    !passage.downloaded &&
+    query.isFetchedAfterMount &&
+    !query.isFetching &&
+    !query.isError;
   useEffect(() => {
     if (!needsText || !online || downloadState !== 'idle') return;
-    if (autoDownloadedFor.current === chapterAssignmentId) return;
-    autoDownloadedFor.current = chapterAssignmentId;
+    if (autoDownloadedFor.current.has(downloadKey)) return;
+    autoDownloadedFor.current.add(downloadKey);
     download();
-  }, [needsText, online, downloadState, chapterAssignmentId, download]);
+  }, [needsText, online, downloadState, downloadKey, download]);
 
   return { passage, download, downloadState, reload };
 }

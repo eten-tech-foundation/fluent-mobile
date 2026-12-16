@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   getDownloadedResourcesByProject,
   getResumableDownloadItems,
@@ -133,6 +140,7 @@ export function usePrepareOfflineDownload({
     cancel,
     refresh,
     workerSessionState,
+    isUserPausedItem,
   } = useDownloadQueue();
   const { isLinkOnline, isWifi, connectionType, transferConnectivityPending } =
     useConnectivity();
@@ -167,6 +175,7 @@ export function usePrepareOfflineDownload({
     DownloadQueueItem[]
   >([]);
   const sessionKeyRef = useRef<string | null>(null);
+  const sessionGenerationRef = useRef(0);
   const userCancelledRef = useRef(false);
   const sessionActionInFlightRef = useRef(false);
   const downloadInFlightRef = useRef(false);
@@ -193,8 +202,10 @@ export function usePrepareOfflineDownload({
     return true;
   }, [busy]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (sessionKeyRef.current !== sessionKey) {
+      sessionGenerationRef.current++;
+      setBusy(false);
       setSessionStarted(false);
       setForceIdle(false);
       userCancelledRef.current = false;
@@ -246,9 +257,38 @@ export function usePrepareOfflineDownload({
     };
   }, [projectId, snapshot, userId]);
 
+  const detachedPause = useMemo(
+    () =>
+      projectId !== null &&
+      userId !== null &&
+      snapshot.items.some(
+        item =>
+          item.projectId === projectId &&
+          item.userId === userId &&
+          isUserPausedItem(item),
+      )
+        ? { projectId, userId }
+        : undefined,
+    [isUserPausedItem, projectId, snapshot.items, userId],
+  );
+
+  // The worker is idle after switching away. Its account-scoped manual
+  // pause marks still apply to queued rows, including between native items.
+  const visibleQueueItems = useMemo(
+    () =>
+      snapshot.items.map(item =>
+        item.userId === userId &&
+        item.projectId === projectId &&
+        (item.status === 'queued' || item.status === 'downloading') &&
+        isUserPausedItem(item)
+          ? { ...item, status: 'paused' as const }
+          : item,
+      ),
+    [isUserPausedItem, projectId, snapshot.items, userId],
+  );
   const allQueueItems = useMemo(
-    () => [...snapshot.items, ...completedQueueItems],
-    [snapshot.items, completedQueueItems],
+    () => [...visibleQueueItems, ...completedQueueItems],
+    [visibleQueueItems, completedQueueItems],
   );
 
   const catalogWithProgress = useMemo(
@@ -285,8 +325,10 @@ export function usePrepareOfflineDownload({
       return;
     }
 
-    const projectItems = snapshot.items.filter(
-      item => item.projectId === projectId,
+    const projectItems = visibleQueueItems.filter(
+      item =>
+        item.projectId === projectId &&
+        (item.userId === undefined || item.userId === userId),
     );
 
     const hasLiveTransfer = projectItems.some(
@@ -307,14 +349,16 @@ export function usePrepareOfflineDownload({
     ) {
       setSessionStarted(true);
     }
-  }, [projectId, userId, snapshot.items, selectedComplete]);
+  }, [projectId, userId, visibleQueueItems, selectedComplete]);
 
   const derivedSession = useMemo(
     () =>
       deriveSession(
         workerSessionState,
         projectId,
-        snapshot.items,
+        visibleQueueItems.filter(
+          item => item.userId === undefined || item.userId === userId,
+        ),
         sessionStarted,
         selectedComplete,
         forceIdle,
@@ -322,7 +366,8 @@ export function usePrepareOfflineDownload({
     [
       workerSessionState,
       projectId,
-      snapshot.items,
+      visibleQueueItems,
+      userId,
       sessionStarted,
       selectedComplete,
       forceIdle,
@@ -431,17 +476,26 @@ export function usePrepareOfflineDownload({
     if (!tryAcquireSessionAction()) {
       return;
     }
+    const generation = sessionGenerationRef.current;
     try {
       log.info('Prepare offline download resumed', { projectId });
       setForceIdle(false);
-      const resumeResult = await resume();
-      if (!resumeResult.ok) {
+      const resumeResult = detachedPause
+        ? await resume(detachedPause)
+        : await resume();
+      if (generation !== sessionGenerationRef.current) return;
+      if (!resumeResult.ok && resumeResult.gate) {
         setDownloadTransportError(messageForTransferGate(resumeResult.gate));
+      } else if (!resumeResult.ok && detachedPause) {
+        setDownloadError('Could not resume the download. Try again.');
+      } else {
+        setDownloadError(null);
       }
     } finally {
-      releaseSessionAction();
+      if (generation === sessionGenerationRef.current) releaseSessionAction();
     }
   }, [
+    detachedPause,
     projectId,
     releaseSessionAction,
     resume,
@@ -458,24 +512,32 @@ export function usePrepareOfflineDownload({
     if (!tryAcquireSessionAction()) {
       return;
     }
+    const generation = sessionGenerationRef.current;
+    const stillCurrent = () => generation === sessionGenerationRef.current;
     try {
       log.info('Prepare offline download cancelled', { projectId });
-      await cancel();
-      if (projectId !== null) {
-        await cancelProjectDownloadTransfers(projectId);
+      const cancelled = detachedPause
+        ? await cancel(detachedPause)
+        : await cancel();
+      if (!cancelled || !stillCurrent()) return;
+      if (!detachedPause && projectId !== null && userId !== null) {
+        await cancelProjectDownloadTransfers(projectId, userId);
       }
       await refresh();
+      if (!stillCurrent()) return;
       userCancelledRef.current = true;
       setForceIdle(true);
     } finally {
-      releaseSessionAction();
+      if (stillCurrent()) releaseSessionAction();
     }
   }, [
     cancel,
+    detachedPause,
     projectId,
     refresh,
     releaseSessionAction,
     tryAcquireSessionAction,
+    userId,
   ]);
 
   const flushPendingSessionAction = useCallback(async () => {
@@ -514,7 +576,7 @@ export function usePrepareOfflineDownload({
       return;
     }
 
-    if (!canDownloadNow) {
+    if (!canDownloadNow || detachedPause) {
       return;
     }
 
@@ -600,9 +662,9 @@ export function usePrepareOfflineDownload({
 
       await refresh();
 
-      const projectItems = (await getResumableDownloadItems(true)).filter(
-        item => item.projectId === projectId,
-      );
+      const projectItems = (
+        await getResumableDownloadItems(userId, true)
+      ).filter(item => item.projectId === projectId);
 
       if (
         projectItems.length > 0 &&
@@ -613,11 +675,15 @@ export function usePrepareOfflineDownload({
         if (!startResult.ok) {
           setSessionStarted(false);
           setForceIdle(true);
-          if (projectId !== null) {
-            await cancelProjectDownloadTransfers(projectId);
+          if (startResult.gate) {
+            if (projectId !== null && userId !== null) {
+              await cancelProjectDownloadTransfers(projectId, userId);
+            }
+            setDownloadTransportError(messageForTransferGate(startResult.gate));
+          } else {
+            setDownloadError('Could not start the download. Try again.');
           }
           await refresh();
-          setDownloadTransportError(messageForTransferGate(startResult.gate));
         }
       }
     } finally {
@@ -629,6 +695,7 @@ export function usePrepareOfflineDownload({
     bibleTextChapters,
     canDownloadNow,
     catalog.items,
+    detachedPause,
     flushPendingSessionAction,
     manifestContexts,
     projectId,
