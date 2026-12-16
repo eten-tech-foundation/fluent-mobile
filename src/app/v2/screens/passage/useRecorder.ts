@@ -480,6 +480,9 @@ export function useRecorder({
     if (!verseAudio.takesLoaded) return;
     if (alignedVisit.current === passageVisit) return;
     alignedVisit.current = passageVisit;
+    // Picking across verse and passage takes asks first. Opening must not
+    // skip that confirm.
+    if (verseMode ? coveringTake !== null : versesSelected) return;
     const canonical = passageTakes.find(t => t.isCanonical) ?? null;
     if (canonical) {
       if (!canonical.isSelected) void verseAudio.selectTake(canonical.id);
@@ -489,7 +492,17 @@ export function useRecorder({
     if (othersOfficial) return;
     const latest = passageTakes[passageTakes.length - 1] ?? null;
     if (latest && !latest.isSelected) void verseAudio.selectTake(latest.id);
-  }, [focused, held, othersOfficial, passageTakes, passageVisit, verseAudio]);
+  }, [
+    coveringTake,
+    focused,
+    held,
+    othersOfficial,
+    passageTakes,
+    passageVisit,
+    verseAudio,
+    verseMode,
+    versesSelected,
+  ]);
   // The new take keeps its tile and wave from Eject until it's saved.
   // A step waits on a pending delete; Record would start on the old verse.
   const [stepping, setStepping] = useState(false);

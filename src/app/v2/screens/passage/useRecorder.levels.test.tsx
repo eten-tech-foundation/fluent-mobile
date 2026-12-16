@@ -410,6 +410,29 @@ describe('useRecorder take envelopes', () => {
     expect(mockSetCanonical).not.toHaveBeenCalled();
   });
 
+  it('does not select across verse and passage takes on open (#990)', async () => {
+    mockSession.takes = [
+      {
+        ...take('passage', 3),
+        isSelected: false,
+        isCanonical: false,
+        granularity: 'pericope',
+      },
+      {
+        ...take('verse', 1),
+        isSelected: true,
+        isCanonical: false,
+        granularity: 'verse',
+      },
+    ];
+    await renderRecorder();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockSelectTake).not.toHaveBeenCalled();
+  });
+
   it('keeps a take recorded in this visit selected until the passage opens again (#990)', async () => {
     mockSession.takes = [
       {
