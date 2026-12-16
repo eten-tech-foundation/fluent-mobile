@@ -406,14 +406,42 @@ export function createUploadOrchestrator(
     const sessionResult: { followUp: 'none' | 'retry' } = { followUp: 'none' };
     let heldRecordingsChecked = false;
     let membershipChecked = false;
+    const shouldAbortPreflight = (): boolean =>
+      !started ||
+      version !== lifecycleVersion ||
+      isUserPaused() ||
+      suppressAutoUntilOnlineEdge ||
+      (reason === 'auto' && draftingHold);
+    const checkMembershipTransportGate = (): boolean => {
+      const membershipGate = transportAllowsTransfer({
+        isOnline,
+        isWifi,
+        connectionType,
+        uploadOverCellular: deps.getUploadOverCellular(),
+      });
+      if (membershipGate !== 'ok') {
+        const enteredWaitingWifi =
+          membershipGate === 'waiting_wifi' && phase !== 'waiting_wifi';
+        phase = membershipGate;
+        if (enteredWaitingWifi) deps.emit({ type: 'waiting_wifi' });
+        return true;
+      }
+      return false;
+    };
     const reconcileHeld = async (): Promise<boolean> => {
       // No take for membership to affect: no request, no reconcile.
       if (!heldRecordingsChecked && deps.hasRecordingsAffectedByMembership) {
         const affected = await deps
           .hasRecordingsAffectedByMembership()
           .catch(() => true);
+        if (shouldAbortPreflight()) return true;
         if (!affected) return false;
+      } else if (shouldAbortPreflight()) {
+        return true;
       }
+      // The database lookup yielded; connectivity or the cellular preference
+      // may have changed before this session's first membership request.
+      if (checkMembershipTransportGate()) return true;
       // Membership first, once per session: reconciliation can only compare
       // against cached `user_projects`, so a removal that happened offline is
       // invisible until the server answers (#848).
@@ -423,6 +451,8 @@ export function createUploadOrchestrator(
           try {
             await deps.refreshMembershipBeforeUpload();
           } catch (error) {
+            if (shouldAbortPreflight()) return true;
+            if (checkMembershipTransportGate()) return true;
             log.warn('Project membership refresh failed; deferring uploads', {
               error,
             });
@@ -433,12 +463,16 @@ export function createUploadOrchestrator(
             sessionResult.followUp = 'retry';
             return true;
           }
+          if (shouldAbortPreflight()) return true;
+          if (checkMembershipTransportGate()) return true;
         }
       }
       if (!deps.reconcileHeldBeforeUpload) return false;
       heldRecordingsChecked = true;
       try {
         const outcome = await deps.reconcileHeldBeforeUpload();
+        if (shouldAbortPreflight()) return true;
+        if (checkMembershipTransportGate()) return true;
         if (outcome.held > 0) {
           // Takes newly held are excluded from the pending query, so pending
           // work in other projects/chapters can still run this session (#855).
@@ -447,6 +481,8 @@ export function createUploadOrchestrator(
           });
         }
       } catch (error) {
+        if (shouldAbortPreflight()) return true;
+        if (checkMembershipTransportGate()) return true;
         log.warn('Held-recording membership reconcile failed; holding', {
           error,
         });
