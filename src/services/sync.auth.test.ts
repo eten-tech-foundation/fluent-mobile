@@ -1354,14 +1354,12 @@ describe('refreshChapterMetadataIfOnline', () => {
   });
 
   it('a Home pull checks the server when the in-flight refresh fails before the list returns', async () => {
-    let rejectProjects!: (error: Error) => void;
     let calls = 0;
     (FluentAPI.getUserProjects as jest.Mock).mockImplementation(() => {
       calls += 1;
-      if (calls === 1) {
-        return new Promise((_resolve, reject) => {
-          rejectProjects = reject;
-        });
+      // retrySyncStep tries a 502 three times. The fourth call is the pull.
+      if (calls <= 3) {
+        return Promise.reject(new ApiError(502, 'upstream'));
       }
       return Promise.resolve({ data: [] });
     });
@@ -1370,17 +1368,11 @@ describe('refreshChapterMetadataIfOnline', () => {
     const pull = refreshChapterMetadataIfOnline(2, 'home-pull');
 
     try {
-      await waitFor(() => {
-        expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
-      });
-
-      rejectProjects(new ApiError(502, 'upstream'));
       await Promise.all([background, pull]);
 
-      expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(2);
+      expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(4);
       expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
     } finally {
-      rejectProjects?.(new ApiError(502, 'upstream'));
       await Promise.allSettled([background, pull]);
       (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({ data: [] });
     }
