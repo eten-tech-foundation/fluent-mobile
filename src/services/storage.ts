@@ -188,8 +188,23 @@ export function getActiveUserId(): string {
   return kvStorage.getItemSync(KV_KEYS.ACTIVE_USER_ID) ?? '';
 }
 
+// Process-local identity epoch: an async action from the first A session
+// must not be allowed to act after A → B → A.
+let activeUserGeneration = 0;
+
+export function getActiveUserGeneration(): number {
+  return activeUserGeneration;
+}
+
 export function setActiveUserId(userId: string) {
+  const changed = getActiveUserId() !== userId;
   kvStorage.setItemSync(KV_KEYS.ACTIVE_USER_ID, userId);
+  if (changed) activeUserGeneration++;
+}
+
+export function clearActiveUserId(): void {
+  kvStorage.removeItemSync(KV_KEYS.ACTIVE_USER_ID);
+  activeUserGeneration++;
 }
 
 export function getKnownUserIds(): string[] {
