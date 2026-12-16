@@ -125,9 +125,22 @@ const take = {
   sizeBytes: 2048,
   durationSeconds: 12.5,
   contentHash: 'abc123hash',
+  granularity: 'verse' as const,
+  startChapter: 1,
+  startVerse: 1,
+  endChapter: 1,
+  endVerse: 1,
   downloadUrl: 'https://example.test/take',
   createdAt: '2026-07-15T00:00:00.000Z',
   updatedAt: '2026-07-15T00:00:00.000Z',
+};
+
+const pericopeCoverage = {
+  granularity: 'pericope' as const,
+  startChapter: 1,
+  startVerse: 3,
+  endChapter: 2,
+  endVerse: 4,
 };
 
 const audioResourceId = draftAudioResourceId(9, 3401, 10, 'abc123hash');
@@ -158,6 +171,7 @@ describe('startDraftDownload', () => {
           versionToken: 2,
           conflictStatus: 'conflict',
           activeTakeId: 10,
+          ...pericopeCoverage,
           takes: [take],
           verseNumber: 1,
           downloadUrl: 'https://example.test/top',
@@ -236,6 +250,146 @@ describe('startDraftDownload', () => {
     expect(mockGetBibleTexts).not.toHaveBeenCalled();
     expect(mockWorkerStart).toHaveBeenCalled();
     expect(mockWorkerResume).not.toHaveBeenCalled();
+
+    expect(mockWriteManifest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        units: [
+          expect.objectContaining({
+            resourceId: audioResourceId,
+            activeTakeId: 10,
+            contentHash: 'abc123hash',
+            coverage: {
+              granularity: 'verse',
+              startChapter: 1,
+              startVerse: 1,
+              endChapter: 1,
+              endVerse: 1,
+            },
+          }),
+        ],
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it('drops cross-chapter list duplicates when chapter 2 repeats the anchor recording', async () => {
+    mockGetChapterVerseAudio.mockResolvedValue({
+      items: [
+        {
+          id: 2,
+          projectUnitId: 12,
+          bibleTextId: 3401,
+          uploadedBy: 3,
+          contentType: 'audio/mp4',
+          sizeBytes: 4096,
+          durationSeconds: 40,
+          versionToken: 3,
+          conflictStatus: 'conflict',
+          activeTakeId: 20,
+          ...pericopeCoverage,
+          takes: [
+            {
+              ...take,
+              id: 20,
+              contentHash: 'HASH_PERICOPE',
+              ...pericopeCoverage,
+            },
+          ],
+          verseNumber: 4,
+          downloadUrl: 'https://example.test/pericope',
+          createdAt: '2026-07-15T00:00:00.000Z',
+          updatedAt: '2026-07-15T00:00:00.000Z',
+        },
+      ],
+      hasConflict: true,
+    });
+
+    const result = await startDraftDownload({
+      ...request,
+      chapterNumber: 2,
+    });
+    expect(result).toEqual({ ok: false, reason: 'no_active_takes' });
+    expect(mockWriteManifest).not.toHaveBeenCalled();
+  });
+
+  it('invalidates stale cached audio and range when active take or hash changes on re-download', async () => {
+    const newPericopeResourceId = draftAudioResourceId(
+      9,
+      3401,
+      20,
+      'HASH_PERICOPE_NEW',
+    );
+    mockGetByPrefix.mockResolvedValue([
+      {
+        id: `1-7-${audioResourceId}`,
+        resourceId: audioResourceId,
+        status: 'completed',
+        kind: 'audio',
+        progress: 1,
+        localFilePath: 'file:///old-verse.m4a',
+        projectId: 1,
+      },
+      {
+        id: '1-7-draft-text-9',
+        resourceId: 'draft-text-9',
+        status: 'completed',
+        kind: 'text',
+        progress: 1,
+        localFilePath: 'file:///old-text.json',
+        projectId: 1,
+      },
+    ]);
+    mockGetChapterVerseAudio.mockResolvedValue({
+      items: [
+        {
+          id: 9,
+          projectUnitId: 12,
+          bibleTextId: 3401,
+          uploadedBy: 3,
+          contentType: 'audio/mp4',
+          sizeBytes: 8192,
+          durationSeconds: 40,
+          versionToken: 3,
+          conflictStatus: 'clean',
+          activeTakeId: 20,
+          ...pericopeCoverage,
+          takes: [
+            take,
+            {
+              ...take,
+              id: 20,
+              contentHash: 'HASH_PERICOPE_NEW',
+              ...pericopeCoverage,
+            },
+          ],
+          verseNumber: 3,
+          downloadUrl: 'https://example.test/pericope',
+          createdAt: '2026-07-15T00:00:00.000Z',
+          updatedAt: '2026-07-16T00:00:00.000Z',
+        },
+      ],
+      hasConflict: false,
+    });
+
+    const result = await startDraftDownload(request);
+    expect(result.ok).toBe(true);
+    expect(mockWorkerDropItems).toHaveBeenCalledWith(
+      expect.arrayContaining([`1-7-${audioResourceId}`, '1-7-draft-text-9']),
+    );
+    expect(mockDeleteFile).toHaveBeenCalledWith(1, 'file:///old-verse.m4a');
+    expect(mockWriteManifest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        units: [
+          expect.objectContaining({
+            resourceId: newPericopeResourceId,
+            activeTakeId: 20,
+            contentHash: 'HASH_PERICOPE_NEW',
+            coverage: pericopeCoverage,
+          }),
+        ],
+      }),
+      expect.any(Object),
+    );
   });
 
   it('seeds the chapter listing snapshot for the worker from the manifest listing (#886)', async () => {
@@ -507,7 +661,10 @@ describe('startDraftDownload', () => {
       mockReadManifest.mockImplementation(async () => current);
       // Same guard as writeDraftDownloadManifest: superseded writes are dropped.
       mockWriteManifest.mockImplementation(
-        async (next: DraftDownloadManifest) => {
+        async (
+          next: DraftDownloadManifest,
+          options?: { shouldWrite?: () => boolean },
+        ) => {
           if (
             current &&
             (current.purged ||
@@ -515,6 +672,7 @@ describe('startDraftDownload', () => {
               current.audioValidationId !== next.audioValidationId)
           )
             return null;
+          if (options?.shouldWrite && !options.shouldWrite()) return null;
           current = next;
           return 'file:///manifest.json';
         },
@@ -685,6 +843,162 @@ describe('startDraftDownload', () => {
       expect(bundle.units[0].localPlaybackUri).toBeNull();
       clock.mockRestore();
     });
+
+    it('marks snapshot stale when active take hash or coverage changes on server', async () => {
+      await completeDownload();
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [
+            {
+              ...take,
+              granularity: 'pericope',
+              startChapter: 1,
+              startVerse: 1,
+              endChapter: 1,
+              endVerse: 4,
+            },
+          ],
+        })),
+      });
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(current?.audioValidation).toBe('stale');
+      const bundle = await getDraftChapterLocalBundle(request);
+      expect(bundle.units[0].localPlaybackUri).toBeNull();
+    });
+
+    it('keeps legacy null-coverage manifests usable and enriches coverage when audioValidation is undefined or pending', async () => {
+      for (const initialValidation of [undefined, 'pending'] as const) {
+        resetDraftDownloadReadyClocksForTests();
+        await completeDownload();
+        current = {
+          ...current!,
+          audioValidation: initialValidation,
+          units: current!.units.map(unit => ({ ...unit, coverage: null })),
+        };
+        mockTransportSnapshot.mockResolvedValue(wifi);
+        mockGetChapterVerseAudio.mockResolvedValue(startListing);
+
+        const beforeState = await getDraftDownloadState(request);
+        expect(beforeState).toMatchObject({
+          status: 'ready',
+          freshness: 'pending',
+        });
+        await awaitDraftFreshnessChecksForTests();
+
+        expect(current?.audioValidation).toBe('confirmed');
+        expect(current?.units[0]?.coverage).toEqual({
+          granularity: 'verse',
+          startChapter: 1,
+          startVerse: 1,
+          endChapter: 1,
+          endVerse: 1,
+        });
+        const afterState = await getDraftDownloadState(request);
+        expect(afterState).toMatchObject({
+          status: 'ready',
+          freshness: 'confirmed',
+        });
+        const bundle = await getDraftChapterLocalBundle(request);
+        expect(bundle.units[0]?.localPlaybackUri).toBe('file:///a');
+        expect(bundle.units[0]?.coverage).toEqual({
+          granularity: 'verse',
+          startChapter: 1,
+          startVerse: 1,
+          endChapter: 1,
+          endVerse: 1,
+        });
+      }
+    });
+
+    it('still marks legacy null-coverage manifest stale when server active take or hash changed', async () => {
+      await completeDownload();
+      current = {
+        ...current!,
+        audioValidation: undefined,
+        units: current!.units.map(unit => ({ ...unit, coverage: null })),
+      };
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [{ ...take, contentHash: 'changed-hash' }],
+        })),
+      });
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(current?.audioValidation).toBe('stale');
+      expect(current?.units[0]?.coverage).toBeNull();
+      const bundle = await getDraftChapterLocalBundle(request);
+      expect(bundle.units[0]?.localPlaybackUri).toBeNull();
+    });
+
+    it('confirms snapshot when fresh listing includes cross-chapter recordings', async () => {
+      await completeDownload();
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: [
+          ...startListing.items,
+          {
+            ...startListing.items[0],
+            id: 99,
+            bibleTextId: 3999,
+            startChapter: 2,
+            startVerse: 1,
+            endChapter: 2,
+            endVerse: 5,
+            takes: [
+              {
+                ...take,
+                startChapter: 2,
+                startVerse: 1,
+                endChapter: 2,
+                endVerse: 5,
+              },
+            ],
+          },
+          {
+            ...startListing.items[0],
+            id: 100,
+            bibleTextId: 4000,
+            startChapter: null,
+            startVerse: null,
+            endChapter: null,
+            endVerse: null,
+            takes: [
+              {
+                ...take,
+                startChapter: 2,
+                startVerse: 6,
+                endChapter: 2,
+                endVerse: 8,
+              },
+            ],
+          },
+        ],
+      });
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(current?.audioValidation).toBe('confirmed');
+    });
+
+    it('confirms snapshot when fresh listing repeats the same recording id', async () => {
+      await completeDownload();
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: [startListing.items[0], { ...startListing.items[0] }],
+      });
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(current?.audioValidation).toBe('confirmed');
+    });
   });
 
   it('keeps status ready through hold+fade window', async () => {
@@ -708,6 +1022,7 @@ describe('startDraftDownload', () => {
           activeTakeId: 10,
           contentHash: 'abc123hash',
           resourceId: audioResourceId,
+          coverage: null,
         },
       ],
       purgeGeneration: 0,

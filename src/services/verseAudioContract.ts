@@ -2,6 +2,7 @@ import { isApiError } from '../types/api/errors';
 import {
   verseAudioBlobKey,
   type VerseAudioConflictStatus,
+  type VerseAudioGranularity,
   type VerseAudioListResponse,
   type VerseAudioResponse,
   type VerseAudioTakeResponse,
@@ -163,6 +164,99 @@ function isConflictStatus(value: unknown): value is VerseAudioConflictStatus {
   return value === 'clean' || value === 'conflict' || value === 'resolved';
 }
 
+function isGranularity(value: unknown): value is VerseAudioGranularity {
+  return value === 'verse' || value === 'pericope';
+}
+
+function isNullablePositiveInt(value: unknown): value is number | null {
+  if (value === null) return true;
+  return isFiniteNumber(value) && Number.isInteger(value) && value > 0;
+}
+
+/**
+ * Optional selected-canonical coverage (API455+).
+ * Absent keys: older payload (omit fields). All five keys present: must be well-typed.
+ * Partial key sets omit coverage (same as legacy) so upload GET/PUT parsing is not
+ * fail-closed on half-populated wire; `coverageFromTake` yields null until the take
+ * carries a full range.
+ */
+function parseOptionalCoverage(
+  body: Record<string, unknown>,
+  label: string,
+): {
+  granularity?: VerseAudioGranularity;
+  startChapter?: number | null;
+  startVerse?: number | null;
+  endChapter?: number | null;
+  endVerse?: number | null;
+} {
+  const hasGranularity = Object.prototype.hasOwnProperty.call(
+    body,
+    'granularity',
+  );
+  const hasStartChapter = Object.prototype.hasOwnProperty.call(
+    body,
+    'startChapter',
+  );
+  const hasStartVerse = Object.prototype.hasOwnProperty.call(
+    body,
+    'startVerse',
+  );
+  const hasEndChapter = Object.prototype.hasOwnProperty.call(
+    body,
+    'endChapter',
+  );
+  const hasEndVerse = Object.prototype.hasOwnProperty.call(body, 'endVerse');
+  const allPresent =
+    hasGranularity &&
+    hasStartChapter &&
+    hasStartVerse &&
+    hasEndChapter &&
+    hasEndVerse;
+  if (!allPresent) {
+    return {};
+  }
+
+  if (!isGranularity(body.granularity)) {
+    throw createApiError(
+      500,
+      `Malformed verse audio response: ${label} invalid granularity`,
+    );
+  }
+  if (!isNullablePositiveInt(body.startChapter)) {
+    throw createApiError(
+      500,
+      `Malformed verse audio response: ${label} invalid startChapter`,
+    );
+  }
+  if (!isNullablePositiveInt(body.startVerse)) {
+    throw createApiError(
+      500,
+      `Malformed verse audio response: ${label} invalid startVerse`,
+    );
+  }
+  if (!isNullablePositiveInt(body.endChapter)) {
+    throw createApiError(
+      500,
+      `Malformed verse audio response: ${label} invalid endChapter`,
+    );
+  }
+  if (!isNullablePositiveInt(body.endVerse)) {
+    throw createApiError(
+      500,
+      `Malformed verse audio response: ${label} invalid endVerse`,
+    );
+  }
+
+  return {
+    granularity: body.granularity,
+    startChapter: body.startChapter,
+    startVerse: body.startVerse,
+    endChapter: body.endChapter,
+    endVerse: body.endVerse,
+  };
+}
+
 function parseVerseAudioTake(data: unknown): VerseAudioTakeResponse {
   if (data === null || typeof data !== 'object') {
     throw createApiError(500, 'Malformed verse audio response: invalid take');
@@ -222,6 +316,7 @@ function parseVerseAudioTake(data: unknown): VerseAudioTakeResponse {
     sizeBytes: body.sizeBytes as number,
     durationSeconds,
     contentHash: body.contentHash,
+    ...parseOptionalCoverage(body, 'take'),
     downloadUrl: body.downloadUrl,
     createdAt: body.createdAt,
     updatedAt: body.updatedAt,
@@ -331,6 +426,7 @@ export function parseVerseAudioResponse(data: unknown): VerseAudioResponse {
     durationSeconds,
     versionToken: body.versionToken as number,
     conflictStatus: body.conflictStatus,
+    ...parseOptionalCoverage(body, 'recording'),
     activeTakeId:
       body.activeTakeId === null || body.activeTakeId === undefined
         ? null
@@ -370,4 +466,52 @@ export function parseVerseAudioListResponse(
     items: body.items.map(parseVerseAudioResponse),
     hasConflict: body.hasConflict,
   };
+}
+
+function effectiveStartChapter(item: VerseAudioResponse): number | null {
+  if (item.startChapter !== undefined && item.startChapter !== null) {
+    return item.startChapter;
+  }
+  if (item.activeTakeId === null || item.activeTakeId === undefined) {
+    return null;
+  }
+  const activeTake = item.takes.find(
+    candidate => candidate.id === item.activeTakeId,
+  );
+  if (
+    activeTake?.startChapter !== undefined &&
+    activeTake.startChapter !== null
+  ) {
+    return activeTake.startChapter;
+  }
+  return null;
+}
+
+/**
+ * Chapter list membership for draft hydration (#784 / API455).
+ * Cross-chapter pericopes anchor on `startChapter` (falling back to the matched
+ * active take's explicit `startChapter` when recording coverage is absent/null);
+ * drop duplicates by recording `id` when a downstream chapter list repeats the
+ * same unit.
+ */
+export function filterChapterVerseAudioListItems(
+  items: VerseAudioResponse[],
+  chapterNumber: number,
+): VerseAudioResponse[] {
+  const seenRecordingIds = new Set<number>();
+  const kept: VerseAudioResponse[] = [];
+
+  for (const item of items) {
+    const startChapter = effectiveStartChapter(item);
+    if (startChapter !== null && startChapter !== chapterNumber) {
+      continue;
+    }
+    if (seenRecordingIds.has(item.id)) {
+      continue;
+    }
+    seenRecordingIds.add(item.id);
+    kept.push(item);
+  }
+
+  return kept;
 }

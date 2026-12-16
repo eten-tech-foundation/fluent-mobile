@@ -1,7 +1,11 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import type { VerseAudioConflictStatus } from '../types/api/verseAudio';
-import type { DraftDownloadRole } from '../types/draftDownload/types';
+import type {
+  DraftAudioCoverage,
+  DraftDownloadRole,
+} from '../types/draftDownload/types';
 import { ensureDownloadsDir, fileExists } from './downloadStorage';
+import { normalizePersistedCoverage } from './draftAudioCoverage';
 
 export type DraftDownloadManifestUnit = {
   bibleTextId: number;
@@ -10,6 +14,8 @@ export type DraftDownloadManifestUnit = {
   activeTakeId: number;
   contentHash: string;
   resourceId: string;
+  /** Exact active-take coverage; null for older manifests / payloads. */
+  coverage: DraftAudioCoverage | null;
 };
 
 export type DraftDownloadManifest = {
@@ -117,9 +123,13 @@ export async function writeDraftDownloadManifest(
         )
           return null;
         // A writer that read pending state before validation finished must not
-        // restore pending state over the settled result.
+        // restore pending state or overwrite enriched units over the settled result.
         if (current.audioValidation && current.audioValidation !== 'pending') {
-          manifest = { ...manifest, audioValidation: current.audioValidation };
+          manifest = {
+            ...manifest,
+            audioValidation: current.audioValidation,
+            units: current.units,
+          };
         }
       }
       await ensureDownloadsDir(manifest.projectId);
@@ -150,7 +160,14 @@ export async function readDraftDownloadManifest(
     if (!matchesIdentity(parsed, identity)) {
       return null;
     }
-    return parsed;
+    // Pre-#784 on-disk units omit coverage; malformed/reversed coverage stays null.
+    return {
+      ...parsed,
+      units: (parsed.units ?? []).map(unit => ({
+        ...unit,
+        coverage: normalizePersistedCoverage(unit.coverage),
+      })),
+    };
   } catch {
     return null;
   }

@@ -23,6 +23,8 @@ import {
   contentTypeToAudioExt,
   resolveActiveTakeDownload,
 } from './draftAudioActiveTake';
+import { sameDraftAudioCoverage } from './draftAudioCoverage';
+import { filterChapterVerseAudioListItems } from './verseAudioContract';
 import {
   DRAFT_DOWNLOAD_RESOURCE_NAME,
   draftAudioResourceId,
@@ -333,25 +335,47 @@ function revalidateCompletedDraft(
       );
       if (!isActiveRequestAccount(captured.userId)) return;
       let matches = false;
+      let nextUnits = captured.units;
       try {
-        const fresh = list.items.map(resolveActiveTakeDownload);
-        matches =
-          fresh.length === captured.units.length &&
-          captured.units.every(unit =>
-            fresh.some(
+        const fresh = filterChapterVerseAudioListItems(
+          list.items,
+          captured.chapterNumber,
+        ).map(resolveActiveTakeDownload);
+        if (fresh.length === captured.units.length) {
+          const matchedUnits: DraftDownloadManifest['units'] = [];
+          let allMatched = true;
+          for (const unit of captured.units) {
+            const matched = fresh.find(
               item =>
                 item.bibleTextId === unit.bibleTextId &&
                 item.take.id === unit.activeTakeId &&
                 item.take.contentHash === unit.contentHash &&
-                item.conflictStatus === unit.conflictStatus,
-            ),
-          );
+                item.conflictStatus === unit.conflictStatus &&
+                (unit.coverage === null ||
+                  sameDraftAudioCoverage(item.coverage, unit.coverage)),
+            );
+            if (!matched) {
+              allMatched = false;
+              break;
+            }
+            matchedUnits.push(
+              unit.coverage === null && matched.coverage !== null
+                ? { ...unit, coverage: matched.coverage }
+                : unit,
+            );
+          }
+          if (allMatched) {
+            matches = true;
+            nextUnits = matchedUnits;
+          }
+        }
       } catch {
         // A newly unresolved active take is a changed chapter, not readiness.
       }
       const written = await writeDraftDownloadManifest(
         {
           ...captured,
+          units: matches ? nextUnits : captured.units,
           audioValidation: matches ? 'confirmed' : 'stale',
         },
         { shouldWrite: () => isActiveRequestAccount(captured.userId) },
@@ -934,9 +958,14 @@ export async function startDraftDownload(
       };
     }
 
+    const listItems = filterChapterVerseAudioListItems(
+      list.items,
+      request.chapterNumber,
+    );
+
     const resolvedAudio: ReturnType<typeof resolveActiveTakeDownload>[] = [];
     const unresolved: number[] = [];
-    for (const item of list.items) {
+    for (const item of listItems) {
       try {
         resolvedAudio.push(resolveActiveTakeDownload(item));
       } catch (error) {
@@ -992,6 +1021,7 @@ export async function startDraftDownload(
         audio.take.id,
         audio.take.contentHash,
       ),
+      coverage: audio.coverage,
     }));
 
     return await runDraftDownloadPublication(
@@ -1235,6 +1265,7 @@ export async function getDraftChapterLocalBundle(
       conflictStatus,
       activeTakeId: meta.activeTakeId,
       contentHash: meta.contentHash,
+      coverage: meta.coverage ?? null,
       localPlaybackUri,
       draftText: verse?.content ?? null,
     });
