@@ -28,6 +28,7 @@ jest.mock('./storage', () => ({
   getActiveUserId: jest.fn(),
   getUserEmail: jest.fn(),
   switchActiveUser: jest.fn(),
+  clearActiveUserId: jest.fn(),
   clearUserSession: jest.fn(),
   setUserSync: jest.fn(),
   registerKnownUser: jest.fn(),
@@ -58,6 +59,7 @@ import {
   saveTempCredentials,
 } from './keychain';
 import {
+  clearActiveUserId,
   clearUserSession,
   getActiveUserId,
   getUserEmail,
@@ -309,9 +311,7 @@ describe('signOut', () => {
     signOut();
 
     expect(authToken.set).toHaveBeenCalledWith(null);
-    expect(kvStorage.removeItemSync).toHaveBeenCalledWith(
-      KV_KEYS.ACTIVE_USER_ID,
-    );
+    expect(clearActiveUserId).toHaveBeenCalled();
     expect(clearUserSession).toHaveBeenCalled();
   });
 
