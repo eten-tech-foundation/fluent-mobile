@@ -1070,6 +1070,22 @@ export function useRecorder({
     take,
     firstVerse: verseMode ? verse : first?.verseNumber ?? 1,
   };
+  // A pending delete belongs to the current take list: finish it before a
+  // verse or pericope change swaps out the recording session's scope.
+  function stepAfterDelete(request: () => void) {
+    justSaved.current = false;
+    steps.current += 1;
+    steppingRef.current = true;
+    setStepping(true);
+    void deletion
+      .commit()
+      .then(request)
+      .finally(() => {
+        steppingRef.current = false;
+        setStepping(false);
+      });
+  }
+
   const verseSteps: VerseSteps | null = verseMode
     ? {
         current: verse,
@@ -1079,22 +1095,11 @@ export function useRecorder({
         next: step.next,
         locked: held || stepping,
         go: verseNumber => {
-          justSaved.current = false;
           // A passage take playing over the next verse too picks up there.
           if (playingCover && verseAudio.state === 'playing') {
             setParked({ id: frontCover.id, ms: verseAudio.positionMs });
           }
-          steps.current += 1;
-          steppingRef.current = true;
-          setStepping(true);
-          // A delete waiting on undo belongs to this verse, so it goes first.
-          void deletion
-            .commit()
-            .then(() => step.request(verseNumber))
-            .finally(() => {
-              steppingRef.current = false;
-              setStepping(false);
-            });
+          stepAfterDelete(() => step.request(verseNumber));
         },
       }
     : null;
@@ -1157,6 +1162,29 @@ export function useRecorder({
     /** Stops review before leaving for another screen, e.g. Book. */
     releaseReview,
     discardCapture: verseAudio.discardCapture,
+    getCaptureToken: verseAudio.getCaptureToken,
+    pauseForLeave: verseAudio.pauseForLeave,
+    resumeForLeave: verseAudio.resumeForLeave,
+    captureState: verseAudio.state,
+    /** Shared leave-prompt guards for pericope swipe (#884). */
+    stepGuard: {
+      locked: held || stepping,
+      stepAfterDelete: (request: () => void) => {
+        if (
+          held ||
+          steppingRef.current ||
+          latestAudio.current.isStopPending()
+        ) {
+          return false;
+        }
+        stepAfterDelete(request);
+        return true;
+      },
+      audioState: verseAudio.state,
+      discardCapture: verseAudio.discardCapture,
+      isStopPending: verseAudio.isStopPending,
+      resetCapture: session.resetCapture,
+    },
     /**
      * Makes one of this account's takes official. Only while someone else's
      * take is official, and only from Everyone's takes, where that take is

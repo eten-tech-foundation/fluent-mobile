@@ -105,6 +105,31 @@ function makeFakePlayer(options?: {
   return player;
 }
 
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+function gateFirstCorrection() {
+  const reached = deferred();
+  const gate = deferred();
+  let waiting = true;
+  return {
+    reached: reached.promise,
+    release: gate.release,
+    delayMs: async (ms: number) => {
+      if (ms === 80 && waiting) {
+        waiting = false;
+        reached.release();
+        await gate.promise;
+      }
+    },
+  };
+}
+
 describe('createPlaybackEngine', () => {
   it('play → pause → seek → stop', async () => {
     const player = makeFakePlayer();
@@ -381,6 +406,514 @@ describe('createPlaybackEngine', () => {
     expect(engine.getStatus()).toBe('playing');
   });
 
+  it.each([
+    { targetMs: 4000, targetSec: 4 },
+    { targetMs: 0, targetSec: 0 },
+  ])(
+    'resume with target $targetMs ms does not rewind normally advancing playback',
+    async ({ targetMs, targetSec }) => {
+      const player = makeFakePlayer({ durationSec: 20 });
+      let position = 0;
+      Object.defineProperty(player, 'currentTime', {
+        get: () => position,
+        configurable: true,
+      });
+      player.seekTo = async (seconds: number) => {
+        player.calls.push(`seek:${seconds}`);
+        position = seconds;
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async ms => {
+          if (player.playing) {
+            position += ms / 1000;
+          }
+        },
+      });
+
+      await engine.load('file:///chapter.mp3');
+      player.calls.length = 0;
+
+      await engine.resume(targetMs, 'file:///chapter.mp3');
+
+      expect(player.calls.filter(c => c.startsWith('seek:'))).toEqual([
+        `seek:${targetSec}`,
+      ]);
+      expect(player.currentTime).toBeCloseTo(targetSec + 0.16, 5);
+      expect(engine.getStatus()).toBe('playing');
+    },
+  );
+
+  it.each([
+    { targetMs: 4000, targetSec: 4, droppedTo: 0 },
+    { targetMs: 0, targetSec: 0, droppedTo: 1 },
+  ])(
+    'resume corrects a dropped seek at $targetMs ms once without rewinding subsequent progress',
+    async ({ targetMs, targetSec, droppedTo }) => {
+      const player = makeFakePlayer({ durationSec: 20 });
+      let position = 0;
+      Object.defineProperty(player, 'currentTime', {
+        get: () => position,
+        configurable: true,
+      });
+      player.seekTo = async (seconds: number) => {
+        player.calls.push(`seek:${seconds}`);
+        position = seconds;
+      };
+      const nativePlay = player.play.bind(player);
+      player.play = () => {
+        nativePlay();
+        position = droppedTo;
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async ms => {
+          if (player.playing) {
+            position += ms / 1000;
+          }
+        },
+      });
+
+      await engine.load('file:///chapter.mp3');
+      player.calls.length = 0;
+
+      await engine.resume(targetMs, 'file:///chapter.mp3');
+
+      expect(player.calls.filter(c => c.startsWith('seek:'))).toEqual([
+        `seek:${targetSec}`,
+        `seek:${targetSec}`,
+      ]);
+      expect(player.currentTime).toBeCloseTo(targetSec + 0.08, 5);
+      expect(engine.getStatus()).toBe('playing');
+    },
+  );
+
+  it('resume restores a target offset dropped on the second check (late drop)', async () => {
+    const player = makeFakePlayer({ durationSec: 20 });
+    let position = 0;
+    let delayCount = 0;
+    Object.defineProperty(player, 'currentTime', {
+      get: () => position,
+      configurable: true,
+    });
+    player.seekTo = async (seconds: number) => {
+      player.calls.push(`seek:${seconds}`);
+      position = seconds;
+    };
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async ms => {
+        if (!player.playing) return;
+        delayCount += 1;
+        if (delayCount === 1) {
+          position += ms / 1000;
+        } else if (delayCount === 2) {
+          position = 0;
+        }
+      },
+    });
+
+    await engine.load('file:///chapter.mp3');
+    player.calls.length = 0;
+
+    await engine.resume(4000, 'file:///chapter.mp3');
+
+    expect(player.calls.filter(c => c.startsWith('seek:'))).toEqual([
+      'seek:4',
+      'seek:4',
+    ]);
+    expect(engine.positionMs).toBe(4000);
+    expect(engine.getStatus()).toBe('playing');
+  });
+
+  it('resume does not rewind legitimately advancing playback when correction callback runs late', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const player = makeFakePlayer({ durationSec: 20 });
+      let position = 0;
+      Object.defineProperty(player, 'currentTime', {
+        get: () => position,
+        configurable: true,
+      });
+      player.seekTo = async (seconds: number) => {
+        player.calls.push(`seek:${seconds}`);
+        position = seconds;
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => {
+          if (player.playing) {
+            const actualMs = 480;
+            now += actualMs;
+            position += actualMs / 1000;
+          }
+        },
+      });
+
+      await engine.load('file:///chapter.mp3');
+      player.calls.length = 0;
+
+      await engine.resume(4000, 'file:///chapter.mp3');
+
+      expect(player.calls.filter(c => c.startsWith('seek:'))).toEqual([
+        'seek:4',
+      ]);
+      expect(player.currentTime).toBeCloseTo(4.96, 5);
+      expect(engine.getStatus()).toBe('playing');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('resume resets elapsed-time window after a corrective seek', async () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const player = makeFakePlayer({ durationSec: 20 });
+      let position = 0;
+      let delayCount = 0;
+      Object.defineProperty(player, 'currentTime', {
+        get: () => position,
+        configurable: true,
+      });
+      player.seekTo = async (seconds: number) => {
+        player.calls.push(`seek:${seconds}`);
+        position = seconds;
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async ms => {
+          if (!player.playing) return;
+          delayCount += 1;
+          if (delayCount === 1) {
+            // Late first check where native dropped back to 0 -> triggers correction.
+            now += 480;
+            position = 0;
+          } else if (delayCount === 2) {
+            // Normal second check with an abnormal jump -> must still correct
+            // because the elapsed anchor reset after the first correction.
+            now += ms;
+            position = 4.5;
+          }
+        },
+      });
+
+      await engine.load('file:///chapter.mp3');
+      player.calls.length = 0;
+
+      await engine.resume(4000, 'file:///chapter.mp3');
+
+      expect(player.calls.filter(c => c.startsWith('seek:'))).toEqual([
+        'seek:4',
+        'seek:4',
+        'seek:4',
+      ]);
+      expect(engine.positionMs).toBe(4000);
+      expect(engine.getStatus()).toBe('playing');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { label: 'with target offset', positionMs: 4000 },
+    { label: 'without target offset', positionMs: undefined },
+  ])(
+    'resume $label rejects when loaded player does not start and duration stays 0',
+    async ({ positionMs }) => {
+      const player = makeFakePlayer({ durationSec: 0 });
+      player.play = () => {
+        player.calls.push('play');
+      };
+      const onStatusChange = jest.fn();
+      const engine = createPlaybackEngine({
+        player,
+        onStatusChange,
+        delayMs: async () => undefined,
+      });
+
+      await engine.load('file:///empty.m4a');
+      await expect(
+        engine.resume(positionMs, 'file:///empty.m4a'),
+      ).rejects.toThrow(/duration 0:00/);
+      expect(engine.getStatus()).toBe('idle');
+      expect(onStatusChange).not.toHaveBeenCalledWith('playing');
+    },
+  );
+
+  it.each([
+    { label: 'with target offset', positionMs: 4000 },
+    { label: 'without target offset', positionMs: undefined },
+  ])(
+    'resume $label allows playback when duration is 0 but player starts (ADTS-style)',
+    async ({ positionMs }) => {
+      const player = makeFakePlayer({ durationSec: 0 });
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => undefined,
+      });
+
+      await engine.load('file:///adts.aac');
+      await engine.resume(positionMs, 'file:///adts.aac');
+      expect(engine.getStatus()).toBe('playing');
+      expect(player.calls).toContain('play');
+    },
+  );
+
+  it('only the latest same-URI resume may correct the offset or report playing', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer();
+    const first = gateFirstCorrection();
+    const onStatusChange = jest.fn();
+    const onPositionChange = jest.fn();
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: first.delayMs,
+      onStatusChange,
+      onPositionChange,
+    });
+
+    await engine.load(uri);
+    const previous = engine.resume(500, uri);
+    await first.reached;
+    await engine.resume(1500, uri);
+    const calls = [...player.calls];
+    const positionUpdates = onPositionChange.mock.calls.length;
+
+    first.release();
+    await previous;
+
+    expect(player.calls).toEqual(calls);
+    expect(player.calls.filter(call => call === 'replace')).toHaveLength(1);
+    expect(engine.positionMs).toBe(1500);
+    expect(onStatusChange.mock.calls).toEqual([['playing']]);
+    expect(onPositionChange).toHaveBeenCalledTimes(positionUpdates);
+  });
+
+  it('Pause stops native playback during a resume correction delay', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer();
+    const first = gateFirstCorrection();
+    const onStatusChange = jest.fn();
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: first.delayMs,
+      onStatusChange,
+    });
+
+    await engine.load(uri);
+    const resuming = engine.resume(500, uri);
+    await first.reached;
+    expect(player.playing).toBe(true);
+    expect(engine.getStatus()).toBe('idle');
+    await engine.pause();
+    // A changed native offset must not prompt a late correction after Pause.
+    await player.seekTo(1);
+    const calls = [...player.calls];
+
+    first.release();
+    await resuming;
+
+    expect(player.playing).toBe(false);
+    expect(player.calls).toContain('pause');
+    expect(player.calls).toEqual(calls);
+    expect(engine.positionMs).toBe(1000);
+    expect(engine.getStatus()).toBe('paused');
+    expect(onStatusChange.mock.calls).toEqual([['paused']]);
+  });
+
+  it('Pause invalidates resume before the pre-play seek completes', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer();
+    const seekReached = deferred();
+    const seekGate = deferred();
+    const nativeSeek = player.seekTo.bind(player);
+    player.seekTo = async seconds => {
+      seekReached.release();
+      await seekGate.promise;
+      await nativeSeek(seconds);
+    };
+    const onStatusChange = jest.fn();
+    const engine = createPlaybackEngine({ player, onStatusChange });
+
+    await engine.load(uri);
+    const resuming = engine.resume(500, uri);
+    await seekReached.promise;
+    await engine.pause();
+    seekGate.release();
+    await resuming;
+
+    expect(player.calls).not.toContain('play');
+    expect(player.playing).toBe(false);
+    expect(engine.getStatus()).toBe('idle');
+    expect(onStatusChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps the latest offset when an older corrective seek already reached native', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer();
+    const nativeSeek = player.seekTo.bind(player);
+    const correctiveStarted = deferred();
+    const correctiveGate = deferred();
+    const onStatusChange = jest.fn();
+    let firstOffsetSeeks = 0;
+    player.seekTo = async seconds => {
+      if (seconds === 0.5 && ++firstOffsetSeeks === 2) {
+        correctiveStarted.release();
+        await correctiveGate.promise;
+      }
+      await nativeSeek(seconds);
+    };
+    const nativePlay = player.play.bind(player);
+    player.play = () => {
+      nativePlay();
+      // Simulate the native player dropping only the first pre-play seek.
+      if (firstOffsetSeeks === 1) void nativeSeek(0);
+    };
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async () => undefined,
+      onStatusChange,
+    });
+
+    await engine.load(uri);
+    const previous = engine.resume(500, uri);
+    await correctiveStarted.promise;
+    const latest = engine.resume(1500, uri);
+    // Let the latest command run through its awaits and reach the seek queue.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(player.calls).not.toContain('seek:1.5');
+    correctiveGate.release();
+    await Promise.all([previous, latest]);
+
+    expect(player.calls.at(-2)).toBe('seek:1.5');
+    expect(player.calls.at(-1)).toBe('play');
+    expect(engine.positionMs).toBe(1500);
+    expect(onStatusChange.mock.calls).toEqual([['playing']]);
+  });
+
+  it('rapid waveform scrubs supersede an old offset without cancelling initial play', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer();
+    const first = gateFirstCorrection();
+    const onStatusChange = jest.fn();
+    const onPositionChange = jest.fn();
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: first.delayMs,
+      onStatusChange,
+      onPositionChange,
+    });
+
+    await engine.load(uri);
+    const starting = engine.resume(500, uri);
+    await first.reached;
+    onPositionChange.mockClear();
+    await Promise.all([engine.seek(1000), engine.seek(1500)]);
+    expect(player.calls).not.toContain('seek:1');
+    expect(onPositionChange.mock.calls).toEqual([[1500, 2500]]);
+    const calls = [...player.calls];
+    first.release();
+    await starting;
+
+    expect(player.calls).toEqual(calls);
+    expect(engine.positionMs).toBe(1500);
+    expect(engine.getStatus()).toBe('playing');
+    expect(onStatusChange.mock.calls).toEqual([['playing']]);
+  });
+
+  it.each(['scrub', 'Stop'] as const)(
+    'applies %s after an already-issued corrective seek',
+    async action => {
+      const uri = 'file:///take.m4a';
+      const player = makeFakePlayer();
+      const nativeSeek = player.seekTo.bind(player);
+      const correctiveStarted = deferred();
+      const correctiveGate = deferred();
+      let firstOffsetSeeks = 0;
+      player.seekTo = async seconds => {
+        if (seconds === 0.5 && ++firstOffsetSeeks === 2) {
+          correctiveStarted.release();
+          await correctiveGate.promise;
+        }
+        await nativeSeek(seconds);
+      };
+      const nativePlay = player.play.bind(player);
+      player.play = () => {
+        nativePlay();
+        void nativeSeek(0);
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => undefined,
+      });
+
+      await engine.load(uri);
+      const starting = engine.resume(500, uri);
+      await correctiveStarted.promise;
+      const calls = [...player.calls];
+      const latest = action === 'Stop' ? engine.stop() : engine.seek(1500);
+      // Stop pauses immediately, but its reset (like a scrub) waits its turn.
+      if (action === 'Stop') expect(player.playing).toBe(false);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(player.calls).toEqual(
+        action === 'Stop' ? [...calls, 'pause'] : calls,
+      );
+      correctiveGate.release();
+      await Promise.all([starting, latest]);
+
+      expect(player.calls.at(-1)).toBe(
+        action === 'Stop' ? 'seek:0' : 'seek:1.5',
+      );
+      expect(engine.positionMs).toBe(action === 'Stop' ? 0 : 1500);
+      expect(engine.getStatus()).toBe(action === 'Stop' ? 'idle' : 'playing');
+    },
+  );
+
+  it.each(['play', 'resume'] as const)(
+    '%s waits to start at the latest queued seek position',
+    async method => {
+      const uri = 'file:///take.m4a';
+      const player = makeFakePlayer();
+      const nativeSeek = player.seekTo.bind(player);
+      const reached = deferred();
+      const gate = deferred();
+      player.seekTo = async seconds => {
+        if (seconds === 1) {
+          reached.release();
+          await gate.promise;
+        }
+        await nativeSeek(seconds);
+      };
+      const nativePlay = player.play.bind(player);
+      const startPositions: number[] = [];
+      player.play = () => {
+        startPositions.push(player.currentTime);
+        nativePlay();
+      };
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => undefined,
+      });
+      await engine.load(uri);
+
+      const first = engine.seek(1000);
+      await reached.promise;
+      const latest = engine.seek(1500);
+      const playing =
+        method === 'play' ? engine.play(uri) : engine.resume(undefined, uri);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(startPositions).toEqual([]);
+      gate.release();
+      await Promise.all([first, latest, playing]);
+
+      expect(startPositions).toEqual([1.5]);
+      expect(player.calls.filter(call => call === 'replace')).toHaveLength(1);
+      expect(engine.getStatus()).toBe('playing');
+    },
+  );
+
   it('resume with an expected URI reloads and seeks when native is unloaded', async () => {
     const player = makeFakePlayer({ durationSec: 3 });
     const engine = createPlaybackEngine({
@@ -502,6 +1035,30 @@ describe('createPlaybackEngine', () => {
     expect(player.loadedSource).toBe('file:///take-b.m4a');
     // Stale resume must not promote status to playing after B replaced A.
     expect(statuses).not.toContain('playing');
+    expect(engine.getStatus()).toBe('idle');
+  });
+
+  it('Stop still reports idle when the next URI is only being prepared', async () => {
+    const player = makeFakePlayer();
+    const seekGate = deferred();
+    const nativeSeek = player.seekTo.bind(player);
+    player.seekTo = async seconds => {
+      await seekGate.promise;
+      await nativeSeek(seconds);
+    };
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async () => undefined,
+    });
+
+    await engine.play('file:///take-a.m4a');
+    const stopping = engine.stop();
+    await engine.load('file:///take-b.m4a');
+    seekGate.release();
+    await stopping;
+
+    expect(player.loadedSource).toBe('file:///take-b.m4a');
+    expect(player.playing).toBe(false);
     expect(engine.getStatus()).toBe('idle');
   });
 
@@ -635,5 +1192,78 @@ describe('createPlaybackEngine', () => {
 
     expect(statuses).not.toContain('playing');
     expect(engine.getStatus()).toBe('idle');
+  });
+
+  it('pause racing after resume correction does not lose to a late playing status', async () => {
+    const uri = 'file:///take.m4a';
+    const player = makeFakePlayer({ durationSec: 3 });
+    const statuses: string[] = [];
+    const secondReached = deferred();
+    const secondGate = deferred();
+    let correctionDelays = 0;
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: ms => {
+        if (ms === 80 && ++correctionDelays === 2) {
+          secondReached.release();
+          return secondGate.promise;
+        }
+        return Promise.resolve();
+      },
+    });
+
+    await engine.load(uri);
+    const resuming = engine.resume(500, uri);
+    await secondReached.promise;
+
+    secondGate.release();
+    const pausing = Promise.resolve().then(() => engine.pause());
+    await Promise.all([resuming, pausing]);
+
+    expect(engine.getStatus()).toBe('paused');
+    expect(statuses.at(-1)).toBe('paused');
+  });
+
+  it('timed resume exited early by a scrub still gives unsupported-duration media startup grace', async () => {
+    const uri = 'file:///adts.aac';
+    const player = makeFakePlayer({ durationSec: 0 });
+    let playing = false;
+    let postPlayDelayMs = 0;
+    Object.defineProperty(player, 'playing', {
+      get: () => playing,
+      configurable: true,
+    });
+    player.play = () => {
+      player.calls.push('play');
+    };
+    const firstReached = deferred();
+    const firstGate = deferred();
+    let gated = false;
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async ms => {
+        if (ms === 80 && !gated) {
+          gated = true;
+          firstReached.release();
+          await firstGate.promise;
+        }
+        postPlayDelayMs += ms;
+        if (postPlayDelayMs >= 100) {
+          playing = true;
+        }
+      },
+    });
+
+    await engine.load(uri);
+    const resuming = engine.resume(4000, uri);
+    await firstReached.promise;
+    await engine.seek(6000);
+    firstGate.release();
+    await resuming;
+
+    expect(postPlayDelayMs).toBeGreaterThanOrEqual(100);
+    expect(engine.positionMs).toBe(6000);
+    expect(engine.getStatus()).toBe('playing');
   });
 });

@@ -49,6 +49,7 @@ const playbackState = { status: 'idle' as 'idle' | 'playing' | 'paused' };
 
 jest.mock('./useRecordingEngine', () => ({
   useRecordingEngine: () => ({
+    getStatus: () => mockRecordingState.status,
     start: mockRecordingStart,
     stop: mockRecordingStop,
     pause: mockRecordingPause,
@@ -1705,6 +1706,106 @@ describe('useVerseAudio', () => {
     expect(mockPlaybackLoad).toHaveBeenCalledWith(other.localFilePath);
     expect(mockPlaybackSeek).toHaveBeenCalledWith(300);
     expect(result.current.loadedTakeId).toBe('rec_2');
+  });
+
+  it.each([true, false])(
+    'only resumes a prompt-owned native pause when it is still active (%s)',
+    async stillPaused => {
+      mockRecordingPause.mockImplementation(async () => {
+        mockRecordingState.status = 'paused';
+        return { uri: 'file:///tmp/take.aac', durationMs: 500 };
+      });
+      mockRecordingResume.mockImplementation(async () => {
+        mockRecordingState.status = 'recording';
+      });
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => {
+        await result.current.start();
+      });
+      const token = result.current.getCaptureToken()!;
+      await act(async () => {
+        expect(await result.current.pauseForLeave(token)).toBe(true);
+      });
+      expect(result.current.state).toBe('paused');
+      if (!stillPaused) mockRecordingState.status = 'idle';
+      await act(async () => {
+        await result.current.resumeForLeave(token);
+        await result.current.resumeForLeave(token);
+      });
+      expect(mockRecordingResume).toHaveBeenCalledTimes(stillPaused ? 1 : 0);
+      expect(mockRecordingStart).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('grants Close prompt ownership after a native pause without a recovery file', async () => {
+    mockRecordingPause.mockImplementation(async () => {
+      mockRecordingState.status = 'paused';
+      return { uri: null };
+    });
+    mockRecordingResume.mockImplementation(async () => {
+      mockRecordingState.status = 'recording';
+    });
+    const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    await act(async () => result.current.start());
+    const token = result.current.getCaptureToken()!;
+
+    // A true result is what opens the Close prompt; no file is only a
+    // limitation of crash recovery, not of resuming the same native take.
+    await act(async () => {
+      expect(await result.current.pauseForLeave(token)).toBe(true);
+    });
+    expect(result.current.state).toBe('paused');
+    expect(mockUpsertPausedTake).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.resumeForLeave(token);
+      await result.current.resumeForLeave(token);
+    });
+    expect(result.current.state).toBe('recording');
+    expect(mockRecordingResume).toHaveBeenCalledTimes(1);
+    expect(mockRecordingStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not claim a native pause this request did not perform', async () => {
+    mockRecordingPause.mockImplementation(async () => {
+      // Another pause won while Close was waiting through the native hold.
+      mockRecordingState.status = 'paused';
+      return null;
+    });
+    const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    await act(async () => result.current.start());
+    const token = result.current.getCaptureToken()!;
+
+    await act(async () => {
+      expect(await result.current.pauseForLeave(token)).toBe(false);
+      await result.current.resumeForLeave(token);
+    });
+    expect(mockUpsertPausedTake).not.toHaveBeenCalled();
+    expect(mockRecordingResume).not.toHaveBeenCalled();
+    expect(mockRecordingStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not grant prompt ownership after a manual pause', async () => {
+    mockRecordingPause.mockImplementation(async () => {
+      mockRecordingState.status = 'paused';
+      return { uri: 'file:///tmp/take.aac', durationMs: 500 };
+    });
+    const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    await act(async () => {
+      await result.current.start();
+      await result.current.pause();
+    });
+    const token = result.current.getCaptureToken()!;
+    await act(async () => {
+      expect(await result.current.pauseForLeave(token)).toBe(false);
+      await result.current.resumeForLeave(token);
+    });
+    expect(mockRecordingResume).not.toHaveBeenCalled();
+    expect(mockRecordingStart).toHaveBeenCalledTimes(1);
   });
 
   it('persists a single segment when pause/resume reuses the same file', async () => {

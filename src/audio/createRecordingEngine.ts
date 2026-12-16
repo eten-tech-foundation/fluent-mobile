@@ -68,6 +68,8 @@ export function createRecordingEngine(
   const minRecordingMs = deps.minRecordingMs ?? MIN_RECORDING_MS;
   let status: RecorderStatus = 'idle';
   let prepared = false;
+  // Identifies a single paused interval, not merely a native status string.
+  let pausedRevision = 0;
   // When native record() was called for the current take; null while idle.
   let startedAt: number | null = null;
   // One hold shared by every pause/stop waiting on the same start, so a
@@ -195,32 +197,32 @@ export function createRecordingEngine(
         return null;
       }
       recorder.pause();
+      pausedRevision += 1;
       setStatus('paused');
-      if (!recorder.uri) {
-        // Pause must still succeed so the mic session is not bricked; without a
-        // URI there is simply nothing to mark for kill-safe recovery (#567).
+      const uri = recorder.uri;
+      if (!uri) {
+        // A successful native pause may not have a recovery file yet.
         log.warn('Recording paused without a file URI');
-        return null;
+        return { uri: null };
       }
       return {
-        uri: recorder.uri,
+        uri,
         durationMs: Math.max(0, Math.round(recorder.currentTime * 1000)),
       };
     },
     async resume() {
-      if (status !== 'paused') {
+      if (status !== 'paused' || stopping) return;
+      const revision = pausedRevision;
+      if (!recorder.isRecording && prepareAudioMode) {
+        await prepareAudioMode();
+      }
+      // Stop may own the mic while native status still reads paused, or a
+      // different take/paused interval may have replaced this one.
+      if (status !== 'paused' || stopping || revision !== pausedRevision) {
         return;
       }
       if (!recorder.isRecording) {
-        if (prepareAudioMode) {
-          await prepareAudioMode();
-        }
-        if (status !== 'paused') {
-          return;
-        }
-        if (!recorder.isRecording) {
-          recorder.record();
-        }
+        recorder.record();
       }
       setStatus('recording');
     },
@@ -243,6 +245,7 @@ export function createRecordingEngine(
       if (options?.immediate) {
         hold?.release();
       }
+      pausedRevision += 1;
       stopping = runStop(options?.immediate === true).finally(() => {
         stopping = null;
       });

@@ -30,6 +30,10 @@ export type PlaybackEngine = PlayerApi & {
 };
 
 const DEFAULT_LOAD_TIMEOUT_MS = 8000;
+const PLAY_SETTLE_DELAY_MS = 100;
+const CORRECTION_DELAY_MS = 80;
+const OFFSET_BACKWARD_TOLERANCE_SEC = 0.05;
+const OFFSET_FORWARD_TOLERANCE_SEC = 0.25;
 
 function defaultDelay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -61,6 +65,47 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
    * across a newer load must not seek/play/setStatus after the replacement.
    */
   let loadGeneration = 0;
+  /** Play intent can change without changing the loaded URI (e.g. Pause). */
+  let playbackCommand = 0;
+  /** Native play was requested but has not finished settling yet. */
+  let startingPlayback: number | null = null;
+  /** Position changes supersede corrective seeks without cancelling play. */
+  let positionIntent = 0;
+  let seekQueue: Promise<void> | null = null;
+
+  function ownsPlayback(command: number, generation: number): boolean {
+    return command === playbackCommand && generation === loadGeneration;
+  }
+
+  function queueSeek(seconds: number, isCurrent: () => boolean): Promise<void> {
+    // An already-issued native seek cannot be cancelled. Serialize it with
+    // newer scrubs and resets so the latest eligible position is applied last.
+    const seeking = (seekQueue ?? Promise.resolve()).then(async () => {
+      if (isCurrent()) await player.seekTo(seconds);
+    });
+    const tail = seeking.catch(() => undefined);
+    seekQueue = tail;
+    void tail.then(() => {
+      if (seekQueue === tail) seekQueue = null;
+    });
+    return seeking;
+  }
+
+  async function startAfterSeeks(
+    command: number,
+    generation: number,
+  ): Promise<boolean> {
+    // A scrub queued during source preparation must reach native before play,
+    // including when resume intentionally has no explicit offset of its own.
+    while (seekQueue) {
+      await seekQueue;
+      if (!ownsPlayback(command, generation)) return false;
+    }
+    if (!ownsPlayback(command, generation)) return false;
+    startingPlayback = command;
+    player.play();
+    return true;
+  }
 
   function setStatus(next: PlayerStatus): void {
     status = next;
@@ -72,6 +117,21 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
       Math.max(0, Math.round(player.currentTime * 1000)),
       Math.max(0, Math.round(player.duration * 1000)),
     );
+  }
+
+  function isPlayable(): boolean {
+    const durationMs = Number.isFinite(player.duration)
+      ? Math.max(0, Math.round(player.duration * 1000))
+      : 0;
+    return player.playing || durationMs > 0;
+  }
+
+  function assertPlayable(): void {
+    if (!isPlayable()) {
+      throw new Error(
+        'Take has no playable audio (duration 0:00). Re-record this verse.',
+      );
+    }
   }
 
   async function ensureMode(): Promise<void> {
@@ -155,89 +215,134 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
     },
     load,
     async play(uri: string) {
-      // Leave prior status until load succeeds so UI does not show "playing" at 0:00.
-      // Capture the generation `load` will claim; `stop` (or a newer load) bumps
-      // `loadGeneration` and must abort before late play / status emissions.
-      const expectedGeneration = loadGeneration + 1;
-      await load(uri);
-      if (loadGeneration !== expectedGeneration) return;
-      player.play();
-      // Some containers (e.g. raw ADTS) report duration 0 until playback starts.
-      await delayMs(100);
-      if (loadGeneration !== expectedGeneration) return;
-      const durationMs = Math.max(0, Math.round(player.duration * 1000));
-      if (!player.playing && durationMs <= 0) {
-        throw new Error(
-          'Take has no playable audio (duration 0:00). Re-record this verse.',
-        );
+      const command = ++playbackCommand;
+      // Do not let the same-URI load claim invalidate a seek already queued.
+      const initialGeneration = loadGeneration;
+      while (seekQueue) {
+        await seekQueue;
+        if (!ownsPlayback(command, initialGeneration)) return;
       }
-      if (loadGeneration !== expectedGeneration) return;
-      setStatus('playing');
-      emitPosition();
+      // Leave prior status until load succeeds so UI does not show "playing" at 0:00.
+      const expectedGeneration = loadGeneration + 1;
+      try {
+        await load(uri);
+        if (!(await startAfterSeeks(command, expectedGeneration))) return;
+        // Some containers (e.g. raw ADTS) report duration 0 until playback starts.
+        await delayMs(PLAY_SETTLE_DELAY_MS);
+        if (!ownsPlayback(command, expectedGeneration)) return;
+        assertPlayable();
+        setStatus('playing');
+        emitPosition();
+      } finally {
+        if (startingPlayback === command) startingPlayback = null;
+      }
     },
     async resume(positionMs?: number, uri?: string) {
-      const resumeGeneration = loadGeneration;
+      const command = ++playbackCommand;
+      const intent =
+        positionMs === undefined ? positionIntent : ++positionIntent;
+      let generation = loadGeneration;
       await ensureMode();
       await loadQueue;
-      if (loadGeneration !== resumeGeneration) return;
-      let operationGeneration = resumeGeneration;
-      if (uri !== undefined && loadedUri !== uri) {
-        const expectedGeneration = loadGeneration + 1;
+      if (!ownsPlayback(command, generation)) return;
+      if (uri !== undefined && (loadedUri !== uri || !player.isLoaded)) {
+        generation = loadGeneration + 1;
         await load(uri);
-        if (loadGeneration !== expectedGeneration) return;
-        operationGeneration = expectedGeneration;
+        if (!ownsPlayback(command, generation)) return;
       }
       if (!player.isLoaded) {
-        if (uri === undefined) {
-          throw new Error('Nothing is loaded to resume. Re-select the take.');
+        throw new Error('Nothing is loaded to resume. Re-select the take.');
+      }
+      const target = positionMs === undefined ? undefined : positionMs / 1000;
+      const ownsOffset = () =>
+        intent === positionIntent && ownsPlayback(command, generation);
+      try {
+        if (target !== undefined) {
+          await queueSeek(target, ownsOffset);
         }
-        const expectedGeneration = loadGeneration + 1;
-        await load(uri);
-        if (loadGeneration !== expectedGeneration) return;
-        operationGeneration = expectedGeneration;
-      }
-      if (loadGeneration !== operationGeneration) return;
-      if (positionMs !== undefined) {
-        await player.seekTo(positionMs / 1000);
-        if (loadGeneration !== operationGeneration) return;
-      }
-      player.play();
-      if (positionMs !== undefined) {
-        const target = positionMs / 1000;
-        // The native player can drop the pre-play seek; check twice and restore it.
-        for (let i = 0; i < 2; i++) {
-          await delayMs(80);
-          if (loadGeneration !== operationGeneration) return;
-          if (Math.abs(player.currentTime - target) > 0.05) {
-            await player.seekTo(target);
+        if (!(await startAfterSeeks(command, generation))) return;
+        let waitedMs = 0;
+        if (target !== undefined) {
+          // The native player can drop the pre-play seek; check twice and restore it.
+          // Compare against an elapsed-time window from target (actual wall clock
+          // floored by nominal delay) so legitimately advancing playback is not
+          // rewound when a JS timer callback runs late.
+          let nominalElapsedSec = 0;
+          let elapsedAnchorMs = Date.now();
+          for (let i = 0; i < 2; i++) {
+            await delayMs(CORRECTION_DELAY_MS);
+            if (!ownsPlayback(command, generation)) return;
+            waitedMs += CORRECTION_DELAY_MS;
+            if (!ownsOffset()) break;
+            nominalElapsedSec += CORRECTION_DELAY_MS / 1000;
+            const actualElapsedSec = Math.max(
+              0,
+              (Date.now() - elapsedAnchorMs) / 1000,
+            );
+            const elapsedSec = Math.max(nominalElapsedSec, actualElapsedSec);
+            const currentTime = player.currentTime;
+            if (
+              !Number.isFinite(currentTime) ||
+              currentTime < target - OFFSET_BACKWARD_TOLERANCE_SEC ||
+              currentTime > target + elapsedSec + OFFSET_FORWARD_TOLERANCE_SEC
+            ) {
+              await queueSeek(target, ownsOffset);
+              if (!ownsPlayback(command, generation)) return;
+              nominalElapsedSec = 0;
+              elapsedAnchorMs = Date.now();
+            }
           }
         }
+        if (!ownsPlayback(command, generation)) return;
+        if (!isPlayable() && waitedMs < PLAY_SETTLE_DELAY_MS) {
+          await delayMs(PLAY_SETTLE_DELAY_MS - waitedMs);
+          if (!ownsPlayback(command, generation)) return;
+        }
+        assertPlayable();
+        setStatus('playing');
+        emitPosition();
+      } finally {
+        if (startingPlayback === command) startingPlayback = null;
       }
-      if (loadGeneration !== operationGeneration) return;
-      setStatus('playing');
-      emitPosition();
     },
     async pause() {
-      if (status !== 'playing') {
+      ++playbackCommand;
+      // Native play can already have been issued while the public status is
+      // still idle/paused (waiting for a corrective seek or duration probe).
+      if (
+        status !== 'playing' &&
+        !player.playing &&
+        startingPlayback === null
+      ) {
         return;
       }
+      startingPlayback = null;
       player.pause();
       setStatus('paused');
       emitPosition();
     },
     async seek(ms: number) {
-      const seconds = Math.max(0, ms) / 1000;
-      await player.seekTo(seconds);
-      emitPosition();
+      const intent = ++positionIntent;
+      const generation = loadGeneration;
+      const isCurrent = () =>
+        intent === positionIntent && generation === loadGeneration;
+      await queueSeek(Math.max(0, ms) / 1000, isCurrent);
+      if (isCurrent()) emitPosition();
     },
     async stop() {
-      // Invalidate in-flight play/resume so a prior load cannot emit 'playing'
-      // after the caller asked to stop (same generation counter as load/resume).
+      const command = ++playbackCommand;
       ++loadGeneration;
+      const intent = ++positionIntent;
+      startingPlayback = null;
       // Do not call player.remove() here — usePlaybackEngine owns a singleton
       // player for the passage lifetime. remove() is only for unmount cleanup.
       player.pause();
-      await player.seekTo(0);
+      await queueSeek(
+        0,
+        () => intent === positionIntent && command === playbackCommand,
+      );
+      // Preparing another URI does not start playback or supersede Stop.
+      if (command !== playbackCommand) return;
       setStatus('idle');
       emitPosition();
     },
