@@ -199,11 +199,12 @@ async function mockExecute(
     normalized.includes("status IN ('downloading', 'paused')") &&
     normalized.startsWith("UPDATE download_queue SET status = 'cancelled'")
   ) {
-    const [updatedAt, projectId] = params as [string, number];
+    const [updatedAt, projectId, userId] = params as [string, number, number];
     let rowsAffected = 0;
     rows = rows.map(r => {
       if (
         r.project_id === projectId &&
+        r.user_id === userId &&
         (r.status === 'downloading' || r.status === 'paused')
       ) {
         rowsAffected += 1;
@@ -332,9 +333,15 @@ async function mockExecute(
       "SELECT * FROM download_queue WHERE status NOT IN ('completed', 'cancelled')",
     )
   ) {
+    const userId = params[0] as number;
     return {
       rows: rows
-        .filter(r => r.status !== 'completed' && r.status !== 'cancelled')
+        .filter(
+          r =>
+            r.status !== 'completed' &&
+            r.status !== 'cancelled' &&
+            r.user_id === userId,
+        )
         .sort((a, b) => a.queue_order - b.queue_order)
         .map(clone),
     };
@@ -354,19 +361,24 @@ async function mockExecute(
   }
 
   if (normalized.startsWith('SELECT * FROM download_queue WHERE status IN')) {
-    const statuses = new Set(params as Row['status'][]);
+    // Params: the status list, then the account id (#1048).
+    const userId = params[params.length - 1] as number;
+    const statuses = new Set(params.slice(0, -1) as Row['status'][]);
     return {
       rows: rows
-        .filter(r => statuses.has(r.status))
+        .filter(r => statuses.has(r.status) && r.user_id === userId)
         .sort((a, b) => a.queue_order - b.queue_order)
         .map(clone),
     };
   }
 
   if (normalized.startsWith('SELECT COUNT(*) AS total')) {
-    const countable = normalized.includes("status != 'cancelled'")
-      ? rows.filter(r => r.status !== 'cancelled')
-      : rows;
+    const countUserId = params[0] as number;
+    const countable = (
+      normalized.includes("status != 'cancelled'")
+        ? rows.filter(r => r.status !== 'cancelled')
+        : rows
+    ).filter(r => r.user_id === countUserId);
     const total = countable.length;
     const completed = countable.filter(r => r.status === 'completed').length;
     return { rows: [{ total, completed }] };
@@ -766,42 +778,56 @@ describe('downloadQueueRepository', () => {
   });
 
   it('cancelProjectDownloadTransfers marks downloading and paused rows cancelled', async () => {
-    const [downloadingId, pausedId, queuedId] = await enqueueDownloadItems([
-      {
-        projectId: 7,
-        userId: TEST_USER_ID,
-        tier: 1,
-        kind: 'text',
-        resourceName: 'Source Bible',
-        label: 'Text',
-      },
-      {
-        projectId: 7,
-        userId: TEST_USER_ID,
-        tier: 1,
-        kind: 'audio',
-        resourceName: 'Source Bible',
-        label: 'Audio',
-      },
-      {
-        projectId: 7,
-        userId: TEST_USER_ID,
-        tier: 2,
-        kind: 'text',
-        resourceName: 'Translation Words',
-        label: 'Words Text',
-      },
-    ]);
+    const [downloadingId, pausedId, otherAccountId, queuedId] =
+      await enqueueDownloadItems([
+        {
+          projectId: 7,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'text',
+          resourceName: 'Source Bible',
+          label: 'Text',
+        },
+        {
+          projectId: 7,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Source Bible',
+          label: 'Audio',
+        },
+        {
+          projectId: 7,
+          userId: TEST_USER_ID,
+          tier: 2,
+          kind: 'text',
+          resourceName: 'Translation Words',
+          label: 'Words Text',
+        },
+        {
+          projectId: 7,
+          userId: TEST_USER_ID + 1,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Source Bible',
+          label: 'Other account audio',
+        },
+      ]);
 
     await markDownloadItemDownloading(downloadingId);
     await markDownloadItemPaused(pausedId, '{"resumeData":"paused"}');
 
-    await cancelProjectDownloadTransfers(7);
+    await markDownloadItemPaused(otherAccountId, 'keep');
+    await cancelProjectDownloadTransfers(7, TEST_USER_ID);
 
     const rows = __getDownloadQueueRows();
     expect(rows.find(r => r.id === downloadingId)?.status).toBe('cancelled');
     expect(rows.find(r => r.id === pausedId)?.status).toBe('cancelled');
     expect(rows.find(r => r.id === queuedId)?.status).toBe('queued');
+    expect(rows.find(r => r.id === otherAccountId)).toMatchObject({
+      status: 'paused',
+      resume_data: 'keep',
+    });
   });
 
   it('returns resumable queue items in queue order', async () => {
@@ -826,12 +852,77 @@ describe('downloadQueueRepository', () => {
     await markDownloadItemPaused(id1, '{"resumeData":"paused"}');
     await markDownloadItemCancelled(id2, '{"resumeData":"cancelled"}');
 
-    const withoutCancelled = await getResumableDownloadItems();
-    const withCancelled = await getResumableDownloadItems(true);
+    const withoutCancelled = await getResumableDownloadItems(TEST_USER_ID);
+    const withCancelled = await getResumableDownloadItems(TEST_USER_ID, true);
 
     expect(withoutCancelled.map(item => item.id)).toEqual([id1]);
     expect(withCancelled.map(item => item.id)).toEqual([id1, id2]);
     expect(withCancelled[0].resumeData).toBe('{"resumeData":"paused"}');
+  });
+
+  describe('account scoping (#1048)', () => {
+    const OTHER_USER_ID = 8;
+    const seedTwoAccounts = async () => {
+      const [mine] = await enqueueDownloadItems([
+        {
+          id: 'res-a',
+          projectId: 1,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Source Bible',
+          label: 'Mine — Audio',
+        },
+      ]);
+      const [theirs] = await enqueueDownloadItems([
+        {
+          id: 'res-a',
+          projectId: 1,
+          userId: OTHER_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Source Bible',
+          label: 'Theirs — Audio',
+        },
+      ]);
+      return { mine, theirs };
+    };
+
+    it('getResumableDownloadItems only returns the requested account rows', async () => {
+      const { mine, theirs } = await seedTwoAccounts();
+      await markDownloadItemPaused(theirs, '{"resumeData":"theirs"}');
+
+      const forMe = await getResumableDownloadItems(TEST_USER_ID, true);
+      const forThem = await getResumableDownloadItems(OTHER_USER_ID, true);
+
+      expect(forMe.map(item => item.id)).toEqual([mine]);
+      expect(forMe.every(item => item.label === 'Mine — Audio')).toBe(true);
+      expect(forThem.map(item => item.id)).toEqual([theirs]);
+      expect(forThem[0].resumeData).toBe('{"resumeData":"theirs"}');
+    });
+
+    it('getDownloadQueueSnapshot scopes items, counts and labels to one account', async () => {
+      const { mine, theirs } = await seedTwoAccounts();
+      await markDownloadItemCompleted(theirs, 'file:///theirs.mp3');
+
+      const mineSnapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
+      const theirSnapshot = await getDownloadQueueSnapshot(OTHER_USER_ID);
+
+      expect(mineSnapshot.items.map(item => item.id)).toEqual([mine]);
+      expect(mineSnapshot.items[0].label).toBe('Mine — Audio');
+      expect(mineSnapshot.totalCount).toBe(1);
+      expect(mineSnapshot.completedCount).toBe(0);
+      expect(theirSnapshot.items).toEqual([]);
+      expect(theirSnapshot.totalCount).toBe(1);
+      expect(theirSnapshot.completedCount).toBe(1);
+    });
+
+    it('returns nothing for an account with no rows', async () => {
+      await seedTwoAccounts();
+
+      expect(await getResumableDownloadItems(999, true)).toEqual([]);
+      expect((await getDownloadQueueSnapshot(999)).totalCount).toBe(0);
+    });
   });
 
   it('marks an item completed, sets progress to 1, and stores the file path', async () => {
@@ -916,7 +1007,7 @@ describe('downloadQueueRepository', () => {
     await markDownloadItemDownloading(id2);
     await updateDownloadItemProgress(id2, 0.3);
 
-    const snapshot = await getDownloadQueueSnapshot();
+    const snapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
 
     expect(snapshot.totalCount).toBe(2);
     expect(snapshot.completedCount).toBe(1);
@@ -949,7 +1040,7 @@ describe('downloadQueueRepository', () => {
     await updateDownloadItemProgress(activeId, 0.4);
     await markDownloadItemCancelled(cancelledId);
 
-    const snapshot = await getDownloadQueueSnapshot();
+    const snapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
 
     expect(snapshot.items.map(item => item.id)).toEqual([activeId]);
     expect(snapshot.totalCount).toBe(1);
@@ -970,7 +1061,7 @@ describe('downloadQueueRepository', () => {
     ]);
     await markDownloadItemCancelled(id);
 
-    const snapshot = await getDownloadQueueSnapshot();
+    const snapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
 
     expect(snapshot.items).toEqual([]);
     expect(snapshot.totalCount).toBe(0);
@@ -1067,14 +1158,14 @@ describe('downloadQueueRepository', () => {
     await markDownloadItemDownloading(id2);
     await updateDownloadItemProgress(id2, 0.5);
 
-    const snapshot = await getDownloadQueueSnapshot();
+    const snapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
 
     // 1 completed (full credit) + 1 at 0.5 progress, across 2 total items.
     expect(snapshot.aggregateProgress).toBeCloseTo(0.75, 5);
   });
 
   it('snapshot returns zeroed defaults for an empty queue', async () => {
-    const snapshot = await getDownloadQueueSnapshot();
+    const snapshot = await getDownloadQueueSnapshot(TEST_USER_ID);
 
     expect(snapshot.items).toEqual([]);
     expect(snapshot.totalCount).toBe(0);
