@@ -168,4 +168,55 @@ describe('RoundButton', () => {
 
     expect(screen.getByTestId('b-raised')).toHaveAnimatedStyle({ opacity: 0 });
   });
+
+  it('turns surface/inverse with a fg/on-inverse icon when selected', async () => {
+    await render(
+      <ColorModeScope value="accent">
+        <RoundButton
+          variant="flat"
+          icon={ColorIcon}
+          accessibilityLabel="Show the text"
+          onPress={jest.fn()}
+          selected
+          testID="b"
+        />
+      </ColorModeScope>,
+    );
+    const accent = resolveTheme('accent').roles;
+
+    expect(
+      StyleSheet.flatten(screen.getByTestId('b-raised').props.style)
+        .backgroundColor,
+    ).toBe(accent.surfaceInverse);
+    // Pressed, it sinks to surface/inverse-muted, which the icon still reads on.
+    expect(
+      StyleSheet.flatten(screen.getByTestId('b-sunken').props.style)
+        .backgroundColor,
+    ).toBe(accent.surfaceInverseMuted);
+    expect(screen.getByTestId('round-icon')).toHaveTextContent(
+      accent.fgOnInverse,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Show the text' }).props
+        .accessibilityState,
+    ).toMatchObject({ selected: true });
+  });
+
+  it("doesn't announce Selected when it only marks the main action", async () => {
+    await render(
+      <RoundButton
+        variant="flat"
+        icon={ColorIcon}
+        accessibilityLabel="Play the range"
+        onPress={jest.fn()}
+        selected
+        announceSelected={false}
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: 'Play the range' }).props
+        .accessibilityState,
+    ).toEqual({ disabled: false });
+  });
 });

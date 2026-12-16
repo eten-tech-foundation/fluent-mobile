@@ -9,7 +9,19 @@ import {
 import Animated, { type AnimatedStyle } from 'react-native-reanimated';
 import { useThemedStyles } from '../../theme/useTheme';
 
-export type WordStyle = 'plain' | 'note' | 'phrase';
+export type WordStyle =
+  | 'plain'
+  | 'note'
+  | 'phrase'
+  | 'verse'
+  | 'read'
+  | 'current'
+  | 'ahead'
+  | 'marked'
+  | 'recording';
+
+/** Figma `Size`: Reading (the player) or Lead (Review's source-text pane). */
+export type WordSize = 'reading' | 'lead';
 
 export interface WordProps {
   word: string;
@@ -18,8 +30,17 @@ export interface WordProps {
    * accent/primary outline, a phrase with a translation note at rest (not in
    * Figma yet).
    * Phrase: accent/primary fill, fg/on-accent, the phrase in focus.
+   *
+   * Review (Size=Lead): Verse is a verse number (surface/inverse-muted).
+   * Read was already played (fg/primary). Current is the selected range or
+   * the word playing now (accent/primary, fg/on-accent). Ahead is the rest of
+   * the range while it plays (surface/highlight). Marked sits inside a saved
+   * comment (surface/sunken, fg/primary). Recording is the locked range while
+   * a comment records (a stroke/2 accent/comment outline, no fill).
    */
   variant: WordStyle;
+  /** Reading by default; Lead is type/lead, for Review. */
+  size?: WordSize;
   /**
    * The reading size; the caller animates it as the script grows. Pass a
    * lineHeight a space/4 shorter than the line's, so wrapped chips keep a
@@ -48,6 +69,7 @@ export interface WordProps {
 export function Word({
   word,
   variant: requested,
+  size = 'reading',
   textStyle,
   boxStyle,
   maxFontSizeMultiplier,
@@ -90,14 +112,37 @@ export function Word({
     joinStart: { borderTopLeftRadius: 0, borderBottomLeftRadius: 0 },
     joinEnd: { borderTopRightRadius: 0, borderBottomRightRadius: 0 },
     text: { ...t.type.reading, color: t.roles.fgSecondary },
+    lead: { ...t.type.lead },
     phraseText: { color: t.roles.fgOnAccent },
     noteText: { color: t.roles.fgPrimary },
+    verseText: { color: t.roles.surfaceInverseMuted },
+    current: { backgroundColor: t.roles.accentPrimary },
+    ahead: { backgroundColor: t.roles.surfaceHighlight },
+    marked: { backgroundColor: t.roles.surfaceSunken },
+    // Figma draws the outline outside the box; the negative margin keeps the
+    // line from re-wrapping when a range locks for recording.
+    recording: {
+      borderWidth: t.stroke[2],
+      borderColor: t.roles.accentComment,
+      margin: -t.stroke[2],
+    },
   }));
+  const onFill = variant === 'phrase' || variant === 'current';
+  const primaryText =
+    variant === 'note' ||
+    variant === 'read' ||
+    variant === 'ahead' ||
+    variant === 'marked' ||
+    variant === 'recording';
   const box = [
     styles.box,
     variant === 'phrase' && styles.phrase,
     variant === 'note' && styles.note,
     variant === 'note' && dimmed && styles.dimmed,
+    variant === 'current' && styles.current,
+    variant === 'ahead' && styles.ahead,
+    variant === 'marked' && styles.marked,
+    variant === 'recording' && styles.recording,
     joinStart && styles.joinStart,
     joinEnd && styles.joinEnd,
     variant !== 'plain' && joinStart && styles.collapseStart,
@@ -107,8 +152,10 @@ export function Word({
     <Animated.Text
       style={[
         styles.text,
-        variant === 'phrase' && styles.phraseText,
-        variant === 'note' && styles.noteText,
+        size === 'lead' && styles.lead,
+        onFill && styles.phraseText,
+        primaryText && styles.noteText,
+        variant === 'verse' && styles.verseText,
         textStyle,
       ]}
       maxFontSizeMultiplier={maxFontSizeMultiplier}

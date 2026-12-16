@@ -26,7 +26,12 @@ export const nextMotion = {
   easeStandard: { x1: 0.2, y1: 0, x2: 0, y2: 1 },
 } as const;
 
-export const nextOpacity = { disabled: 0.4 } as const;
+export const nextOpacity = {
+  disabled: 0.4,
+  8: 0.08,
+  16: 0.16,
+  32: 0.32,
+} as const;
 
 /** `icon20` is the icon library's Icon/md (Mode toggle icons). */
 export const nextControlSizes = { icon20: 20, icon24: 24, icon32: 32 } as const;

@@ -1544,7 +1544,7 @@ export async function setChapterAssignmentConflict(
 }
 
 /**
- * Mark a queued claim as server-rejected (claim 404). Stops claim retries
+ * Mark a queued claim as server-rejected (claim 404 or 403). Stops claim retries
  * without dropping the row, so `has_conflict` can be persisted after the
  * assignment pull (#610).
  */
@@ -2137,6 +2137,7 @@ export { claimChapterOffline } from './repositories/chapterClaimsRepository';
 
 export {
   addRecordingTake,
+  getRecordingById,
   getLatestRecordingForVerse,
   getTakesForVerse,
   getAllTakesForVerse,

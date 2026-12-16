@@ -15,6 +15,7 @@ import {
 } from './nextFoundation';
 import {
   NEXT_DEFAULT_COLOR_MODE,
+  nextAvatarColors,
   nextColorRoles,
   type NextColorRoleMode,
   type NextColorRoles,
@@ -166,6 +167,10 @@ function buildNextOverrides(mode: NextColorRoleMode): ThemeOverrides {
     roles: { ...roles },
     elevation: buildElevation(roles),
     fade: buildFades(roles),
+    avatar: {
+      ...nextAvatarColors,
+      colors: nextAvatarColors.colors.map(c => ({ ...c })),
+    },
     motion: { ...nextMotion, easeStandard: { ...nextMotion.easeStandard } },
     opacity: { ...nextOpacity },
     controlSizes: { ...nextControlSizes },
