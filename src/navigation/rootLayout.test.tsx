@@ -1,6 +1,9 @@
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { act, render, waitFor } from '@testing-library/react-native';
 import RootLayout from '../routes/_layout';
+import { queryClient } from '../services/queryClient';
+import { queryKeys } from '../services/queryKeys';
+import { emitSyncComplete } from '../services/syncEvents';
 
 type Options = { animation?: string } | undefined;
 
@@ -70,6 +73,25 @@ beforeEach(() => {
 });
 
 describe('root layout launch entry (#886)', () => {
+  it('invalidates Passage on app sync without a Passage screen mounted', async () => {
+    const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+    try {
+      const view = await render(<RootLayout />);
+      await act(() => emitSyncComplete());
+      await waitFor(() =>
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: queryKeys.passage.root,
+        }),
+      );
+
+      await view.unmount();
+      await act(() => emitSyncComplete());
+      expect(invalidate).toHaveBeenCalledTimes(1);
+    } finally {
+      invalidate.mockRestore();
+    }
+  });
+
   it('enters saved Home from the launch route without a screen transition', async () => {
     const view = await render(<RootLayout />);
     expect(mockScreens['(app)']).toBeUndefined();
