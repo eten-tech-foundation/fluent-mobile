@@ -1,4 +1,6 @@
-# Take view toggle chrome when multiple recorders are present (optional).
+# Opens a chapter and its title sheet. All-owner Review is not optional
+# here: take-view-existing-session.yaml is the hard check, and it fails
+# when the chapter has only one recorder.
 appId: com.eten.fluent
 tags:
   - smoke
@@ -8,26 +10,22 @@ tags:
 - runFlow: ../../shared/auth/login-translator.yaml
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+# Home can show before sync writes chapters. The opener reads SQLite.
+- runFlow: ../../shared/nav/sync-now-and-return.yaml
 - runFlow: ../../shared/nav/open-any-chapter.yaml
+- assertVisible:
+    id: 'passage-header'
+- assertVisible:
+    id: 'passage-record|passage-listen'
 - tapOn:
-    id: 'drafting-tab-record'
+    id: 'passage-title'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-title-sheet'
+    timeout: 10000
+- runFlow: ../../shared/ensure/ensure-no-modal.yaml
 - assertVisible:
-    id: 'record-tab'
-- runFlow:
-    when:
-      visible:
-        id: 'take-view-toggle'
-    commands:
-      - tapOn:
-          id: 'take-view-all'
-      - assertVisible:
-          id: 'take-view-all'
-      - tapOn:
-          id: 'take-view-mine'
-      - assertVisible:
-          id: 'take-view-mine'
-- assertVisible:
-    id: 'record-tab'
+    id: 'passage-header'

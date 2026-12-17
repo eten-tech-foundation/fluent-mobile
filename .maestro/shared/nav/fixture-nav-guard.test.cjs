@@ -52,12 +52,21 @@ function recursive(helper, env = {}) {
 }
 
 describe('open-my-work-chapter in ordered journeys', () => {
-  it('passes recursive preflight with a chapter pin', () => {
+  it('passes recursive preflight with chapter and milestone pins', () => {
     const result = recursive('nav/open-my-work-chapter.yaml', {
       MAESTRO_FIXTURE_CHAPTER_ID: '12',
+      MAESTRO_FIXTURE_MILESTONE_ID: '5',
     });
     assert.equal(result.reason, '');
     assert.equal(result.ok, true);
+  });
+
+  it('blocks the book fallback without a milestone pin', () => {
+    const result = recursive('nav/open-my-work-chapter.yaml', {
+      MAESTRO_FIXTURE_CHAPTER_ID: '12',
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /MAESTRO_FIXTURE_MILESTONE_ID/);
   });
 
   it('blocks without MAESTRO_FIXTURE_CHAPTER_ID', () => {

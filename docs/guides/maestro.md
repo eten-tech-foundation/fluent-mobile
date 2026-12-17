@@ -98,7 +98,7 @@ bash scripts/maestro-test-qa.sh --config .maestro/config.yaml .maestro/flows/har
 
 - is tagged `mutating` but does not open the pinned fixture chapter helper, or
 - is tagged `mutating` and `MAESTRO_FIXTURE_PROJECT_ID` is not on `MAESTRO_FIXTURE_PROJECT_ALLOWLIST` (or is on `MAESTRO_FIXTURE_PROJECT_DENYLIST` — denylist wins), or
-- opens the fixture chapter helper while `MAESTRO_FIXTURE_CHAPTER_ID` (and, for the milestone helper, `MAESTRO_FIXTURE_MILESTONE_ID`) is empty, or
+- opens the fixture chapter helper while `MAESTRO_FIXTURE_CHAPTER_ID` is empty, or (on a recursive preflight) reaches the milestone helper, including the book fallback inside `open-my-work-chapter`, while `MAESTRO_FIXTURE_MILESTONE_ID` is empty, or
 - is tagged `pfo-download` without a matching admission manifest (see [`maestro-fixture-guard.PROVENANCE.md`](../../scripts/maestro-fixture-guard.PROVENANCE.md)).
 
 `maestro:test:smokes` excludes `mutating` and `fixture-blocked`; every area slice excludes `fixture-blocked`. Tag a flow `fixture-blocked` when it cannot run until a fixture exists. An unfiltered `.maestro` run selects every mutating flow and therefore needs the fixture env.
@@ -155,7 +155,7 @@ Do **not** mutate shared QA projects. Use a dedicated project the PM owns (examp
 # .env.maestro needs MAESTRO_PM_* + MAESTRO_EMAIL + MAESTRO_EMAIL_2 + fixture labels
 npm run maestro:fixtures:seed    # requires --yes / MAESTRO_FIXTURE_CONFIRM=1 (npm script passes --yes)
 npm run maestro:fixtures:verify
-npm run maestro:test:ownership
+npm run maestro:test:ownership   # seed and verify share one sign-in
 ```
 
 | Role | Example label | Seed behavior |

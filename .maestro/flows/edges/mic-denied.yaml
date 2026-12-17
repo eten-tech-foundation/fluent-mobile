@@ -1,4 +1,6 @@
-# Mic deny: reach Record without crash.
+# Mic deny: open Record and press the Record key. The app alert is the check.
+# launchApp deny leaves the permission unanswered on this Android, so the
+# first tap raises the system dialog. Refuse that, then require the alert.
 appId: com.eten.fluent
 tags:
   - edges
@@ -13,16 +15,33 @@ tags:
 - runFlow: ../../shared/auth/login-translator.yaml
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
 - runFlow: ../../shared/nav/open-any-chapter.yaml
-- tapOn:
-    id: 'drafting-tab-record'
 - assertVisible:
-    id: 'record-tab'
+    id: 'passage-header'
 - tapOn:
-    id: 'record-start-button'
-    optional: true
+    id: 'passage-record'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-key-record'
+      enabled: true
+    timeout: 15000
+- tapOn:
+    id: 'passage-key-record'
+- extendedWaitUntil:
+    visible: 'Allow Fluent to record audio\?|Microphone required'
+    timeout: 15000
+- runFlow:
+    when:
+      visible: 'Allow Fluent to record audio\?'
+    commands:
+      - tapOn:
+          id: 'com.android.permissioncontroller:id/permission_deny_button'
+- extendedWaitUntil:
+    visible: 'Microphone required'
+    timeout: 15000
+- tapOn: 'Cancel'
 - assertVisible:
-    id: 'record-tab'
+    id: 'passage-header'

@@ -68,6 +68,15 @@ describe('D-0702 hydration branch classifier', () => {
     assert.ok(POSITIVE_SIZE_RE.test('1.7 MB'));
     assert.ok(POSITIVE_SIZE_RE.test('70 KB'));
     assert.ok(POSITIVE_DOWNLOAD_RE.test('Download 2.4 MB'));
+    assert.ok(POSITIVE_SIZE_RE.test('At least 2 MB'));
+    assert.ok(POSITIVE_DOWNLOAD_RE.test('Download at least 2 MB'));
+    const atLeast = classifyHydrationTerminal({
+      ...AVAILABLE_MATTHEW,
+      totalBytesText: 'At least 2 MB',
+      downloadLabel: 'Download at least 2 MB',
+    });
+    assert.equal(atLeast.ok, true);
+    assert.equal(atLeast.branch, 'available');
     // Do not require row-sum == total (rounded semantics).
     assert.notEqual('1.7 MB', '2.4 MB');
   });
@@ -76,7 +85,10 @@ describe('D-0702 hydration branch classifier', () => {
     const r = classifyHydrationTerminal(UNAVAILABLE);
     assert.equal(r.ok, true);
     assert.equal(r.branch, 'unavailable');
-    assert.equal(UNAVAILABLE_MESSAGE.includes('Couldn'), true);
+    assert.equal(
+      UNAVAILABLE_MESSAGE,
+      'Connect to the internet to upload and download.',
+    );
   });
 
   it('accepts successful empty-catalog terminal', () => {

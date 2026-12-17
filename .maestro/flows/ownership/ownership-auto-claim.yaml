@@ -1,76 +1,110 @@
-# Online first-recording auto-claim on disposable CLAIM fixture (#607 / #574).
+# Online first-recording auto-claim on the seeded CLAIM chapter (#607 / #574).
+# The runner exports MAESTRO_FIXTURE_CLAIM_CHAPTER_ID from the seed state.
+# Unassigned is required before Record. Yours after the take is the claim.
+# Next map: record-start → passage-record / passage-key-record; stop →
+# passage-key-eject; chapter-ownership-mine → book-chapter meta "Yours".
+# Mutating: the ownership project must be on the allowlist.
 appId: com.eten.fluent
 tags:
   - ownership
   - ownership-claim
+  - mutating
+  - fixture-blocked
 ---
 - runFlow: ../../helpers/launch-android-mic-allow.yaml
 - runFlow: ../../helpers/boot-past-dev-launcher.yaml
 - runFlow: ../../shared/auth/login-translator.yaml
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 180000
 - runFlow: ../../shared/ensure/ensure-no-modal.yaml
+- evalScript: >-
+    ${output.claimChapterId = (typeof MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === 'undefined' || MAESTRO_FIXTURE_CLAIM_CHAPTER_ID === null) ? '' : String(MAESTRO_FIXTURE_CLAIM_CHAPTER_ID).trim()}
+- assertTrue: ${/^[1-9][0-9]*$/.test(output.claimChapterId)}
 - runFlow:
     file: ../../shared/nav/open-fixture-chapter.yaml
     env:
       MAESTRO_FIXTURE_CHAPTER_LABEL: ${MAESTRO_FIXTURE_CLAIM_LABEL}
-- tapOn:
-    id: 'drafting-tab-record'
+      MAESTRO_FIXTURE_OPEN_CHAPTER_ID: ${output.claimChapterId}
 - assertVisible:
-    id: 'record-tab'
-- assertNotVisible:
-    id: 'record-taken-warning'
-- runFlow: ../../shared/ensure/ensure-take-capacity.yaml
-- runFlow:
-    when:
-      visible:
-        id: 'record-start-button'
-        enabled: true
-    commands:
-      - tapOn:
-          id: 'record-start-button'
-- runFlow:
-    when:
-      visible:
-        id: 'record-new-take-button'
-        enabled: true
-    commands:
-      - tapOn:
-          id: 'record-new-take-button'
+    id: 'passage-header'
+- tapOn:
+    id: 'passage-back'
 - extendedWaitUntil:
     visible:
-      id: 'record-stop-button'
-    timeout: 15000
-- waitForAnimationToEnd
-- tapOn:
-    id: 'record-stop-button'
-- extendedWaitUntil:
-    visible:
-      id: 'record-play-button-.*'
-    timeout: 30000
-- tapOn:
-    id: 'record-delete-selected-button-.*'
-- tapOn:
-    text: 'Delete'
-- back
-- extendedWaitUntil:
-    visible:
-      id: 'chapter-row-.*'
+      id: 'book-header'
     timeout: 30000
 - scrollUntilVisible:
     element:
-      text: ${MAESTRO_FIXTURE_CLAIM_LABEL}
+      id: '^book-chapter-${output.claimChapterId}$'
     direction: DOWN
     timeout: 90000
+    visibilityPercentage: 50
 - assertVisible:
-    id: 'chapter-row-.*'
-    containsDescendants:
-      - text: ${MAESTRO_FIXTURE_CLAIM_LABEL}
-      - id: 'chapter-ownership-mine'
+    id: '^book-chapter-${output.claimChapterId}-meta$'
+    text: '(.* · )?Unassigned( · .*)?'
+- assertNotVisible:
+    id: '^book-chapter-${output.claimChapterId}-meta$'
+    text: '(.* · )?Yours( · .*)?'
+- tapOn:
+    id: '^book-passage-${output.claimChapterId}-.*'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-header'
+    timeout: 30000
+- assertNotVisible:
+    id: 'passage-notices-taken'
+- runFlow: ../../shared/ensure/ensure-take-capacity.yaml
+- tapOn:
+    id: 'passage-record'
+- extendedWaitUntil:
+    visible:
+      id: 'passage-key-record'
+      enabled: true
+    timeout: 15000
+- tapOn:
+    id: 'passage-key-record'
+- extendedWaitUntil:
+    visible: 'Pause recording'
+    timeout: 15000
+- tapOn:
+    id: 'passage-key-eject'
+# Play stays disabled while the take is saving. A fan id also matches the
+# dashed placeholder, so the enabled Play key is the saved-take signal.
+- extendedWaitUntil:
+    visible:
+      id: 'passage-key-play'
+      enabled: true
+    timeout: 30000
+# Hardware Back closes the expanded player (Sheet.tsx); it does not leave Passage.
+- back
+- runFlow:
+    when:
+      visible:
+        id: 'passage-player'
+    commands:
+      - extendedWaitUntil:
+          notVisible:
+            id: 'passage-player'
+          timeout: 10000
+- runFlow:
+    when:
+      visible:
+        id: 'passage-header'
+    commands:
+      - tapOn:
+          id: 'passage-back'
+- extendedWaitUntil:
+    visible:
+      id: 'book-header'
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: '^book-chapter-${output.claimChapterId}$'
+    direction: DOWN
+    timeout: 90000
+    visibilityPercentage: 50
 - assertVisible:
-    id: 'chapter-row-.*'
-    containsDescendants:
-      - text: ${MAESTRO_FIXTURE_CLAIM_LABEL}
-      - text: 'Assigned to you'
+    id: '^book-chapter-${output.claimChapterId}-meta$'
+    text: '(.* · )?Yours( · .*)?'

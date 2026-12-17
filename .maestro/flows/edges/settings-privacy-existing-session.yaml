@@ -1,6 +1,6 @@
 # Read-only: Home drawer -> Privacy Policy -> header back -> Home.
-# Requires an existing logged-in session on an unblocked Home. Uses the
-# privacy-policy-scroll-back header control; no login/clearState/account actions.
+# No clearState. If the unordered suite left the login screen up, sign in
+# first. Uses the privacy-policy-scroll-back header control.
 appId: com.eten.fluent
 tags:
   - edges
@@ -8,12 +8,13 @@ tags:
   - read-only
   - ordered-readonly
 ---
+- runFlow: ../../shared/ensure/ensure-signed-in.yaml
 - assertNotVisible:
     id: 'login-email-input'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 # Wait for full drawer geometry; a mid-slide node was clipped to x0..62.
 - waitForAnimationToEnd:
     timeout: 3000
@@ -22,7 +23,7 @@ tags:
       text: '^Privacy Policy$'
     timeout: 5000
 - tapOn:
-    id: 'settings-menu-privacy-policy'
+    id: 'home-accounts-privacy'
 - extendedWaitUntil:
     visible:
       id: 'privacy-policy-scroll'
@@ -36,6 +37,6 @@ tags:
     id: 'privacy-policy-scroll-back'
 - runFlow: ../../shared/nav/goto-home.yaml
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertNotVisible:
     id: 'login-email-input'

@@ -6,9 +6,9 @@
   "admission": {
     "id": "c0051-matthew1-known-complete",
     "kind": "pfo-project-download",
-    "projectId": "13",
-    "actorUserId": "9",
-    "restoreUserId": "12",
+    "projectId": "580",
+    "actorUserId": "285",
+    "restoreUserId": "260",
     "book": "Matthew",
     "chaptersExact": [1],
     "maxBytes": 5242880,
