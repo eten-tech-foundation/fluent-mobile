@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Text, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   interpolate,
   LayoutAnimationConfig,
@@ -94,8 +94,13 @@ export function Footer({
   // Extra room under the row lifts the waveform and the take card clear of
   // the keys.
   const styles = useThemedStyles(t => ({
-    footer: {
-      backgroundColor: t.roles.bgDefault,
+    footer: { backgroundColor: t.roles.bgDefault },
+    notices: {
+      paddingHorizontal: t.spacing.lg + t.spacing.xl,
+      paddingTop: t.spacing.lg,
+      gap: t.spacing.lg,
+    },
+    listen: {
       paddingHorizontal: t.spacing.lg + t.spacing.xl,
       paddingTop: t.spacing.lg,
       paddingBottom: t.spacing.xxl + t.spacing.lg,
@@ -139,48 +144,57 @@ export function Footer({
       : ('auto' as const),
   };
 
+  const shownNotices = recordMode
+    ? notices.filter(n => n.message !== record.blockedReason)
+    : notices.filter(n => LISTEN_NOTICES.has(n.id));
+  const shownNotesStatus = recordMode ? null : notesStatus;
+
   return (
     <LayoutAnimationConfig skipEntering>
       <View style={styles.footer}>
-        <PassageNotices
-          notices={
-            recordMode
-              ? notices.filter(n => n.message !== record.blockedReason)
-              : notices.filter(n => LISTEN_NOTICES.has(n.id))
-          }
-          testID="player-notices"
-        />
-        {/* In flow, it would leave a gap above Record's take card. */}
-        {notesStatus && !recordMode ? notesStatus : null}
-        <Animated.View
-          style={[styles.wave, listenStyle]}
-          onLayout={e => {
-            const next = Math.round(e.nativeEvent.layout.width);
-            setWaveWidth(prev => (prev === next ? prev : next));
-          }}
-          {...listenProps}
-        >
-          <Waveform
-            verses={listenWave.verses}
-            progress={listen.progress}
-            onSeek={listen.onSeek}
-            pinned={listenWave.filled}
-            accessibilityLabel={`${name} playback`}
-            testID="passage-waveform"
+        {shownNotices.length > 0 || shownNotesStatus ? (
+          <View style={styles.notices}>
+            <PassageNotices notices={shownNotices} testID="player-notices" />
+            {shownNotesStatus}
+          </View>
+        ) : null}
+        {/* The active mode sets the footer height; the fading layer only overlays it. */}
+        <View>
+          <View
+            style={[styles.listen, recordMode && StyleSheet.absoluteFill]}
+            testID="passage-listen-layout"
+          >
+            <Animated.View
+              style={[styles.wave, listenStyle]}
+              onLayout={e => {
+                const next = Math.round(e.nativeEvent.layout.width);
+                setWaveWidth(prev => (prev === next ? prev : next));
+              }}
+              {...listenProps}
+            >
+              <Waveform
+                verses={listenWave.verses}
+                progress={listen.progress}
+                onSeek={listen.onSeek}
+                pinned={listenWave.filled}
+                accessibilityLabel={`${name} playback`}
+                testID="passage-waveform"
+              />
+            </Animated.View>
+            <Animated.View style={[styles.row, listenStyle]} {...listenProps}>
+              <Text style={styles.label} numberOfLines={1}>
+                {name}
+              </Text>
+            </Animated.View>
+          </View>
+          <TakeCard
+            take={record.take}
+            blockedReason={record.blockedReason}
+            firstVerse={record.firstVerse}
+            mode={mode}
+            shown={recordMode}
           />
-        </Animated.View>
-        <Animated.View style={[styles.row, listenStyle]} {...listenProps}>
-          <Text style={styles.label} numberOfLines={1}>
-            {name}
-          </Text>
-        </Animated.View>
-        <TakeCard
-          take={record.take}
-          blockedReason={record.blockedReason}
-          firstVerse={record.firstVerse}
-          mode={mode}
-          shown={recordMode}
-        />
+        </View>
         {/* Covers the script and header too, up to the keys. */}
         <Animated.View
           pointerEvents="none"

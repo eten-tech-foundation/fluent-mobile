@@ -1,6 +1,8 @@
 import { getDatabase } from './db';
 import { parseUserId } from '../utils/parseUserId';
 import {
+  getBibleTextId,
+  getBibleTexts,
   getRecordedVerseNumbers,
   getSelectedTakeCoverages,
   isChapterFullyRecordedPericopeMode,
@@ -83,12 +85,65 @@ describe('recording project-unit scoping (#613)', () => {
       expect(params).toEqual([1, 2, 7, 473]);
     });
 
+    it('binds an explicit owner instead of the stored user', async () => {
+      execute.mockResolvedValueOnce({ rows: [] });
+      await getSelectedTakeCoverages(1, 2, 473, undefined, 42);
+      const [sql, params] = execute.mock.calls[0];
+      expect(sql).toContain('recorded_by_user_id = ?');
+      expect(params).toEqual([1, 2, 42, 473]);
+    });
+
+    it('reads for no owner when the explicit owner is null', async () => {
+      execute.mockResolvedValueOnce({ rows: [] });
+      await getSelectedTakeCoverages(1, 2, 473, undefined, null);
+      const [sql, params] = execute.mock.calls[0];
+      expect(sql).toContain('recorded_by_user_id IS NULL');
+      expect(params).toEqual([1, 2, 473]);
+    });
+
+    it('reports a failed read through onError and still returns empty', async () => {
+      const onError = jest.fn();
+      execute.mockRejectedValueOnce(new Error('db'));
+      await expect(
+        getSelectedTakeCoverages(1, 2, 473, onError),
+      ).resolves.toEqual([]);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves the query unscoped when the unit is unknown', async () => {
       execute.mockResolvedValueOnce({ rows: [] });
       await getSelectedTakeCoverages(1, 2);
       const [sql, params] = execute.mock.calls[0];
       expect(sql).not.toContain('project_unit_id');
       expect(params).toEqual([1, 2, 7]);
+    });
+  });
+
+  describe('getBibleTexts', () => {
+    it('reports a failed read through onError and still returns empty', async () => {
+      const onError = jest.fn();
+      execute.mockRejectedValueOnce(new Error('db'));
+      await expect(getBibleTexts(1, 2, 3, onError)).resolves.toEqual([]);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns empty without onError when the callback is omitted', async () => {
+      execute.mockRejectedValueOnce(new Error('db'));
+      await expect(getBibleTexts(1, 2, 3)).resolves.toEqual([]);
+    });
+  });
+
+  describe('getBibleTextId', () => {
+    it('reports a failed read through onError and still returns null', async () => {
+      const onError = jest.fn();
+      execute.mockRejectedValueOnce(new Error('db'));
+      await expect(getBibleTextId(1, 2, 3, 4, onError)).resolves.toBeNull();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns null without onError when the callback is omitted', async () => {
+      execute.mockRejectedValueOnce(new Error('db'));
+      await expect(getBibleTextId(1, 2, 3, 4)).resolves.toBeNull();
     });
   });
 
