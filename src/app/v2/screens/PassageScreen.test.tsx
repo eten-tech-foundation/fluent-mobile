@@ -2257,9 +2257,7 @@ describe('PassageScreen', () => {
         await fireEvent.press(screen.getByTestId('passage-listen'));
         await layOutVersePages();
 
-        expect(listenKey().props.accessibilityLabel).toBe(
-          'Loading source audio',
-        );
+        expect(listenKey().props.accessibilityLabel).toBe('Loading audio');
         expect(listenKey().props.accessibilityState).toMatchObject({
           disabled: true,
         });
@@ -2278,9 +2276,7 @@ describe('PassageScreen', () => {
           enabled: true,
           deferred: false,
         });
-        expect(listenKey().props.accessibilityLabel).toBe(
-          'Loading source audio',
-        );
+        expect(listenKey().props.accessibilityLabel).toBe('Loading audio');
         expect(listenKey().props.accessibilityState).toMatchObject({
           disabled: true,
         });
