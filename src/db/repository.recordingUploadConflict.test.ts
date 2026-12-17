@@ -142,22 +142,19 @@ function createRecordingConflictTestDb() {
       sql.includes('JOIN bible_texts bt') &&
       sql.includes("sync_status NOT IN ('uploaded', 'conflicted')")
     ) {
-      // #701 PM rule: canonical is what syncs as the selected take. A
-      // selected-only row is deferred while the same verse has a canonical
-      // take (all fixture rows share a unit — the real SQL also matches on
-      // project_unit_id). #716: every other take uploads.
-      const hasCanonical = (bibleTextId: number) =>
+      // #990: a selected take still uploads when the same verse and unit
+      // already has a canonical take. It activates only when it is canonical,
+      // or selected and no canonical sibling shares its unit.
+      const verseHasCanonical = (row: RecordingRow) =>
         recordings.some(
-          c => c.bible_text_id === bibleTextId && c.is_canonical === 1,
+          c =>
+            c.bible_text_id === row.bible_text_id &&
+            c.is_canonical === 1 &&
+            (c.project_unit_id ?? null) === (row.project_unit_id ?? null),
         );
       const rows = recordings
         .filter(
           r =>
-            !(
-              r.is_canonical !== 1 &&
-              r.is_selected === 1 &&
-              hasCanonical(r.bible_text_id)
-            ) &&
             r.sync_status !== 'uploaded' &&
             r.sync_status !== 'conflicted' &&
             r.bible_text_id > 0 &&
@@ -201,6 +198,11 @@ function createRecordingConflictTestDb() {
             end_verse: r.end_verse ?? null,
             is_canonical: r.is_canonical ?? 0,
             is_selected: r.is_selected,
+            activate:
+              r.is_canonical === 1 ||
+              (r.is_selected === 1 && !verseHasCanonical(r))
+                ? 1
+                : 0,
           };
         });
       return { rows };
@@ -409,7 +411,7 @@ describe('recording upload conflict repository helpers (#256)', () => {
     expect(pending.map(r => r.id)).not.toContain('rec-uploaded');
   });
 
-  it('getPendingRecordings defers a pending selected take while the verse has a canonical take (#701)', async () => {
+  it('getPendingRecordings queues a selected take inactive while the verse has a canonical take (#990)', async () => {
     const db = createRecordingConflictTestDb();
     // rec-pending (bible_text 42, selected, pending) exists in the fixture.
     db.__recordings.push({
@@ -429,9 +431,20 @@ describe('recording upload conflict repository helpers (#256)', () => {
     setDatabase(db as never);
 
     const pending = await getPendingRecordings();
-    // Canonical is the take sent as the selected take; the selected-only row
-    // is deferred until the designation moves.
-    expect(pending.map(r => r.id)).toEqual(['rec-canonical']);
+    expect(pending).toEqual([
+      expect.objectContaining({
+        id: 'rec-pending',
+        isSelected: true,
+        isCanonical: false,
+        activate: false,
+      }),
+      expect.objectContaining({
+        id: 'rec-canonical',
+        isSelected: false,
+        isCanonical: true,
+        activate: true,
+      }),
+    ]);
   });
 
   it('getPendingRecordings includes pericope takes (#584)', async () => {
@@ -603,11 +616,13 @@ describe('recording upload conflict repository helpers (#256)', () => {
         id: 'rec-pending',
         isSelected: true,
         isCanonical: false,
+        activate: true,
       }),
       expect.objectContaining({
         id: 'rec-alt',
         isSelected: false,
         isCanonical: false,
+        activate: false,
       }),
     ]);
   });

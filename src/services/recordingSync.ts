@@ -294,11 +294,12 @@ function createPassOwnerTokens() {
 }
 
 /**
- * Canonical and selected takes become the server's active take; other takes
- * upload as stored-only alternates (#716).
+ * The queued row already says whether this upload becomes the active take
+ * (#990). Canonical takes activate. A selected take activates only when the
+ * verse has no canonical take. Other takes stay stored-only (#716).
  */
 function shouldActivateTake(recording: PendingRecording): boolean {
-  return recording.isCanonical || recording.isSelected;
+  return recording.activate;
 }
 
 export const ACTIVATION_OTHER_TAKE_ACTIVE_MESSAGE =

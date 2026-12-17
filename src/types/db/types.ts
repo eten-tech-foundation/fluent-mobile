@@ -449,9 +449,14 @@ export interface PendingRecording {
   startVerse: number | null;
   endChapter: number | null;
   endVerse: number | null;
-  /** Canonical or selected takes activate on the server; other takes do not (#716). */
   isCanonical: boolean;
   isSelected: boolean;
+  /**
+   * Whether this upload becomes the server's active take (#990). Canonical
+   * takes activate. A selected take activates only when the verse has no
+   * canonical take. Computed when the row is queued.
+   */
+  activate: boolean;
   /** Incremented atomically when selection/canonical intent changes. */
   uploadIntentVersion?: number;
 }

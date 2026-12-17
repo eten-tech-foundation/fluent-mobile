@@ -458,6 +458,51 @@ export function useRecorder({
             t.endChapter === last.chapterNumber &&
             t.endVerse === last.verseNumber),
     );
+  // On passage open, the canonical take is the selected one. With no
+  // canonical take, the latest take is selected (#990). A recording during
+  // this visit keeps the selection it just took until the next open.
+  const alignedVisit = useRef<string | null>(null);
+  const openedDuringCapture = useRef<string | null>(null);
+  const passageVisit = `${textId ?? ''}:${verseMode ? verse : 'passage'}`;
+  useEffect(() => {
+    if (!focused) {
+      alignedVisit.current = null;
+      openedDuringCapture.current = null;
+      return;
+    }
+    if (held) {
+      if (alignedVisit.current !== passageVisit) {
+        openedDuringCapture.current = passageVisit;
+      }
+      return;
+    }
+    if (openedDuringCapture.current === passageVisit) return;
+    if (!verseAudio.takesLoaded) return;
+    if (alignedVisit.current === passageVisit) return;
+    alignedVisit.current = passageVisit;
+    // Picking across verse and passage takes asks first. Opening must not
+    // skip that confirm.
+    if (verseMode ? coveringTake !== null : versesSelected) return;
+    const canonical = passageTakes.find(t => t.isCanonical) ?? null;
+    if (canonical) {
+      if (!canonical.isSelected) void verseAudio.selectTake(canonical.id);
+      return;
+    }
+    // Someone else's canonical stays the draft. Don't select our latest over it.
+    if (othersOfficial) return;
+    const latest = passageTakes[passageTakes.length - 1] ?? null;
+    if (latest && !latest.isSelected) void verseAudio.selectTake(latest.id);
+  }, [
+    coveringTake,
+    focused,
+    held,
+    othersOfficial,
+    passageTakes,
+    passageVisit,
+    verseAudio,
+    verseMode,
+    versesSelected,
+  ]);
   // The new take keeps its tile and wave from Eject until it's saved.
   // A step waits on a pending delete; Record would start on the old verse.
   const [stepping, setStepping] = useState(false);
@@ -481,7 +526,7 @@ export function useRecorder({
   const fan: FanTake[] = coverTakes.map(t => ({
     id: t.id,
     takeNumber: t.takeNumber,
-    official: inUse(t),
+    official: officialTake(t),
     selected: t.isSelected,
     passage: coverRange(t),
   }));
@@ -489,7 +534,7 @@ export function useRecorder({
     ...passageTakes.map(t => ({
       id: t.id,
       takeNumber: t.takeNumber,
-      official: inUse(t),
+      official: officialTake(t),
       // While the verses are the draft, no passage take is picked.
       selected: !verseDraft && t.id === pickedTake?.id,
       deleted: t.id === pendingId,
@@ -574,7 +619,7 @@ export function useRecorder({
         ...(frontDeleted
           ? { official: false, onUndo: () => undoDelete() }
           : {
-              official: inUse(frontTake),
+              official: officialTake(frontTake),
               // Someone else's official take isn't taken over unseen.
               onToggleOfficial:
                 session.stageLocked || othersOfficial
@@ -625,7 +670,7 @@ export function useRecorder({
             : 0,
         onSeek: coverLength > 0 ? p => void scrubCover(p) : undefined,
         recording: false,
-        official: inUse(frontCover),
+        official: officialTake(frontCover),
         onToggleOfficial:
           session.stageLocked || othersOfficial
             ? undefined
@@ -752,16 +797,12 @@ export function useRecorder({
   }
 
   /**
-   * The take in use and official: the card's check shows it. A failed upload
-   * (e.g. another take became active on the server) isn't official, so its
-   * toggle stays live for choosing it again.
+   * The blue mark follows the canonical take. A new recording moves selection
+   * onto itself and leaves canonical where it is (#990). A failed upload
+   * isn't official, so its toggle stays live for choosing it again.
    */
-  function inUse(t: {
-    isSelected: boolean;
-    isCanonical: boolean;
-    syncStatus: string;
-  }) {
-    return t.isSelected && t.isCanonical && t.syncStatus !== 'failed';
+  function officialTake(t: { isCanonical: boolean; syncStatus: string }) {
+    return t.isCanonical && t.syncStatus !== 'failed';
   }
 
   /**

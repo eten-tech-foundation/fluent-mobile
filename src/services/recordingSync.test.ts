@@ -148,7 +148,8 @@ jest.mock('./syncEvents', () => ({
 const FILE_URI = 'file:///mock-document/recordings/verse-1.m4a';
 
 function pendingRecording(
-  overrides: Partial<PendingRecording> = {},
+  overrides: Partial<Omit<PendingRecording, 'activate'>> &
+    Pick<PendingRecording, 'activate'>,
 ): PendingRecording {
   return {
     id: 'rec-1',
@@ -206,7 +207,9 @@ describe('recordingSync', () => {
     mockReceiptWriteFails = false;
     authToken.set(null);
     await FileSystem.writeAsStringAsync(FILE_URI, 'fake-audio');
-    mockGetPendingRecordings.mockResolvedValue([pendingRecording()]);
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({ activate: true }),
+    ]);
     mockGetLatestVersionToken.mockResolvedValue(undefined);
     mockSetRecordingSyncStatus.mockResolvedValue(undefined);
     mockMarkRecordingUploaded.mockResolvedValue(undefined);
@@ -263,20 +266,28 @@ describe('recordingSync', () => {
 
   it('reports chapter progress, not take counts, for a multi-chapter pass (#600)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'a', bookId: 1, chapterNumber: 1 }),
       pendingRecording({
+        activate: true,
+        id: 'a',
+        bookId: 1,
+        chapterNumber: 1,
+      }),
+      pendingRecording({
+        activate: true,
         id: 'b',
         bookId: 1,
         chapterNumber: 1,
         bibleTextId: 43,
       }),
       pendingRecording({
+        activate: true,
         id: 'c',
         bookId: 1,
         chapterNumber: 2,
         bibleTextId: 44,
       }),
       pendingRecording({
+        activate: true,
         id: 'd',
         bookId: 1,
         chapterNumber: 3,
@@ -297,8 +308,14 @@ describe('recordingSync', () => {
 
   it('does not emit session events for a chapter-scoped orchestrator pass (#600)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'a', bookId: 40, chapterNumber: 1 }),
       pendingRecording({
+        activate: true,
+        id: 'a',
+        bookId: 40,
+        chapterNumber: 1,
+      }),
+      pendingRecording({
+        activate: true,
         id: 'b',
         bookId: 40,
         chapterNumber: 1,
@@ -320,8 +337,14 @@ describe('recordingSync', () => {
 
   it('reports per-take progress through onTakeProgress for a chapter-scoped pass (#886)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'a', bookId: 40, chapterNumber: 1 }),
       pendingRecording({
+        activate: true,
+        id: 'a',
+        bookId: 40,
+        chapterNumber: 1,
+      }),
+      pendingRecording({
+        activate: true,
         id: 'b',
         bookId: 40,
         chapterNumber: 1,
@@ -360,8 +383,14 @@ describe('recordingSync', () => {
 
   it('does not count a failed take as a completed chapter (#600)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'ok', bookId: 1, chapterNumber: 1 }),
       pendingRecording({
+        activate: true,
+        id: 'ok',
+        bookId: 1,
+        chapterNumber: 1,
+      }),
+      pendingRecording({
+        activate: true,
         id: 'bad',
         bookId: 1,
         chapterNumber: 2,
@@ -393,8 +422,14 @@ describe('recordingSync', () => {
       .mockRejectedValueOnce(new ApiError(400, 'bad request'));
 
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'a', bookId: 1, chapterNumber: 1 }),
       pendingRecording({
+        activate: true,
+        id: 'a',
+        bookId: 1,
+        chapterNumber: 1,
+      }),
+      pendingRecording({
+        activate: true,
         id: 'b',
         bookId: 1,
         chapterNumber: 2,
@@ -423,6 +458,7 @@ describe('recordingSync', () => {
   it('uploads pericope takes with range fields and marks uploaded (#584)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({
+        activate: true,
         id: 'rec-pericope',
         granularity: 'pericope',
         startChapter: 1,
@@ -467,6 +503,7 @@ describe('recordingSync', () => {
   it('fails pericope takes with a zero/stub range without calling the API (#584)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({
+        activate: true,
         id: 'rec-bad-range',
         granularity: 'pericope',
         startChapter: 0,
@@ -532,9 +569,14 @@ describe('recordingSync', () => {
 
   it('activates selected and canonical takes and stores other takes inactive (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'sel', isSelected: true }),
-      pendingRecording({ id: 'canon', isSelected: false, isCanonical: true }),
-      pendingRecording({ id: 'alt', isSelected: false }),
+      pendingRecording({ activate: true, id: 'sel', isSelected: true }),
+      pendingRecording({
+        activate: true,
+        id: 'canon',
+        isSelected: false,
+        isCanonical: true,
+      }),
+      pendingRecording({ activate: false, id: 'alt', isSelected: false }),
     ]);
 
     await syncPendingRecordings('tok-1', { delay });
@@ -546,9 +588,34 @@ describe('recordingSync', () => {
     ).toEqual([true, true, false]);
   });
 
+  it('stores a selected take inactive when the verse already has a canonical take (#990)', async () => {
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({
+        id: 'newer',
+        isSelected: true,
+        isCanonical: false,
+        activate: false,
+      }),
+      pendingRecording({
+        id: 'canon',
+        isSelected: false,
+        isCanonical: true,
+        activate: true,
+      }),
+    ]);
+
+    await syncPendingRecordings('tok-1', { delay });
+
+    expect(
+      mockUploadVerseAudio.mock.calls.map(
+        ([params]) => (params as { activate?: boolean }).activate,
+      ),
+    ).toEqual([false, true]);
+  });
+
   it('uses takeId for a stored-only take and ignores the unit conflict status (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'alt', isSelected: false }),
+      pendingRecording({ activate: false, id: 'alt', isSelected: false }),
     ]);
     mockUploadVerseAudio.mockResolvedValue(
       successResponse({ conflictStatus: 'conflict', takeId: 31 }),
@@ -576,7 +643,7 @@ describe('recordingSync', () => {
 
   it('leaves server take id unknown for a stored-only take when the API omits takeId (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'alt', isSelected: false }),
+      pendingRecording({ activate: false, id: 'alt', isSelected: false }),
     ]);
     mockUploadVerseAudio.mockResolvedValue(
       successResponse({ takeId: undefined }),
@@ -798,7 +865,7 @@ describe('recordingSync', () => {
 
   it('uploads with the recording owner token when credentials exist (#105)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ recordedByUserId: 7 }),
+      pendingRecording({ activate: true, recordedByUserId: 7 }),
     ]);
     mockGetCredentials.mockResolvedValue({ token: 'owner-tok' });
 
@@ -813,7 +880,7 @@ describe('recordingSync', () => {
 
   it('falls back to the pass token when owner credentials are missing', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ recordedByUserId: 9 }),
+      pendingRecording({ activate: true, recordedByUserId: 9 }),
     ]);
     mockGetCredentials.mockResolvedValue(null);
 
@@ -828,7 +895,12 @@ describe('recordingSync', () => {
 
   describe('owner token reuse within one pass (#886)', () => {
     const take = (id: string, recordedByUserId: number | null) =>
-      pendingRecording({ id, recordedByUserId, isSelected: false });
+      pendingRecording({
+        activate: false,
+        id,
+        recordedByUserId,
+        isSelected: false,
+      });
 
     it('reads each owner token once per pass', async () => {
       mockGetPendingRecordings.mockResolvedValue([
@@ -1020,7 +1092,7 @@ describe('recordingSync', () => {
 
   it('saves currentVersionToken from 409 before retrying a stored-only upload', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ isSelected: false }),
+      pendingRecording({ activate: false, isSelected: false }),
     ]);
     mockGetLatestVersionToken
       .mockResolvedValueOnce(undefined)
@@ -1223,8 +1295,8 @@ describe('recordingSync', () => {
 
   it('does not start later takes after a mid-pass network drop (#604)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'rec-1' }),
-      pendingRecording({ id: 'rec-2', bibleTextId: 43 }),
+      pendingRecording({ activate: true, id: 'rec-1' }),
+      pendingRecording({ activate: true, id: 'rec-2', bibleTextId: 43 }),
     ]);
     mockUploadVerseAudio.mockRejectedValue(new ApiError(0, 'network down'));
 
@@ -1285,7 +1357,7 @@ describe('recordingSync', () => {
 
   it('marks missing projectUnitId as terminal failure', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ projectUnitId: null }),
+      pendingRecording({ activate: true, projectUnitId: null }),
     ]);
 
     const result = await syncPendingRecordings('tok-1', { delay });
@@ -1324,7 +1396,7 @@ describe('recordingSync', () => {
 
   it('marks the recording owner for reauth when owner token upload returns 401', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ recordedByUserId: 7 }),
+      pendingRecording({ activate: true, recordedByUserId: 7 }),
     ]);
     mockGetCredentials.mockResolvedValue({ token: 'owner-tok' });
     mockGetActiveUserId.mockReturnValue('2');
@@ -1434,8 +1506,8 @@ describe('recordingSync', () => {
   it('honors abort signal between recordings and leaves status pending', async () => {
     const controller = new AbortController();
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ id: 'rec-1' }),
-      pendingRecording({ id: 'rec-2', bibleTextId: 43 }),
+      pendingRecording({ activate: true, id: 'rec-1' }),
+      pendingRecording({ activate: true, id: 'rec-2', bibleTextId: 43 }),
     ]);
     mockUploadVerseAudio.mockImplementation(async () => {
       controller.abort();
@@ -1579,7 +1651,7 @@ describe('recordingSync', () => {
   it('uploadChapterRecordings throws on failed count like the registered worker', async () => {
     authToken.set('session-tok');
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ projectUnitId: null }),
+      pendingRecording({ activate: true, projectUnitId: null }),
     ]);
     await expect(
       uploadChapterRecordings(
@@ -1622,7 +1694,7 @@ describe('recordingSync', () => {
 
   it('createChapterUploadWorker throws when recordings fail so orchestrator can retry (#600)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
-      pendingRecording({ projectUnitId: null }),
+      pendingRecording({ activate: true, projectUnitId: null }),
     ]);
     const worker = createChapterUploadWorker(() => 'worker-tok');
     await expect(
@@ -1638,7 +1710,9 @@ describe('recordingSync', () => {
     mockUploadVerseAudio.mockResolvedValue(
       successResponse({ conflictStatus: 'conflict', versionToken: 9 }),
     );
-    mockGetPendingRecordings.mockResolvedValue([pendingRecording()]);
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({ activate: true }),
+    ]);
     const worker = createChapterUploadWorker(() => 'worker-tok');
     await expect(
       worker.uploadChapter(
@@ -1652,6 +1726,7 @@ describe('recordingSync', () => {
     authToken.set('worker-tok');
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({
+        activate: true,
         id: 'bad',
         projectUnitId: null,
         bookId: 40,
@@ -1858,6 +1933,7 @@ describe('recordingSync', () => {
       'does not consume a newer selection after %s',
       async crashPoint => {
         const current = pendingRecording({
+          activate: false,
           isSelected: false,
           uploadIntentVersion: 0,
         });
@@ -1880,6 +1956,7 @@ describe('recordingSync', () => {
           });
         }
         current.isSelected = true;
+        current.activate = true;
         current.uploadIntentVersion = 1;
         mockMarkRecordingUploaded.mockResolvedValue(true);
         mockMarkRecordingUploaded.mockResolvedValueOnce(false);
@@ -2022,7 +2099,7 @@ describe('recordingSync', () => {
 
     it('still uses the pass token when the owner credentials are missing (#854 unchanged)', async () => {
       mockGetPendingRecordings.mockResolvedValue([
-        pendingRecording({ recordedByUserId: 7 }),
+        pendingRecording({ activate: true, recordedByUserId: 7 }),
       ]);
       mockGetCredentials.mockResolvedValue(null);
 

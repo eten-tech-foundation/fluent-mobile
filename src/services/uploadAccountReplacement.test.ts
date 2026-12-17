@@ -132,6 +132,7 @@ const recordings: PendingRecording[] = [
     endVerse: null,
     isCanonical: false,
     isSelected: true,
+    activate: true,
   },
   {
     id: 'fresh-owner-take',
@@ -148,6 +149,7 @@ const recordings: PendingRecording[] = [
     endVerse: null,
     isCanonical: false,
     isSelected: true,
+    activate: true,
   },
 ];
 const uploaded = new Set<string>();

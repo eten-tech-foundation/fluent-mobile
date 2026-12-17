@@ -1368,8 +1368,9 @@ export async function userHasLocalChapterAssignments(
 
 /**
  * Every take not yet uploaded (not uploaded/conflicted), selected or not
- * (#716). Canonical and selected takes upload with `activate=true`; other
- * takes upload with `activate=false` so the server's active take is unchanged.
+ * (#716). `activate` is true for a canonical take, or for a selected take
+ * when the verse has no canonical take (#990). Other takes upload with
+ * `activate=false` so the server's Current Draft stays the canonical take.
  *
  * Pericope takes (#584) upload via PUT /verse-audio/{projectUnitId}/range
  * (fluent-api#377); verse takes keep the single-bibleTextId path.
@@ -1377,11 +1378,6 @@ export async function userHasLocalChapterAssignments(
  * #701: pending canonical designations are included even when not the
  * owner's active draft — designation alone must sync (replaces #279, where
  * it was sent only with the owning account's upload).
- *
- * #701 PM rule: the canonical take is what syncs as the server's selected
- * take. When a verse (+unit) has a canonical take, a merely-selected
- * pending take is deferred — it becomes eligible again once the canonical
- * designation moves off the verse.
  */
 export async function getPendingRecordings(chapter?: {
   bookId: number;
@@ -1412,23 +1408,23 @@ export async function getPendingRecordings(chapter?: {
        r.end_verse AS end_verse,
        r.is_canonical AS is_canonical,
        r.is_selected AS is_selected,
+       CASE
+         WHEN r.is_canonical = 1 THEN 1
+         WHEN r.is_selected = 1 AND NOT EXISTS (
+           SELECT 1 FROM recordings c
+           WHERE c.bible_text_id = r.bible_text_id
+             AND c.is_canonical = 1
+             AND c.project_unit_id IS r.project_unit_id
+         ) THEN 1
+         ELSE 0
+       END AS activate,
        r.upload_intent_version AS upload_intent_version,
        bt.book_id AS book_id,
        bt.chapter_number AS chapter_number,
        ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id
      FROM recordings r
      JOIN bible_texts bt ON bt.id = r.bible_text_id
-     WHERE NOT (
-       r.is_canonical = 0
-       AND r.is_selected = 1
-       AND EXISTS (
-         SELECT 1 FROM recordings c
-         WHERE c.bible_text_id = r.bible_text_id
-           AND c.is_canonical = 1
-           AND c.project_unit_id IS r.project_unit_id
-       )
-     )
-       AND IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
+     WHERE IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
        AND r.sync_status NOT IN ('uploaded', 'conflicted')
        AND r.bible_text_id > 0
        ${chapterFilter}
@@ -1486,6 +1482,7 @@ export async function getPendingRecordings(chapter?: {
       endVerse: toNullableInt(row.end_verse),
       isCanonical: Number(row.is_canonical) === 1,
       isSelected: Number(row.is_selected) === 1,
+      activate: Number(row.activate) === 1,
       uploadIntentVersion: Number(row.upload_intent_version ?? 0),
     };
   });
