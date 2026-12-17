@@ -2134,7 +2134,17 @@ describe('PassageScreen', () => {
   it('says why Record is off when a verse is at the take limit', async () => {
     mockSession = { ...mockSession, canRecordNewTake: false };
     await render(<PassageScreen />);
+
+    const layoutPosition = (testID: string) =>
+      StyleSheet.flatten(screen.getByTestId(testID, hidden).props.style)
+        .position;
+    expect(layoutPosition('passage-listen-layout')).not.toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).toBe('absolute');
+
     await fireEvent.press(screen.getByTestId('passage-record'));
+
+    expect(layoutPosition('passage-listen-layout')).toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).not.toBe('absolute');
 
     expect(
       screen.getByTestId('passage-key-record').props.accessibilityState,
