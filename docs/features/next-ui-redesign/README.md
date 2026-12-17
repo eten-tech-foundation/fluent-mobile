@@ -144,7 +144,7 @@ From the wayfinding prototype. Still the visual rules for new components:
 Unbuilt Figma work stays linked. It is not a hidden screen in this app.
 
 - Voice-comment review rounds (#451, #703; [open questions](open-questions.md) Q21–Q23). Everyone's takes on the passage is the owner list, not that design.
-- FIA listened-progress tracks (open questions Q11, Q13).
+- FIA extra step tracks (deferred, does not block retirement; [open questions Q11](open-questions.md#decided)) and listened-progress tracking (open; [open questions Q13](open-questions.md#open)).
 - Known device bugs that predate this UI stay on their issues (the manifest's carry-over list). Do not treat that list as re-verified.
 
 ## Historical
