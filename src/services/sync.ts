@@ -3089,7 +3089,18 @@ export async function syncAllData(
   );
 }
 
-const inFlightMetadataRefresh = new Map<number, Promise<void>>();
+export type MetadataRefreshMode = 'background' | 'home-pull';
+
+type InFlightMetadataRefresh = {
+  /**
+   * Set true only after the assignment list returns, before the promise
+   * settles. A waiting pull starts its own server check when this stays false.
+   */
+  reachedServer: boolean;
+  promise: Promise<void>;
+};
+
+const inFlightMetadataRefresh = new Map<number, InFlightMetadataRefresh>();
 /** Light refreshes past their local checks and talking to the server. */
 const metadataRefreshesReachingServer = new Set<number>();
 
@@ -3393,10 +3404,14 @@ export async function ensureSourceLanguageIso(
 
 export async function refreshChapterMetadataIfOnline(
   userId: number,
+  mode: MetadataRefreshMode = 'background',
 ): Promise<void> {
+  const homePull = mode === 'home-pull';
   const existing = inFlightMetadataRefresh.get(userId);
   if (existing) {
-    return existing;
+    await existing.promise;
+    // A pull that waited on a refresh which never got the assignment list still checks.
+    if (existing.reachedServer || !homePull) return;
   }
 
   // A full sync already covering this user is about to refresh the same
@@ -3422,30 +3437,39 @@ export async function refreshChapterMetadataIfOnline(
     return;
   }
 
+  const flight: InFlightMetadataRefresh = {
+    reachedServer: false,
+    promise: Promise.resolve(),
+  };
+
   const refreshPromise = (async () => {
     let notifyComplete = true;
+    log.info('Chapter metadata refresh started', { userId, mode });
     try {
       // Several Home hooks focus at once. Skip the network when this user's
       // last clean pass is only a few seconds old, but still look for a claim,
       // stage advance, or assignee repair. Those must not wait out the window.
-      const lastOkAt = lastSuccessfulMetadataRefreshAt.get(userId);
-      const metadataAgeMs =
-        lastOkAt === undefined ? null : Date.now() - lastOkAt;
-      if (
-        metadataAgeMs !== null &&
-        metadataAgeMs >= 0 &&
-        metadataAgeMs < METADATA_REFRESH_FRESH_MS &&
-        (await savedCatalogueIsQuiet(userId))
-      ) {
-        lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
-        notifyComplete = false;
-        return;
-      }
+      // A Home pull asks for the list now and does not consult this window.
+      if (!homePull) {
+        const lastOkAt = lastSuccessfulMetadataRefreshAt.get(userId);
+        const metadataAgeMs =
+          lastOkAt === undefined ? null : Date.now() - lastOkAt;
+        if (
+          metadataAgeMs !== null &&
+          metadataAgeMs >= 0 &&
+          metadataAgeMs < METADATA_REFRESH_FRESH_MS &&
+          (await savedCatalogueIsQuiet(userId))
+        ) {
+          lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
+          notifyComplete = false;
+          return;
+        }
 
-      if (await savedCatalogueIsQuiet(userId)) {
-        lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
-        notifyComplete = false;
-        return;
+        if (await savedCatalogueIsQuiet(userId)) {
+          lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
+          notifyComplete = false;
+          return;
+        }
       }
 
       const { isOnline } = await getConnectivitySnapshot({
@@ -3486,7 +3510,10 @@ export async function refreshChapterMetadataIfOnline(
       // One-shot ISO backfill for devices that synced languages before
       // mapApiLanguage. Verse text stays on Sync Now / the passage page.
       // NULL/blank ISO only — wrong non-empty codes need #679 by-id seed below.
-      await maybeBackfillMasterDataOnRefresh(sessionToken);
+      // A Home pull updates the list only and does not start this download.
+      if (!homePull) {
+        await maybeBackfillMasterDataOnRefresh(sessionToken);
+      }
       await refreshUserOrgGrants(userIdStr, sessionToken);
       // Re-upsert project/assignment language+bible parents from live API so
       // stale catalogue rows (wrong ISO / bible.language_id) cannot poison
@@ -3516,10 +3543,10 @@ export async function refreshChapterMetadataIfOnline(
         seedFkParentsBestEffort: true,
         parentSeedLedger,
       });
-      const stageResult = await syncPendingStageAdvancesForUser(
-        userId,
-        sessionToken,
-      );
+      // The list came back. A throw before this line leaves the flag false,
+      // so a waiting pull still checks the server. notifyComplete stays
+      // separate: it decides emitSyncComplete, including after a later failure.
+      flight.reachedServer = true;
       // Incomplete parent/milestone/assignment refresh must not latch cursor.
       const refreshComplete =
         !projectParentIncomplete &&
@@ -3529,31 +3556,39 @@ export async function refreshChapterMetadataIfOnline(
       if (syncedAt && refreshComplete) {
         setUserLastSyncedAt(userIdStr, syncedAt);
       }
-      // Only a clean pass arms the freshness window: soft-failed drains or an
-      // incomplete refresh must stay retryable on the next focus (#886).
-      const drainsClean =
-        claimsResult.failed === 0 &&
-        (claimsResult.deferred ?? 0) === 0 &&
-        stageResult.failed === 0 &&
-        stageResult.deferred === 0;
-      // New chapters from this light refresh need set-level pericope hydrate
-      // (#438 / #766). Warm All-synced sessions have no Sync Now; bible text
-      // already has a passage-page ensure — pericopes must not wait for login.
-      // Pass the captured session token so unbundled set GETs keep #294 isolation.
-      await syncPericopes(sessionToken, userIdStr);
-      if (refreshComplete && drainsClean) {
-        lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
-        if (userIdStr === getActiveUserId()) {
-          setCatalogueQuietSince(userIdStr, Date.now());
+      // A Home pull leaves the 15-minute stamp untouched. Stage advances,
+      // pericopes, and the stamp stay on the automatic path.
+      if (!homePull) {
+        const stageResult = await syncPendingStageAdvancesForUser(
+          userId,
+          sessionToken,
+        );
+        // Only a clean pass arms the freshness window: soft-failed drains or an
+        // incomplete refresh must stay retryable on the next focus (#886).
+        const drainsClean =
+          claimsResult.failed === 0 &&
+          (claimsResult.deferred ?? 0) === 0 &&
+          stageResult.failed === 0 &&
+          stageResult.deferred === 0;
+        // New chapters from this light refresh need set-level pericope hydrate
+        // (#438 / #766). Warm All-synced sessions have no Sync Now; bible text
+        // already has a passage-page ensure — pericopes must not wait for login.
+        // Pass the captured session token so unbundled set GETs keep #294 isolation.
+        await syncPericopes(sessionToken, userIdStr);
+        if (refreshComplete && drainsClean) {
+          lastSuccessfulMetadataRefreshAt.set(userId, Date.now());
+          if (userIdStr === getActiveUserId()) {
+            setCatalogueQuietSince(userIdStr, Date.now());
+          }
+        } else {
+          // A skipped assignment or a failed drain must not leave an older
+          // quiet stamp in place, or the next focus skips the retry for the
+          // rest of the 15 minute window.
+          clearCatalogueQuietSince(userIdStr);
         }
-      } else {
-        // A skipped assignment or a failed drain must not leave an older
-        // quiet stamp in place, or the next focus skips the retry for the
-        // rest of the 15 minute window.
-        clearCatalogueQuietSince(userIdStr);
       }
     } catch (error) {
-      clearCatalogueQuietSince(String(userId));
+      if (!homePull) clearCatalogueQuietSince(String(userId));
       if (isAuthError(error)) {
         await handleSyncAuthFailure(String(userId));
       }
@@ -3562,6 +3597,12 @@ export async function refreshChapterMetadataIfOnline(
         error: getErrorMessage(error),
       });
     } finally {
+      log.info('Chapter metadata refresh finished', {
+        userId,
+        mode,
+        reachedServer: flight.reachedServer,
+        emittedSyncComplete: notifyComplete && !homePull,
+      });
       inFlightMetadataRefresh.delete(userId);
       metadataRefreshesReachingServer.delete(userId);
       markStartup('metadata_refresh_complete', {
@@ -3571,11 +3612,13 @@ export async function refreshChapterMetadataIfOnline(
       // refresh clears (or sets) those keys without bumping refreshKey.
       // A pass that never reached the server (quiet catalogue, offline, user
       // switched) changed nothing, so it must not look like a sync.
-      if (notifyComplete) emitSyncComplete();
+      // A Home pull must not wake take uploads.
+      if (notifyComplete && !homePull) emitSyncComplete();
     }
   })();
 
-  inFlightMetadataRefresh.set(userId, refreshPromise);
+  flight.promise = refreshPromise;
+  inFlightMetadataRefresh.set(userId, flight);
   return refreshPromise;
 }
 

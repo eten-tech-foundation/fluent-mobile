@@ -1417,6 +1417,31 @@ describe('refreshChapterMetadataIfOnline', () => {
     }
   });
 
+  it('a Home pull checks the server when the in-flight refresh fails before the list returns', async () => {
+    let calls = 0;
+    (FluentAPI.getUserProjects as jest.Mock).mockImplementation(() => {
+      calls += 1;
+      // retrySyncStep tries a 502 three times. The fourth call is the pull.
+      if (calls <= 3) {
+        return Promise.reject(new ApiError(502, 'upstream'));
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const background = refreshChapterMetadataIfOnline(2);
+    const pull = refreshChapterMetadataIfOnline(2, 'home-pull');
+
+    try {
+      await Promise.all([background, pull]);
+
+      expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(4);
+      expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+    } finally {
+      await Promise.allSettled([background, pull]);
+      (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({ data: [] });
+    }
+  });
+
   it('does not call the server when offline', async () => {
     mockGetConnectivitySnapshot.mockResolvedValueOnce({
       isOnline: false,
@@ -1479,6 +1504,42 @@ describe('refreshChapterMetadataIfOnline', () => {
           probesAfterFirst,
         );
         expect(emitSpy).not.toHaveBeenCalled();
+      } finally {
+        emitSpy.mockRestore();
+        (getCatalogueQuietSince as jest.Mock).mockReturnValue(null);
+      }
+    });
+
+    it('a Home pull reaches the server inside the freshness window and leaves it armed', async () => {
+      mockHasPendingChapterClaimsForUser.mockResolvedValue(false);
+      mockGetPendingStageAdvances.mockResolvedValue([]);
+      const emitSpy = jest
+        .spyOn(syncEvents, 'emitSyncComplete')
+        .mockImplementation(() => {});
+      try {
+        await refreshChapterMetadataIfOnline(2);
+        expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+        (getCatalogueQuietSince as jest.Mock).mockReturnValue(Date.now());
+        emitSpy.mockClear();
+        (setCatalogueQuietSince as jest.Mock).mockClear();
+        (clearCatalogueQuietSince as jest.Mock).mockClear();
+        getChaptersNeedingPericopeSync.mockClear();
+
+        await refreshChapterMetadataIfOnline(2);
+        expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+
+        await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+        expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(2);
+        expect(FluentAPI.getUserProjects).toHaveBeenCalled();
+        expect(setCatalogueQuietSince).not.toHaveBeenCalled();
+        expect(clearCatalogueQuietSince).not.toHaveBeenCalled();
+        expect(syncPendingStageAdvances).not.toHaveBeenCalled();
+        expect(getChaptersNeedingPericopeSync).not.toHaveBeenCalled();
+        expect(emitSpy).not.toHaveBeenCalled();
+
+        await refreshChapterMetadataIfOnline(2);
+        expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(2);
       } finally {
         emitSpy.mockRestore();
         (getCatalogueQuietSince as jest.Mock).mockReturnValue(null);
@@ -1739,6 +1800,81 @@ describe('refreshChapterMetadataIfOnline', () => {
         await syncAllData(true).catch(() => undefined);
 
         expect(clearCatalogueQuietSince).toHaveBeenCalledWith('2');
+      });
+
+      it('a Home pull reaches the server inside the window and leaves the stamp', async () => {
+        quietSince.mockReturnValue(Date.now() - 60_000);
+        mockGetPendingStageAdvances.mockResolvedValue([{ id: 2, userId: 2 }]);
+        const emitSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
+          expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+          expect(syncPendingStageAdvances).not.toHaveBeenCalled();
+          expect(getChaptersNeedingPericopeSync).not.toHaveBeenCalled();
+          expect(setCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(clearCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(emitSpy).not.toHaveBeenCalled();
+        } finally {
+          emitSpy.mockRestore();
+        }
+      });
+
+      it('a Home pull offline leaves the stamp and does not call the server', async () => {
+        mockGetConnectivitySnapshot.mockResolvedValueOnce({
+          isOnline: false,
+          isWifi: false,
+          isCellular: false,
+          connectionType: 'none',
+        });
+        const emitSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(FluentAPI.getUserProjects).not.toHaveBeenCalled();
+          expect(FluentAPI.getChapterAssignments).not.toHaveBeenCalled();
+          expect(setCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(clearCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(emitSpy).not.toHaveBeenCalled();
+        } finally {
+          emitSpy.mockRestore();
+        }
+      });
+
+      it('a Home pull that fails leaves the stamp so the next focus still checks', async () => {
+        (FluentAPI.getUserProjects as jest.Mock).mockRejectedValue(
+          new ApiError(502, 'upstream'),
+        );
+        const emitSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(FluentAPI.getUserProjects).toHaveBeenCalled();
+          expect(FluentAPI.getChapterAssignments).not.toHaveBeenCalled();
+          expect(setCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(clearCatalogueQuietSince).not.toHaveBeenCalled();
+          expect(syncPendingStageAdvances).not.toHaveBeenCalled();
+          expect(emitSpy).not.toHaveBeenCalled();
+
+          (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+            data: [],
+          });
+          await refreshChapterMetadataIfOnline(2);
+
+          expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+        } finally {
+          emitSpy.mockRestore();
+          (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+            data: [],
+          });
+        }
       });
     });
 
