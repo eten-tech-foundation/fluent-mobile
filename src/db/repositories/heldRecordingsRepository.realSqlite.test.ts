@@ -347,6 +347,84 @@ async function claimQueue(
       await expect(claimQueue(mockDb)).resolves.toEqual([]);
     });
 
+    it('keeps older and newer takes playable while draft chapter is unassigned, then releases them on PM reassignment while preserving account isolation', async () => {
+      // Account 1 has an older non-selected take (take 1) and a newer selected
+      // take (take 2) on verse 2, plus a verse 1 take. Account 2 also holds a
+      // take on the same chapter so reassignment to account 1 must not release
+      // account 2's work.
+      await mockDb.execute(
+        `UPDATE recordings SET is_selected = 0 WHERE id = 'beta-failed'`,
+      );
+      await mockDb.execute(
+        `UPDATE recordings SET is_selected = 1 WHERE id = 'beta-resolved-unit'`,
+      );
+      await mockDb.execute(
+        `UPDATE recordings SET sync_status = 'held' WHERE id = 'beta-peer-ok'`,
+      );
+
+      // Chapter already has draft text with no drafter: takes stay held and
+      // playable on device with no automatic claim.
+      await setBetaChapter(mockDb, { status: 'draft', assignedUserId: null });
+      await expect(reconcileHeldRecordings(1, [1, 2])).resolves.toEqual({
+        held: 0,
+        released: 0,
+      });
+      await expect(claimQueue(mockDb)).resolves.toEqual([]);
+
+      const heldBefore = await getHeldRecordings(1);
+      expect(heldBefore.map(r => r.id)).toEqual([
+        'beta-pending',
+        'beta-failed',
+        'beta-resolved-unit',
+      ]);
+      expect(heldBefore.every(r => r.reason === 'unassigned')).toBe(true);
+      expect(heldBefore.find(r => r.id === 'beta-failed')).toMatchObject({
+        takeNumber: 1,
+        localFilePath: '/recordings/beta-failed.m4a',
+      });
+      expect(heldBefore.find(r => r.id === 'beta-resolved-unit')).toMatchObject(
+        {
+          takeNumber: 2,
+          localFilePath: '/recordings/beta-resolved-unit.m4a',
+        },
+      );
+      expect((await getHeldRecordings(2)).map(r => r.id)).toEqual([
+        'beta-peer-ok',
+      ]);
+
+      // PM reassigns the draft chapter to account 1: next reconcile releases
+      // all of account 1's takes (including older non-selected takes) while
+      // leaving account 2's take held.
+      await setBetaChapter(mockDb, { status: 'draft', assignedUserId: 1 });
+      await expect(reconcileHeldRecordings(1, [1, 2])).resolves.toEqual({
+        held: 0,
+        released: 3,
+      });
+
+      const pending = await getPendingRecordings({
+        bookId: 1,
+        chapterNumber: 1,
+      });
+      expect(pending.map(r => r.id)).toEqual(
+        expect.arrayContaining([
+          'beta-pending',
+          'beta-failed',
+          'beta-resolved-unit',
+        ]),
+      );
+      expect(pending.map(r => r.id)).not.toContain('beta-peer-ok');
+      expect(
+        pending
+          .filter(r => r.id.startsWith('beta-'))
+          .every(r => r.uploadError === RELEASED_FROM_HOLD_MARKER),
+      ).toBe(true);
+      await expect(getHeldRecordings(1)).resolves.toEqual([]);
+      await expect(statusOf(mockDb, 'beta-peer-ok')).resolves.toBe('held');
+      expect(await getHeldRecordings(2)).toMatchObject([
+        { id: 'beta-peer-ok', reason: 'unassigned' },
+      ]);
+    });
+
     it('claims an unassigned not-started chapter and releases its takes once the claim lands', async () => {
       await setBetaChapter(mockDb, {
         status: 'not_started',
