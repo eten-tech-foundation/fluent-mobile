@@ -95,10 +95,7 @@ export interface RangeComment extends ReviewRange {
 }
 
 export type RangeWaveformMode =
-  | 'idle'
-  | 'playingRange'
-  | 'playing'
-  | 'recording';
+  'idle' | 'playingRange' | 'playing' | 'recording';
 
 export interface RangeWaveformProps {
   /** The take's levels, 0–1, two per second (`BARS_PER_SECOND`). */
@@ -436,8 +433,8 @@ function LitLayer({
       playing === 'range'
         ? clamp(head.value, start.value, end.value)
         : playing === 'take'
-        ? Math.max(start.value, head.value)
-        : end.value;
+          ? Math.max(start.value, head.value)
+          : end.value;
     return {
       width: Math.max(0, (litTo - start.value) * g.px),
       transform: [{ translateX: g.stripX + start.value * g.px }],
@@ -828,8 +825,8 @@ export function RangeWaveform({
         Math.min(toStart, toEnd) > EDGE_GRAB
           ? SCROLL
           : toEnd < toStart
-          ? END_EDGE
-          : START_EDGE;
+            ? END_EDGE
+            : START_EDGE;
       dragKind.value = kind;
       scheduleOnRN(begin, kind !== SCROLL);
     })
@@ -936,8 +933,8 @@ export function RangeWaveform({
         text: `${formatTime(target.start)} – ${formatTime(target.end)}`,
       }
     : atLimit
-    ? { kind: 'limit' as const, text: `${Math.round(length)}s` }
-    : null;
+      ? { kind: 'limit' as const, text: `${Math.round(length)}s` }
+      : null;
   const id = (part: string) => (testID ? `${testID}-${part}` : undefined);
   return (
     <GestureDetector gesture={Gesture.Simultaneous(pan, pinch)}>
@@ -1075,8 +1072,8 @@ export function RangeWaveform({
                     recording
                       ? 'recording'
                       : adjusting || atLimit
-                      ? 'adjusting'
-                      : 'idle'
+                        ? 'adjusting'
+                        : 'idle'
                   }
                 />
               </WindowLayer>

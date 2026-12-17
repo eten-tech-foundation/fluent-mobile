@@ -104,8 +104,8 @@ function verseTurn(
   const target =
     at < 0
       ? steps[side]
-      : steps.verses[side === 'previous' ? at - 1 : at + 1]?.verseNumber ??
-        null;
+      : (steps.verses[side === 'previous' ? at - 1 : at + 1]?.verseNumber ??
+        null);
   const replaying = heard !== null && target === steps.current;
   const replayTarget = replaying && target !== null ? replay(target) : null;
   return {
@@ -137,12 +137,12 @@ function listenKeys(
   const playLabel = failed
     ? 'Retry loading source audio'
     : loading
-    ? 'Loading source audio'
-    : source.loadState === 'empty'
-    ? 'No source audio'
-    : source.isPlaying
-    ? 'Pause source audio'
-    : 'Play source audio';
+      ? 'Loading source audio'
+      : source.loadState === 'empty'
+        ? 'No source audio'
+        : source.isPlaying
+          ? 'Pause source audio'
+          : 'Play source audio';
   return {
     playing: source.isPlaying,
     playDisabled: loading || source.loadState === 'empty',
@@ -247,7 +247,9 @@ export function Sheet({
   // Settings picks the unit, or a recovered take's own; a chapter without
   // pericopes is verse by verse.
   const { draftingUnit } = useDraftingUnit();
-  const unit = passage.wholeChapter ? 'verse' : recovery?.unit ?? draftingUnit;
+  const unit = passage.wholeChapter
+    ? 'verse'
+    : (recovery?.unit ?? draftingUnit);
   const recorder = useRecorder({
     passage,
     userId,

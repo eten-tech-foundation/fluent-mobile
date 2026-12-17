@@ -19,7 +19,8 @@ type MockImageProps = ViewProps & {
  */
 export function Image({ onError: _onError, onLoad, ...props }: MockImageProps) {
   React.useEffect(() => {
-    const url = typeof props.source === 'object' ? props.source.uri ?? '' : '';
+    const url =
+      typeof props.source === 'object' ? (props.source.uri ?? '') : '';
     onLoad?.({
       cacheType: 'none',
       source: { url, width: 1, height: 1, mediaType: null },

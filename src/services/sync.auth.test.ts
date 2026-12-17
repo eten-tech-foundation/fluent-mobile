@@ -671,9 +671,10 @@ describe('refreshChapterMetadataIfOnline', () => {
 
     await refreshChapterMetadataIfOnline(2);
 
-    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(2, [
-      43,
-    ]);
+    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(
+      2,
+      [43],
+    );
   });
 
   it('hands the My Work chapters to the claim reconcile on a full assignment sync too (#1041)', async () => {
@@ -692,9 +693,10 @@ describe('refreshChapterMetadataIfOnline', () => {
       undefined,
       'valid-token',
     );
-    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(2, [
-      43,
-    ]);
+    expect(reconcilePendingClaimsAfterAssignmentPull).toHaveBeenCalledWith(
+      2,
+      [43],
+    );
   });
 
   it('confirms no chapter to the claim reconcile when the My Work shape is unexpected (#1041)', async () => {
