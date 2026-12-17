@@ -580,4 +580,116 @@ describe('queuedResourceResolver draft audio refresh', () => {
       expect(mockGetChapterVerseAudio).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('chapter membership and dedupe (#784)', () => {
+    it('rejects a chapter-1 pericope repeated in chapter 2 listing', async () => {
+      const ch1Pericope = listingWith([
+        {
+          bibleTextId: 3401,
+          takeId: 10,
+          hash: 'h1',
+          url: 'https://s3/ch1-pericope',
+        },
+      ]);
+      ch1Pericope.items[0] = {
+        ...ch1Pericope.items[0],
+        granularity: 'pericope',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 2,
+        endVerse: 4,
+        takes: [
+          {
+            ...ch1Pericope.items[0].takes[0],
+            granularity: 'pericope',
+            startChapter: 1,
+            startVerse: 3,
+            endChapter: 2,
+            endVerse: 4,
+          },
+        ],
+      };
+      mockGetChapterVerseAudio.mockResolvedValue(ch1Pericope);
+
+      await expect(
+        queuedResourceResolver(
+          draftItem({
+            userId: 7,
+            bibleTextId: 3401,
+            takeId: 10,
+            hash: 'h1',
+            chapterNumber: 2,
+          }),
+        ),
+      ).rejects.toThrow(/not in chapter listing/);
+    });
+
+    it('rejects a chapter-1 unit in chapter 2 when recording coverage is absent/null but active take has startChapter 1', async () => {
+      const ch1FromTake = listingWith([
+        {
+          bibleTextId: 3401,
+          takeId: 10,
+          hash: 'h1',
+          url: 'https://s3/ch1-from-take',
+        },
+      ]);
+      ch1FromTake.items[0] = {
+        ...ch1FromTake.items[0],
+        startChapter: null,
+        startVerse: null,
+        endChapter: null,
+        endVerse: null,
+        granularity: 'pericope',
+        takes: [
+          {
+            ...ch1FromTake.items[0].takes[0],
+            granularity: 'pericope',
+            startChapter: 1,
+            startVerse: 3,
+            endChapter: 2,
+            endVerse: 4,
+          },
+        ],
+      };
+      mockGetChapterVerseAudio.mockResolvedValue(ch1FromTake);
+
+      await expect(
+        queuedResourceResolver(
+          draftItem({
+            userId: 7,
+            bibleTextId: 3401,
+            takeId: 10,
+            hash: 'h1',
+            chapterNumber: 2,
+          }),
+        ),
+      ).rejects.toThrow(/not in chapter listing/);
+    });
+
+    it('resolves cleanly when the anchor chapter listing repeats the same recording row', async () => {
+      const base = listingWith([
+        {
+          bibleTextId: 3401,
+          takeId: 10,
+          hash: 'h1',
+          url: 'https://s3/ch1',
+        },
+      ]);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        items: [base.items[0], { ...base.items[0] }],
+        hasConflict: false,
+      });
+
+      const resolved = await queuedResourceResolver(
+        draftItem({
+          userId: 7,
+          bibleTextId: 3401,
+          takeId: 10,
+          hash: 'h1',
+          chapterNumber: 1,
+        }),
+      );
+      expect(resolved).toEqual({ url: 'https://s3/ch1', ext: 'm4a' });
+    });
+  });
 });
