@@ -244,7 +244,7 @@ export async function updateDownloadItemProgress(
 export async function markDownloadItemPaused(
   id: string,
   resumeData?: string,
-): Promise<void> {
+): Promise<boolean> {
   const db = getDatabase();
   const now = new Date().toISOString();
   const result = await db.execute(
@@ -253,9 +253,11 @@ export async function markDownloadItemPaused(
      WHERE id = ? AND status IN ('queued', 'downloading', 'paused')`,
     [resumeData ?? null, now, id],
   );
-  if ((result.rowsAffected ?? 0) > 0) {
+  const updated = (result.rowsAffected ?? 0) > 0;
+  if (updated) {
     emitDownloadQueueChanged();
   }
+  return updated;
 }
 
 export async function markDownloadItemCancelled(
