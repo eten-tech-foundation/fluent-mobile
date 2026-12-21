@@ -41,8 +41,7 @@ export async function switchToDeviceAccount(
 }
 
 export type SignOutDeviceAccountResult =
-  | { kind: 'switched'; userId: string }
-  | { kind: 'signed_out' };
+  { kind: 'switched'; userId: string } | { kind: 'signed_out' };
 
 /**
  * Signs out the active device account (best-effort server sign-out), removes

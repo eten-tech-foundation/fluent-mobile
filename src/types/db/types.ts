@@ -369,12 +369,7 @@ export interface VerseRow {
  * membership is restored.
  */
 export type RecordingSyncStatus =
-  | 'pending'
-  | 'uploading'
-  | 'uploaded'
-  | 'failed'
-  | 'conflicted'
-  | 'held';
+  'pending' | 'uploading' | 'uploaded' | 'failed' | 'conflicted' | 'held';
 
 export type RecordingGranularity = 'verse' | 'pericope';
 
@@ -491,9 +486,7 @@ export const CHAPTER_ASSIGNMENT_STATUS = {
 } as const;
 
 export type ConnectivityProfile =
-  | 'usually_connected'
-  | 'sometimes_connected'
-  | 'rarely_connected';
+  'usually_connected' | 'sometimes_connected' | 'rarely_connected';
 
 export interface PericopeSet {
   id: number;

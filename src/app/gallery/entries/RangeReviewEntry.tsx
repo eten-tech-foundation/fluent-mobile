@@ -249,8 +249,8 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
     viewing === 'all'
       ? true
       : viewing === 'mine'
-      ? c.author === reviewer
-      : c.author === viewing,
+        ? c.author === reviewer
+        : c.author === viewing,
   );
   const others = REVIEWERS.filter(
     r => r !== reviewer && comments.some(c => c.author === r),
@@ -767,8 +767,8 @@ function Review({ timed, telugu }: { timed: boolean; telugu: boolean }) {
                               ? 'mine'
                               : 'all'
                             : v === r
-                            ? 'mine'
-                            : r,
+                              ? 'mine'
+                              : r,
                         )
                       }
                       hitSlop={(48 - CAPTION_AVATAR) / 2}

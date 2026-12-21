@@ -409,8 +409,7 @@ export async function getDownloadQueueSnapshot(
     [userId],
   );
   const counts = countResult.rows?.[0] as
-    | { total: number; completed: number }
-    | undefined;
+    { total: number; completed: number } | undefined;
   const totalCount = Number(counts?.total ?? 0);
   const completedCount = Number(counts?.completed ?? 0);
 

@@ -45,7 +45,7 @@ const makePassage = (
       ...over,
     },
     waitingToSend: waiting,
-  } as unknown as Ready);
+  }) as unknown as Ready;
 
 /** What the gate offers from `from`, with the passage Send label. */
 const sendable = (

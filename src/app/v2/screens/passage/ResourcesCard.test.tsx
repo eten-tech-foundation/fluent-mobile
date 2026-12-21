@@ -48,7 +48,7 @@ jest.mock('expo-image', () => {
       source?: { uri?: string } | string | number;
     }) => {
       React.useEffect(() => {
-        const url = typeof source === 'object' ? source?.uri ?? '' : '';
+        const url = typeof source === 'object' ? (source?.uri ?? '') : '';
         onLoad?.({
           cacheType: 'none',
           source: { url, width: 1, height: 1, mediaType: null },
