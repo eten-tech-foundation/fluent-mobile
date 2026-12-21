@@ -32,6 +32,7 @@ import { useReauthRequired } from '../../hooks/useReauthRequired';
 import { hrefs } from '../../navigation/hrefs';
 import { isComponentGalleryEnabled } from '../../config/componentGallery';
 import { useAuthSession } from '../../navigation/AuthSessionProvider';
+import { navigateToAddUserFromSettings } from '../../navigation/navigateToAddUserFromSettings';
 import { resetNavigationAfterAccountSwitch } from '../../navigation/resetNavigationAfterAccountSwitch';
 import { theme, iconSizes, listIconStrokeWidth } from '../../theme';
 import { logger } from '../../utils/logger';
@@ -65,7 +66,8 @@ export default function SettingsScreen() {
 
   const handleAddUser = useCallback(() => {
     if (atAccountLimit) return;
-    router.push(hrefs.addUser);
+    // Drawer Settings over (stack)/add-user leaves login buried (#863).
+    navigateToAddUserFromSettings(router);
   }, [router, atAccountLimit]);
 
   const performLogOut = async () => {
