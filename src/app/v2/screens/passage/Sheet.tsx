@@ -16,6 +16,7 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Gesture } from 'react-native-gesture-handler';
 import {
+  cancelAnimation,
   interpolate,
   LayoutAnimationConfig,
   useAnimatedStyle,
@@ -23,6 +24,7 @@ import {
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { NEXT_SPRING } from '../../../../components/ui/motion';
@@ -77,6 +79,7 @@ const PREVIEW_DELAY_MS = 600;
 /** How far the hero drags before a release opens or closes it. */
 const SNAP_AT = 0.35;
 const FLING = 500;
+type AnimationTarget = { id: number; open: boolean };
 
 /** One page now the FIA steps are hidden (Q11), so these stay off. */
 const NO_TURN = (label: string): KeyAction => ({
@@ -546,12 +549,37 @@ export function Sheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playAt, stepCurrent, loadState, showRecord, expanded]);
 
-  const settled = useCallback(() => {
-    haptics.press();
-    setAtRest(true);
-  }, [haptics]);
+  // A new open transition earns a tick; springing back to an already-open
+  // player only restores its resting layout. Ignore callbacks it supersedes.
+  const animation = useRef({ id: 0, open: false, tick: false });
+  const targetOnUI = useSharedValue<AnimationTarget>({ id: 0, open: false });
+  const heroDragStart = useSharedValue<AnimationTarget>({ id: 0, open: false });
+  const headerDragStart = useSharedValue<AnimationTarget>({
+    id: 0,
+    open: false,
+  });
+  const settled = useCallback(
+    (id: number) => {
+      const current = animation.current;
+      if (current.id !== id || !current.open) return;
+      if (current.tick) {
+        current.tick = false;
+        haptics.press();
+      }
+      setAtRest(true);
+    },
+    [haptics],
+  );
   const animateTo = useCallback(
     (open: boolean, velocity = 0) => {
+      const previous = animation.current;
+      const id = previous.id + 1;
+      animation.current = {
+        id,
+        open,
+        tick: open && (!previous.open || previous.tick),
+      };
+      targetOnUI.value = { id, open };
       setExpanded(open);
       if (open) setPlayerOpened(true);
       // Hundreds of phrases resizing with the script every frame is the
@@ -560,15 +588,22 @@ export function Sheet({
       // The hero previews the first verses, wherever the player was scrolled.
       if (!open) scriptRef.current?.scrollTo({ y: 0, animated: true });
       const target = open ? 1 : 0;
+      cancelAnimation(progress);
+      // A drag can reach 1 before the spring runs, skipping its callback.
+      if (open && Math.abs(progress.value - 1) < 0.01) {
+        progress.value = 1;
+        settled(id);
+        return;
+      }
       const done = (finished?: boolean) => {
         'worklet';
-        if (finished && open) scheduleOnRN(settled);
+        if (finished && open) scheduleOnRN(settled, id);
       };
       progress.value = reduceMotion
         ? withTiming(target, { duration: 0 }, done)
         : withSpring(target, { ...NEXT_SPRING, velocity }, done);
     },
-    [progress, reduceMotion, settled],
+    [progress, reduceMotion, settled, targetOnUI],
   );
   const open = useCallback(
     (record: boolean) => {
@@ -629,27 +664,46 @@ export function Sheet({
     return () => sub.remove();
   }, [expanded, focused, close, noteOpen]);
 
+  const beginDrag = (id: number) => {
+    if (animation.current.id === id) setAtRest(false);
+  };
+  const finishDrag = (id: number, open: boolean | null, velocity: number) => {
+    const current = animation.current;
+    // A newer command (such as Android Back) wins over a queued drag end.
+    if (current.id !== id) return;
+    animateTo(open ?? current.open, velocity);
+  };
+
   // The collapsed hero drags open; once open, only the header drags it
   // closed, so the script keeps its own scrolling.
-  const drag = (enabled: boolean) =>
+  const drag = (enabled: boolean, began: SharedValue<AnimationTarget>) =>
     Gesture.Pan()
       .enabled(enabled)
       .activeOffsetY([-12, 12])
       .onStart(() => {
-        scheduleOnRN(setAtRest, false);
+        const target = targetOnUI.value;
+        began.value = target;
+        scheduleOnRN(beginDrag, target.id);
       })
       .onUpdate(e => {
-        const start = expanded ? 1 : 0;
+        const start = began.value;
+        if (start.id !== targetOnUI.value.id) return;
         progress.value = Math.min(
           1,
-          Math.max(0, start - e.translationY / range),
+          Math.max(0, Number(start.open) - e.translationY / range),
         );
       })
-      .onEnd(e => {
-        const shouldOpen = expanded
+      .onEnd((e, success) => {
+        const start = began.value;
+        if (start.id !== targetOnUI.value.id) return;
+        if (!success) {
+          scheduleOnRN(finishDrag, start.id, null, 0);
+          return;
+        }
+        const shouldOpen = start.open
           ? progress.value > 1 - SNAP_AT && e.velocityY < FLING
           : progress.value > SNAP_AT || e.velocityY < -FLING;
-        scheduleOnRN(animateTo, shouldOpen, -e.velocityY / range);
+        scheduleOnRN(finishDrag, start.id, shouldOpen, -e.velocityY / range);
       });
 
   // Overlaps the materials fading out on the same cream, so the keys come
@@ -697,8 +751,8 @@ export function Sheet({
             scriptHeight: [preview, fullScript],
             actionsTop,
           }}
-          openGesture={drag(!expanded)}
-          closeGesture={drag(expanded && !capturing)}
+          openGesture={drag(!expanded, heroDragStart)}
+          closeGesture={drag(expanded && !capturing, headerDragStart)}
           scriptRef={scriptRef}
           onHeaderLayout={setHeader}
           onActionsLayout={setActions}

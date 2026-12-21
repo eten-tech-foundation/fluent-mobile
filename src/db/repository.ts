@@ -1419,13 +1419,14 @@ export async function getPendingRecordings(chapter?: {
          ELSE 0
        END AS activate,
        r.upload_intent_version AS upload_intent_version,
+       r.upload_error AS upload_error,
        bt.book_id AS book_id,
        bt.chapter_number AS chapter_number,
        ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id
      FROM recordings r
      JOIN bible_texts bt ON bt.id = r.bible_text_id
      WHERE IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
-       AND r.sync_status NOT IN ('uploaded', 'conflicted')
+       AND r.sync_status NOT IN ('uploaded', 'conflicted', 'held')
        AND r.bible_text_id > 0
        ${chapterFilter}
      ORDER BY bt.book_id, bt.chapter_number, r.bible_text_id`,
@@ -1484,6 +1485,10 @@ export async function getPendingRecordings(chapter?: {
       isSelected: Number(row.is_selected) === 1,
       activate: Number(row.activate) === 1,
       uploadIntentVersion: Number(row.upload_intent_version ?? 0),
+      uploadError:
+        row.upload_error === null || row.upload_error === undefined
+          ? null
+          : String(row.upload_error),
     };
   });
 }

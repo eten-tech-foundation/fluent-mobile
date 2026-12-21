@@ -1410,7 +1410,7 @@ function uploadablePendingWhere(userId: number | null): string {
       OR ${recordedByUserPredicate('r', userId)}
     )
     AND IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
-    AND r.sync_status NOT IN ('uploaded', 'conflicted')
+    AND r.sync_status NOT IN ('uploaded', 'conflicted', 'held')
     AND r.bible_text_id > 0
   `;
 }
