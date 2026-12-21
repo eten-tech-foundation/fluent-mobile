@@ -152,3 +152,86 @@ export function sameDraftAudioCoverage(
     left.endVerse === right.endVerse
   );
 }
+
+/**
+ * True when validated coverage carries all-null unhydrated bounds
+ * (e.g. pre-#455 API verse takes before anchor hydration).
+ */
+function isAllNullDraftAudioCoverage(
+  coverage: DraftAudioCoverage | null,
+): boolean {
+  if (coverage === null || !isValidInclusiveCoverage(coverage)) {
+    return false;
+  }
+  return (
+    coverage.startChapter === null &&
+    coverage.startVerse === null &&
+    coverage.endChapter === null &&
+    coverage.endVerse === null
+  );
+}
+
+/**
+ * True when validated coverage carries concrete numeric inclusive bounds
+ * rather than literal null or all-null unhydrated bounds.
+ */
+function hasConcreteDraftAudioCoverage(
+  coverage: DraftAudioCoverage | null,
+): boolean {
+  if (coverage === null || !isValidInclusiveCoverage(coverage)) {
+    return false;
+  }
+  return (
+    coverage.startChapter !== null &&
+    coverage.startVerse !== null &&
+    coverage.endChapter !== null &&
+    coverage.endVerse !== null
+  );
+}
+
+/**
+ * True when a unit lacks concrete coverage geometry (literal null or
+ * all-null unhydrated bounds) and is eligible for bounded enrichment.
+ */
+export function needsDraftAudioCoverageEnrichment(
+  coverage: DraftAudioCoverage | null,
+): boolean {
+  return coverage === null || isAllNullDraftAudioCoverage(coverage);
+}
+
+/**
+ * True when `incoming` may additively enrich `current`:
+ * - literal null -> any valid non-null coverage
+ * - all-null -> concrete coverage with identical granularity
+ * Never overwrites concrete bounds or interchanges granularity.
+ */
+export function canEnrichDraftAudioCoverage(
+  current: DraftAudioCoverage | null,
+  incoming: DraftAudioCoverage | null,
+): boolean {
+  if (incoming === null || !isValidInclusiveCoverage(incoming)) {
+    return false;
+  }
+  if (current === null) {
+    return true;
+  }
+  return (
+    isAllNullDraftAudioCoverage(current) &&
+    hasConcreteDraftAudioCoverage(incoming) &&
+    current.granularity === incoming.granularity
+  );
+}
+
+/**
+ * True when `incoming` matches `current` for freshness validation:
+ * either exact equality or a valid bounded additive enrichment.
+ */
+export function isCompatibleDraftAudioCoverage(
+  current: DraftAudioCoverage | null,
+  incoming: DraftAudioCoverage | null,
+): boolean {
+  return (
+    sameDraftAudioCoverage(current, incoming) ||
+    canEnrichDraftAudioCoverage(current, incoming)
+  );
+}

@@ -154,6 +154,14 @@ const pericopeCoverage = {
   endVerse: 4,
 };
 
+const allNullVerse = {
+  granularity: 'verse' as const,
+  startChapter: null,
+  startVerse: null,
+  endChapter: null,
+  endVerse: null,
+};
+
 const audioResourceId = draftAudioResourceId(9, 3401, 10, 'abc123hash');
 
 describe('startDraftDownload', () => {
@@ -698,34 +706,6 @@ describe('startDraftDownload', () => {
       });
     }
 
-    function mergeUnitsAdditive(
-      currentUnits: DraftDownloadManifestUnit[],
-      incomingUnits: DraftDownloadManifestUnit[],
-    ): DraftDownloadManifestUnit[] | null {
-      if (currentUnits.length !== incomingUnits.length) return null;
-      const merged: DraftDownloadManifestUnit[] = [];
-      for (let i = 0; i < currentUnits.length; i += 1) {
-        const curr = currentUnits[i];
-        const inc = incomingUnits[i];
-        if (
-          curr.bibleTextId !== inc.bibleTextId ||
-          curr.verseNumber !== inc.verseNumber ||
-          curr.activeTakeId !== inc.activeTakeId ||
-          curr.contentHash !== inc.contentHash ||
-          curr.conflictStatus !== inc.conflictStatus ||
-          curr.resourceId !== inc.resourceId
-        ) {
-          return null;
-        }
-        merged.push(
-          curr.coverage === null && inc.coverage !== null
-            ? { ...curr, coverage: inc.coverage }
-            : curr,
-        );
-      }
-      return merged;
-    }
-
     async function completeDownload(): Promise<void> {
       await startDraftDownload(request);
       current = mockWriteManifest.mock.calls[0][0];
@@ -765,16 +745,10 @@ describe('startDraftDownload', () => {
           ) {
             return null;
           }
-          let nextUnits = current.units;
-          if (enrichedUnits !== null) {
-            const merged = mergeUnitsAdditive(current.units, enrichedUnits);
-            if (merged === null) return null;
-            nextUnits = merged;
-          }
           if (options?.shouldWrite && !options.shouldWrite()) return null;
           current = {
             ...current,
-            units: nextUnits,
+            units: enrichedUnits ?? current.units,
             coverageEnrichmentChecked: true,
           };
           return 'file:///manifest.json';
@@ -799,19 +773,14 @@ describe('startDraftDownload', () => {
           ) {
             return null;
           }
-          let nextUnits = current.units;
-          if (
-            settlement.status === 'confirmed' &&
-            settlement.units !== undefined
-          ) {
-            const merged = mergeUnitsAdditive(current.units, settlement.units);
-            if (merged === null) return null;
-            nextUnits = merged;
-          }
           if (options?.shouldWrite && !options.shouldWrite()) return null;
           current = {
             ...current,
-            units: nextUnits,
+            units:
+              settlement.status === 'confirmed' &&
+              settlement.units !== undefined
+                ? settlement.units
+                : current.units,
             audioValidation: settlement.status,
             ...(settlement.status === 'confirmed'
               ? { coverageEnrichmentChecked: true }
@@ -1451,6 +1420,226 @@ describe('startDraftDownload', () => {
       expect(current?.units[0]?.contentHash).toBe('replaced-hash');
       expect(current?.units[0]?.coverage).toBeNull();
       expect(current?.coverageEnrichmentChecked).toBeUndefined();
+    });
+
+    it('confirms and enriches a pending pre-hydration all-null verse snapshot when server hydrates identical take', async () => {
+      mockGetChapterVerseAudio.mockResolvedValueOnce({
+        items: [
+          {
+            id: 9,
+            projectUnitId: 12,
+            bibleTextId: 3401,
+            uploadedBy: 3,
+            contentType: 'audio/mp4',
+            sizeBytes: 4096,
+            durationSeconds: 12.5,
+            versionToken: 2,
+            conflictStatus: 'conflict',
+            activeTakeId: 10,
+            ...allNullVerse,
+            takes: [{ ...take, ...allNullVerse }],
+            verseNumber: 1,
+            downloadUrl: 'https://example.test/top',
+            createdAt: '2026-07-15T00:00:00.000Z',
+            updatedAt: '2026-07-15T00:00:00.000Z',
+          },
+        ],
+        hasConflict: true,
+      });
+      await completeDownload();
+      expect(current?.units[0]?.coverage).toEqual(allNullVerse);
+      mockEnqueue.mockClear();
+      mockWorkerStart.mockClear();
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      // Deployed API b21fb6c4 hydrates the same take without changing id/hash.
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [take],
+        })),
+      });
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+
+      const hydratedVerse = {
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+      };
+      expect(mockSettleValidation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          units: [expect.objectContaining({ coverage: allNullVerse })],
+        }),
+        {
+          status: 'confirmed',
+          units: [expect.objectContaining({ coverage: hydratedVerse })],
+        },
+        expect.objectContaining({ shouldWrite: expect.any(Function) }),
+      );
+      expect(current?.audioValidation).toBe('confirmed');
+      expect(current?.coverageEnrichmentChecked).toBe(true);
+      expect(current?.units[0]?.coverage).toEqual(hydratedVerse);
+      expect(mockEnqueue).not.toHaveBeenCalled();
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+      const bundle = await getDraftChapterLocalBundle(request);
+      expect(bundle.units[0]?.localPlaybackUri).toBe('file:///a');
+      expect(bundle.units[0]?.coverage).toEqual(hydratedVerse);
+    });
+
+    it('marks pending all-null verse snapshot stale on different-granularity hydration', async () => {
+      await completeDownload();
+      current = {
+        ...current!,
+        units: current!.units.map(unit => ({
+          ...unit,
+          coverage: allNullVerse,
+        })),
+      };
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [{ ...take, ...pericopeCoverage }],
+        })),
+      });
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(mockSettleValidation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          units: [expect.objectContaining({ coverage: allNullVerse })],
+        }),
+        { status: 'stale' },
+        expect.objectContaining({ shouldWrite: expect.any(Function) }),
+      );
+      expect(current?.audioValidation).toBe('stale');
+      expect(
+        (await getDraftChapterLocalBundle(request)).units[0]?.localPlaybackUri,
+      ).toBeNull();
+    });
+
+    it('marks pending snapshot stale on known-bound mismatch with same granularity', async () => {
+      await completeDownload();
+      current = {
+        ...current!,
+        units: current!.units.map(unit => ({
+          ...unit,
+          coverage: pericopeCoverage,
+        })),
+      };
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [{ ...take, ...pericopeCoverage, endVerse: 5 }],
+        })),
+      });
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(mockSettleValidation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          units: [expect.objectContaining({ coverage: pericopeCoverage })],
+        }),
+        { status: 'stale' },
+        expect.objectContaining({ shouldWrite: expect.any(Function) }),
+      );
+      expect(current?.audioValidation).toBe('stale');
+      expect(
+        (await getDraftChapterLocalBundle(request)).units[0]?.localPlaybackUri,
+      ).toBeNull();
+    });
+
+    it('enriches confirmed pre-hydration all-null manifest once without re-downloading audio', async () => {
+      await completeDownload();
+      current = {
+        ...current!,
+        audioValidation: 'confirmed',
+        coverageEnrichmentChecked: undefined,
+        units: current!.units.map(unit => ({
+          ...unit,
+          coverage: allNullVerse,
+        })),
+      };
+      mockEnqueue.mockClear();
+      mockWorkerStart.mockClear();
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue(startListing);
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+
+      const hydratedVerse = {
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+      };
+      expect(mockGetChapterVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockEnrichManifest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          units: [expect.objectContaining({ coverage: allNullVerse })],
+        }),
+        [expect.objectContaining({ coverage: hydratedVerse })],
+        expect.objectContaining({ shouldWrite: expect.any(Function) }),
+      );
+      expect(mockEnqueue).not.toHaveBeenCalled();
+      expect(mockWorkerStart).not.toHaveBeenCalled();
+      expect(current?.audioValidation).toBe('confirmed');
+      expect(current?.coverageEnrichmentChecked).toBe(true);
+      expect(current?.units[0]?.coverage).toEqual(hydratedVerse);
+
+      // Second read does not re-fetch once bounded marker is set.
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(mockGetChapterVerseAudio).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps confirmed pre-hydration all-null manifest playable and bounded on granularity mismatch', async () => {
+      await completeDownload();
+      current = {
+        ...current!,
+        audioValidation: 'confirmed',
+        coverageEnrichmentChecked: undefined,
+        units: current!.units.map(unit => ({
+          ...unit,
+          coverage: allNullVerse,
+        })),
+      };
+      mockTransportSnapshot.mockResolvedValue(wifi);
+      mockGetChapterVerseAudio.mockResolvedValue({
+        ...startListing,
+        items: startListing.items.map(item => ({
+          ...item,
+          takes: [{ ...take, ...pericopeCoverage }],
+        })),
+      });
+
+      await getDraftDownloadState(request);
+      await awaitDraftFreshnessChecksForTests();
+      expect(mockGetChapterVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockEnrichManifest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          units: [expect.objectContaining({ coverage: allNullVerse })],
+        }),
+        null,
+        expect.objectContaining({ shouldWrite: expect.any(Function) }),
+      );
+      expect(current?.audioValidation).toBe('confirmed');
+      expect(current?.coverageEnrichmentChecked).toBe(true);
+      expect(current?.units[0]?.coverage).toEqual(allNullVerse);
+      const bundle = await getDraftChapterLocalBundle(request);
+      expect(bundle.units[0]?.localPlaybackUri).toBe('file:///a');
+      expect(bundle.units[0]?.coverage).toEqual(allNullVerse);
+      await awaitDraftFreshnessChecksForTests();
+      expect(mockGetChapterVerseAudio).toHaveBeenCalledTimes(1);
     });
   });
 

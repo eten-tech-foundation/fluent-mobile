@@ -793,4 +793,74 @@ describe('draftDownloadManifest identity scoping', () => {
       expect(await readDraftDownloadManifest(manifest)).toEqual(tombstone);
     },
   );
+
+  it('enriches all-null pre-hydration coverage for identical granularity without interchanging granularity or overwriting real bounds', async () => {
+    const allNullVerse = {
+      granularity: 'verse' as const,
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    };
+    const hydratedVerse = {
+      granularity: 'verse' as const,
+      startChapter: 1,
+      startVerse: 1,
+      endChapter: 1,
+      endVerse: 1,
+    };
+    const concretePericope = {
+      granularity: 'pericope' as const,
+      startChapter: 1,
+      startVerse: 1,
+      endChapter: 1,
+      endVerse: 4,
+    };
+
+    const pendingPreHydration: DraftDownloadManifest = {
+      ...makeGuardedManifest('pending'),
+      units: [
+        {
+          ...makeGuardedManifest('pending').units[0],
+          coverage: allNullVerse,
+        },
+      ],
+    };
+    await writeDraftDownloadManifest(pendingPreHydration, { newSession: true });
+    await expect(
+      settleDraftDownloadValidation(pendingPreHydration, {
+        status: 'confirmed',
+        units: [{ ...pendingPreHydration.units[0], coverage: hydratedVerse }],
+      }),
+    ).resolves.not.toBeNull();
+    expect(
+      (await readDraftDownloadManifest(pendingPreHydration))?.units[0]
+        ?.coverage,
+    ).toEqual(hydratedVerse);
+
+    const confirmedPreHydration: DraftDownloadManifest = {
+      ...makeGuardedManifest('confirmed'),
+      audioValidationId: 'v2',
+      units: [
+        {
+          ...makeGuardedManifest('confirmed').units[0],
+          coverage: allNullVerse,
+        },
+      ],
+    };
+    await writeDraftDownloadManifest(confirmedPreHydration, {
+      newSession: true,
+    });
+    // Different-granularity incoming unit must not overwrite all-null verse.
+    await expect(
+      enrichConfirmedDraftDownloadManifest(confirmedPreHydration, [
+        { ...confirmedPreHydration.units[0], coverage: concretePericope },
+      ]),
+    ).resolves.not.toBeNull();
+    const afterMismatch = await readDraftDownloadManifest(
+      confirmedPreHydration,
+    );
+    expect(afterMismatch?.coverageEnrichmentChecked).toBe(true);
+    expect(afterMismatch?.units[0]?.coverage).toEqual(allNullVerse);
+  });
 });

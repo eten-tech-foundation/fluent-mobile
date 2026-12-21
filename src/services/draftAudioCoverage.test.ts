@@ -1,6 +1,9 @@
 import {
+  canEnrichDraftAudioCoverage,
   coverageFromTake,
+  isCompatibleDraftAudioCoverage,
   isValidInclusiveCoverage,
+  needsDraftAudioCoverageEnrichment,
   normalizePersistedCoverage,
   sameDraftAudioCoverage,
 } from './draftAudioCoverage';
@@ -315,5 +318,94 @@ describe('draftAudioCoverage', () => {
     expect(sameDraftAudioCoverage(pericope, { ...pericope, endVerse: 5 })).toBe(
       false,
     );
+  });
+
+  it('distinguishes all-null coverage from concrete geometry and bounds additive enrichment', () => {
+    const allNullVerse = {
+      granularity: 'verse' as const,
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    };
+    const allNullPericope = {
+      granularity: 'pericope' as const,
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    };
+    const concreteVerse = {
+      granularity: 'verse' as const,
+      startChapter: 1,
+      startVerse: 3,
+      endChapter: 1,
+      endVerse: 3,
+    };
+    const concretePericope = {
+      granularity: 'pericope' as const,
+      startChapter: 1,
+      startVerse: 3,
+      endChapter: 2,
+      endVerse: 4,
+    };
+
+    expect(needsDraftAudioCoverageEnrichment(null)).toBe(true);
+    expect(needsDraftAudioCoverageEnrichment(allNullVerse)).toBe(true);
+    expect(needsDraftAudioCoverageEnrichment(allNullPericope)).toBe(true);
+    expect(needsDraftAudioCoverageEnrichment(concreteVerse)).toBe(false);
+    expect(needsDraftAudioCoverageEnrichment(concretePericope)).toBe(false);
+
+    // Literal null retains existing additive behavior.
+    expect(canEnrichDraftAudioCoverage(null, null)).toBe(false);
+    expect(isCompatibleDraftAudioCoverage(null, null)).toBe(true);
+    expect(canEnrichDraftAudioCoverage(null, allNullVerse)).toBe(true);
+    expect(canEnrichDraftAudioCoverage(null, concretePericope)).toBe(true);
+    expect(isCompatibleDraftAudioCoverage(null, concretePericope)).toBe(true);
+
+    // All-null enriches only to concrete bounds with identical granularity.
+    expect(canEnrichDraftAudioCoverage(allNullVerse, concreteVerse)).toBe(true);
+    expect(isCompatibleDraftAudioCoverage(allNullVerse, concreteVerse)).toBe(
+      true,
+    );
+    expect(canEnrichDraftAudioCoverage(allNullVerse, allNullVerse)).toBe(false);
+    expect(isCompatibleDraftAudioCoverage(allNullVerse, allNullVerse)).toBe(
+      true,
+    );
+    expect(canEnrichDraftAudioCoverage(allNullVerse, concretePericope)).toBe(
+      false,
+    );
+    expect(isCompatibleDraftAudioCoverage(allNullVerse, concretePericope)).toBe(
+      false,
+    );
+    expect(canEnrichDraftAudioCoverage(allNullVerse, allNullPericope)).toBe(
+      false,
+    );
+    expect(isCompatibleDraftAudioCoverage(allNullVerse, allNullPericope)).toBe(
+      false,
+    );
+    expect(canEnrichDraftAudioCoverage(allNullVerse, null)).toBe(false);
+    expect(isCompatibleDraftAudioCoverage(allNullVerse, null)).toBe(false);
+
+    // Real geometry is never overwritten or relaxed.
+    expect(canEnrichDraftAudioCoverage(concreteVerse, concreteVerse)).toBe(
+      false,
+    );
+    expect(isCompatibleDraftAudioCoverage(concreteVerse, concreteVerse)).toBe(
+      true,
+    );
+    expect(
+      isCompatibleDraftAudioCoverage(concretePericope, {
+        ...concretePericope,
+        endVerse: 5,
+      }),
+    ).toBe(false);
+    expect(canEnrichDraftAudioCoverage(concreteVerse, allNullVerse)).toBe(
+      false,
+    );
+    expect(isCompatibleDraftAudioCoverage(concreteVerse, allNullVerse)).toBe(
+      false,
+    );
+    expect(isCompatibleDraftAudioCoverage(concreteVerse, null)).toBe(false);
   });
 });

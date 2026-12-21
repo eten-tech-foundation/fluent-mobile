@@ -23,7 +23,11 @@ import {
   contentTypeToAudioExt,
   resolveActiveTakeDownload,
 } from './draftAudioActiveTake';
-import { sameDraftAudioCoverage } from './draftAudioCoverage';
+import {
+  canEnrichDraftAudioCoverage,
+  isCompatibleDraftAudioCoverage,
+  needsDraftAudioCoverageEnrichment,
+} from './draftAudioCoverage';
 import { filterChapterVerseAudioListItems } from './verseAudioContract';
 import {
   DRAFT_DOWNLOAD_RESOURCE_NAME,
@@ -294,7 +298,9 @@ function needsConfirmedCoverageEnrichment(
   return (
     manifest.audioValidation === 'confirmed' &&
     !manifest.coverageEnrichmentChecked &&
-    manifest.units.some(unit => unit.coverage === null)
+    manifest.units.some(unit =>
+      needsDraftAudioCoverageEnrichment(unit.coverage),
+    )
   );
 }
 
@@ -389,15 +395,14 @@ function revalidateCompletedDraft(
                 item.take.id === unit.activeTakeId &&
                 item.take.contentHash === unit.contentHash &&
                 item.conflictStatus === unit.conflictStatus &&
-                (unit.coverage === null ||
-                  sameDraftAudioCoverage(item.coverage, unit.coverage)),
+                isCompatibleDraftAudioCoverage(unit.coverage, item.coverage),
             );
             if (!matched) {
               allMatched = false;
               break;
             }
             matchedUnits.push(
-              unit.coverage === null && matched.coverage !== null
+              canEnrichDraftAudioCoverage(unit.coverage, matched.coverage)
                 ? { ...unit, coverage: matched.coverage }
                 : unit,
             );

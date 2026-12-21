@@ -5,7 +5,10 @@ import type {
   DraftDownloadRole,
 } from '../types/draftDownload/types';
 import { ensureDownloadsDir, fileExists } from './downloadStorage';
-import { normalizePersistedCoverage } from './draftAudioCoverage';
+import {
+  canEnrichDraftAudioCoverage,
+  normalizePersistedCoverage,
+} from './draftAudioCoverage';
 
 export type DraftDownloadManifestUnit = {
   bibleTextId: number;
@@ -172,7 +175,7 @@ function mergeEnrichedUnits(
       incomingUnit.coverage,
     );
     merged.push(
-      currentUnit.coverage === null && normalizedIncoming !== null
+      canEnrichDraftAudioCoverage(currentUnit.coverage, normalizedIncoming)
         ? { ...currentUnit, coverage: normalizedIncoming }
         : currentUnit,
     );
