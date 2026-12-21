@@ -113,7 +113,7 @@ describe('resolveActiveTakeDownload', () => {
     });
   });
 
-  it('rejects reversed or partial-null coverage on the exact active take', () => {
+  it('rejects reversed, partial-null, and multi-verse/chapter verse-only coverage on the exact active take', () => {
     expect(() =>
       resolveActiveTakeDownload({
         ...base,
@@ -146,6 +146,84 @@ describe('resolveActiveTakeDownload', () => {
         ],
       }),
     ).toThrow(/invalid inclusive coverage/);
+    expect(() =>
+      resolveActiveTakeDownload({
+        ...base,
+        activeTakeId: 10,
+        takes: [
+          {
+            ...take(10),
+            granularity: 'verse',
+            startChapter: 1,
+            startVerse: 3,
+            endChapter: 1,
+            endVerse: 4,
+          },
+        ],
+      }),
+    ).toThrow(/invalid inclusive coverage/);
+    expect(() =>
+      resolveActiveTakeDownload({
+        ...base,
+        activeTakeId: 10,
+        takes: [
+          {
+            ...take(10),
+            granularity: 'verse',
+            startChapter: 1,
+            startVerse: 3,
+            endChapter: 2,
+            endVerse: 3,
+          },
+        ],
+      }),
+    ).toThrow(/invalid inclusive coverage/);
+  });
+
+  it('preserves valid cross-chapter pericope and all-null wire coverage on the exact active take', () => {
+    const pericope = resolveActiveTakeDownload({
+      ...base,
+      activeTakeId: 10,
+      takes: [
+        {
+          ...take(10),
+          granularity: 'pericope',
+          startChapter: 1,
+          startVerse: 12,
+          endChapter: 2,
+          endVerse: 3,
+        },
+      ],
+    });
+    expect(pericope.coverage).toEqual({
+      granularity: 'pericope',
+      startChapter: 1,
+      startVerse: 12,
+      endChapter: 2,
+      endVerse: 3,
+    });
+
+    const allNull = resolveActiveTakeDownload({
+      ...base,
+      activeTakeId: 10,
+      takes: [
+        {
+          ...take(10),
+          granularity: 'verse',
+          startChapter: null,
+          startVerse: null,
+          endChapter: null,
+          endVerse: null,
+        },
+      ],
+    });
+    expect(allNull.coverage).toEqual({
+      granularity: 'verse',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    });
   });
 
   it('maps content types to file extensions', () => {

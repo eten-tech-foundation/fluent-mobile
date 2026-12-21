@@ -60,6 +60,12 @@ export type VerseAudioConflictStatus = 'clean' | 'conflict' | 'resolved';
  */
 export type VerseAudioGranularity = 'verse' | 'pericope';
 
+export function isVerseAudioGranularity(
+  value: unknown,
+): value is VerseAudioGranularity {
+  return value === 'verse' || value === 'pericope';
+}
+
 export interface VerseAudioTakeResponse {
   id: number;
   uploadedBy: number;

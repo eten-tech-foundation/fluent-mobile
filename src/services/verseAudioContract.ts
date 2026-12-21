@@ -1,5 +1,6 @@
 import { isApiError } from '../types/api/errors';
 import {
+  isVerseAudioGranularity,
   verseAudioBlobKey,
   type VerseAudioConflictStatus,
   type VerseAudioGranularity,
@@ -164,10 +165,6 @@ function isConflictStatus(value: unknown): value is VerseAudioConflictStatus {
   return value === 'clean' || value === 'conflict' || value === 'resolved';
 }
 
-function isGranularity(value: unknown): value is VerseAudioGranularity {
-  return value === 'verse' || value === 'pericope';
-}
-
 function isNullablePositiveInt(value: unknown): value is number | null {
   if (value === null) return true;
   return isFiniteNumber(value) && Number.isInteger(value) && value > 0;
@@ -217,7 +214,7 @@ function parseOptionalCoverage(
     return {};
   }
 
-  if (!isGranularity(body.granularity)) {
+  if (!isVerseAudioGranularity(body.granularity)) {
     throw createApiError(
       500,
       `Malformed verse audio response: ${label} invalid granularity`,

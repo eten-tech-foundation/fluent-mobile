@@ -34,8 +34,10 @@ import {
   isDraftChapterResourceId,
 } from './draftDownloadIds';
 import {
+  enrichConfirmedDraftDownloadManifest,
   readDraftDownloadManifest,
   runDraftDownloadPublication,
+  settleDraftDownloadValidation,
   writeDraftDownloadManifest,
   type DraftDownloadManifest,
   type DraftManifestIdentity,
@@ -286,23 +288,54 @@ function validationRetryDelayMs(failures: number): number {
   );
 }
 
+function needsConfirmedCoverageEnrichment(
+  manifest: DraftDownloadManifest,
+): boolean {
+  return (
+    manifest.audioValidation === 'confirmed' &&
+    !manifest.coverageEnrichmentChecked &&
+    manifest.units.some(unit => unit.coverage === null)
+  );
+}
+
+async function allLocalAudioFilesExist(
+  units: DraftDownloadManifest['units'],
+  items: DownloadQueueItem[],
+): Promise<boolean> {
+  const byResource = new Map(
+    items.map(item => [item.resourceId ?? item.id, item]),
+  );
+  for (const unit of units) {
+    const row = byResource.get(unit.resourceId);
+    if (
+      row?.status !== 'completed' ||
+      !row.localFilePath ||
+      !(await fileExists(row.localFilePath))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * One uncached listing per new completed bundle, never one listing per file.
  * Starts in the background: readers never wait on the network, and a pending
  * snapshot stays playable until the listing settles it as confirmed or stale.
+ * Older confirmed pre-coverage manifests also get one bounded metadata-only
+ * enrichment pass without re-downloading audio.
  */
 function revalidateCompletedDraft(
   manifest: DraftDownloadManifest | null,
   items: DownloadQueueItem[],
 ): void {
+  if (!manifest || manifest.purged) return;
   // Missing `audioValidation` is an older snapshot: check it once, same as pending.
-  if (
-    !manifest ||
-    manifest.purged ||
-    (manifest.audioValidation !== 'pending' &&
-      manifest.audioValidation !== undefined)
-  )
-    return;
+  const isPendingValidation =
+    manifest.audioValidation === 'pending' ||
+    manifest.audioValidation === undefined;
+  const isConfirmedEnrichment = needsConfirmedCoverageEnrichment(manifest);
+  if (!isPendingValidation && !isConfirmedEnrichment) return;
   if (deriveStatus(items, manifest, manifest.role) !== 'ready') return;
   const key = sessionKeyOf(manifest);
   if (validationFlights.has(key)) return;
@@ -314,6 +347,11 @@ function revalidateCompletedDraft(
   const captured = manifest;
   const flight = (async () => {
     validationAttemptedAt.set(key, Date.now());
+    if (isConfirmedEnrichment) {
+      if (!(await allLocalAudioFilesExist(captured.units, items))) {
+        return;
+      }
+    }
     const transport = await getTransferTransportSnapshot();
     if (
       transportAllowsTransfer(
@@ -372,12 +410,24 @@ function revalidateCompletedDraft(
       } catch {
         // A newly unresolved active take is a changed chapter, not readiness.
       }
-      const written = await writeDraftDownloadManifest(
-        {
-          ...captured,
-          units: matches ? nextUnits : captured.units,
-          audioValidation: matches ? 'confirmed' : 'stale',
-        },
+      if (isConfirmedEnrichment) {
+        if (!(await allLocalAudioFilesExist(captured.units, items))) {
+          return;
+        }
+        const written = await enrichConfirmedDraftDownloadManifest(
+          captured,
+          matches ? nextUnits : null,
+          { shouldWrite: () => isActiveRequestAccount(captured.userId) },
+        );
+        validationFailures.delete(key);
+        if (written) emitDownloadQueueChanged();
+        return;
+      }
+      const written = await settleDraftDownloadValidation(
+        captured,
+        matches
+          ? { status: 'confirmed', units: nextUnits }
+          : { status: 'stale' },
         { shouldWrite: () => isActiveRequestAccount(captured.userId) },
       );
       validationFailures.delete(key);

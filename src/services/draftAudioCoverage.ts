@@ -1,12 +1,8 @@
-import type { VerseAudioTakeResponse } from '../types/api/verseAudio';
-import type {
-  DraftAudioCoverage,
-  DraftAudioGranularity,
-} from '../types/draftDownload/types';
-
-function isGranularity(value: unknown): value is DraftAudioGranularity {
-  return value === 'verse' || value === 'pericope';
-}
+import {
+  isVerseAudioGranularity,
+  type VerseAudioTakeResponse,
+} from '../types/api/verseAudio';
+import type { DraftAudioCoverage } from '../types/draftDownload/types';
 
 function isNullablePositiveInt(value: unknown): value is number | null {
   if (value === null) return true;
@@ -19,9 +15,28 @@ function isNullablePositiveInt(value: unknown): value is number | null {
 }
 
 /**
- * Extract coverage from an exact matched take.
- * Returns null when any coverage key is absent (older or partial payload).
- * Never invents null bounds for missing keys.
+ * True when all five API455+ coverage keys are present on a take.
+ * Distinguishes older/partial payloads (missing keys) from invalid coverage.
+ */
+export function hasCompleteCoverageFields(
+  take: Pick<
+    VerseAudioTakeResponse,
+    'granularity' | 'startChapter' | 'startVerse' | 'endChapter' | 'endVerse'
+  >,
+): boolean {
+  return (
+    take.granularity !== undefined &&
+    take.startChapter !== undefined &&
+    take.startVerse !== undefined &&
+    take.endChapter !== undefined &&
+    take.endVerse !== undefined
+  );
+}
+
+/**
+ * Extract and validate coverage from an exact matched take.
+ * Returns null when any coverage key is absent (older or partial payload)
+ * or when coverage geometry is invalid. Never invents null bounds.
  */
 export function coverageFromTake(
   take: Pick<
@@ -29,35 +44,32 @@ export function coverageFromTake(
     'granularity' | 'startChapter' | 'startVerse' | 'endChapter' | 'endVerse'
   >,
 ): DraftAudioCoverage | null {
-  if (
-    take.granularity === undefined ||
-    take.startChapter === undefined ||
-    take.startVerse === undefined ||
-    take.endChapter === undefined ||
-    take.endVerse === undefined
-  ) {
+  if (!hasCompleteCoverageFields(take)) {
     return null;
   }
-  if (!isGranularity(take.granularity)) {
+  if (!isVerseAudioGranularity(take.granularity)) {
     return null;
   }
-  return {
+  const candidate: DraftAudioCoverage = {
     granularity: take.granularity,
-    startChapter: take.startChapter,
-    startVerse: take.startVerse,
-    endChapter: take.endChapter,
-    endVerse: take.endVerse,
+    startChapter: take.startChapter as number | null,
+    startVerse: take.startVerse as number | null,
+    endChapter: take.endChapter as number | null,
+    endVerse: take.endVerse as number | null,
   };
+  return isValidInclusiveCoverage(candidate) ? candidate : null;
 }
 
 /**
  * Inclusive coverage ordering when all four bounds are finite positive ints.
+ * Verse granularity requires single-verse geometry (start === end); pericope
+ * allows same-chapter or cross-chapter inclusive ranges.
  * All-null bounds are allowed (unhydrated / passthrough) and skip geometric checks.
  */
 export function isValidInclusiveCoverage(
   coverage: DraftAudioCoverage,
 ): boolean {
-  if (!isGranularity(coverage.granularity)) {
+  if (!isVerseAudioGranularity(coverage.granularity)) {
     return false;
   }
   const bounds = [
@@ -86,6 +98,12 @@ export function isValidInclusiveCoverage(
   if (startChapter === endChapter && startVerse > endVerse) {
     return false;
   }
+  if (
+    coverage.granularity === 'verse' &&
+    (startChapter !== endChapter || startVerse !== endVerse)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -101,7 +119,7 @@ export function normalizePersistedCoverage(
   }
   const raw = value as Record<string, unknown>;
   if (
-    !isGranularity(raw.granularity) ||
+    !isVerseAudioGranularity(raw.granularity) ||
     !isNullablePositiveInt(raw.startChapter) ||
     !isNullablePositiveInt(raw.startVerse) ||
     !isNullablePositiveInt(raw.endChapter) ||

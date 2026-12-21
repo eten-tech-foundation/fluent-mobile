@@ -6,7 +6,7 @@ import type { DraftAudioCoverage } from '../types/draftDownload/types';
 import { createApiError } from './apiError';
 import {
   coverageFromTake,
-  isValidInclusiveCoverage,
+  hasCompleteCoverageFields,
 } from './draftAudioCoverage';
 
 export type ResolvedActiveTake = {
@@ -53,7 +53,7 @@ export function resolveActiveTakeDownload(
   }
 
   const coverage = coverageFromTake(take);
-  if (coverage !== null && !isValidInclusiveCoverage(coverage)) {
+  if (hasCompleteCoverageFields(take) && coverage === null) {
     throw createApiError(
       500,
       `Verse audio unit ${item.id}: active take ${take.id} has invalid inclusive coverage`,

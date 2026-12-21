@@ -23,7 +23,22 @@ describe('draftAudioCoverage', () => {
     ).toBeNull();
   });
 
-  it('reads exact take coverage without inventing bounds', () => {
+  it('reads exact take coverage without inventing bounds and rejects invalid geometry', () => {
+    expect(
+      coverageFromTake({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 1,
+        endVerse: 3,
+      }),
+    ).toEqual({
+      granularity: 'verse',
+      startChapter: 1,
+      startVerse: 3,
+      endChapter: 1,
+      endVerse: 3,
+    });
     expect(
       coverageFromTake({
         granularity: 'pericope',
@@ -39,6 +54,50 @@ describe('draftAudioCoverage', () => {
       endChapter: 2,
       endVerse: 4,
     });
+    expect(
+      coverageFromTake({
+        granularity: 'verse',
+        startChapter: null,
+        startVerse: null,
+        endChapter: null,
+        endVerse: null,
+      }),
+    ).toEqual({
+      granularity: 'verse',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    });
+    // Multi-verse and multi-chapter verse-only geometry rejected at boundary.
+    expect(
+      coverageFromTake({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 1,
+        endVerse: 4,
+      }),
+    ).toBeNull();
+    expect(
+      coverageFromTake({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 2,
+        endVerse: 3,
+      }),
+    ).toBeNull();
+    // Reversed pericope rejected at boundary.
+    expect(
+      coverageFromTake({
+        granularity: 'pericope',
+        startChapter: 2,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 5,
+      }),
+    ).toBeNull();
   });
 
   it('validates inclusive coverage ordering and rejects malformed/partial/reversed bounds', () => {
@@ -123,6 +182,34 @@ describe('draftAudioCoverage', () => {
         endVerse: 1,
       }),
     ).toBe(false);
+    // Reject multi-verse and multi-chapter verse-only geometry.
+    expect(
+      isValidInclusiveCoverage({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 1,
+        endVerse: 4,
+      }),
+    ).toBe(false);
+    expect(
+      isValidInclusiveCoverage({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 2,
+        endVerse: 3,
+      }),
+    ).toBe(false);
+    expect(
+      isValidInclusiveCoverage({
+        granularity: 'pericope',
+        startChapter: null,
+        startVerse: null,
+        endChapter: null,
+        endVerse: null,
+      }),
+    ).toBe(true);
   });
 
   it('normalizes persisted manifest coverage and drops malformed/reversed values', () => {
@@ -133,7 +220,23 @@ describe('draftAudioCoverage', () => {
       endChapter: 2,
       endVerse: 4,
     };
+    const validVerse = {
+      granularity: 'verse' as const,
+      startChapter: 1,
+      startVerse: 3,
+      endChapter: 1,
+      endVerse: 3,
+    };
+    const allNullVerse = {
+      granularity: 'verse' as const,
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    };
     expect(normalizePersistedCoverage(valid)).toEqual(valid);
+    expect(normalizePersistedCoverage(validVerse)).toEqual(validVerse);
+    expect(normalizePersistedCoverage(allNullVerse)).toEqual(allNullVerse);
     expect(normalizePersistedCoverage(undefined)).toBeNull();
     expect(normalizePersistedCoverage(null)).toBeNull();
     expect(normalizePersistedCoverage('pericope')).toBeNull();
@@ -147,6 +250,24 @@ describe('draftAudioCoverage', () => {
         startVerse: 1,
         endChapter: 1,
         endVerse: 4,
+      }),
+    ).toBeNull();
+    expect(
+      normalizePersistedCoverage({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 1,
+        endVerse: 4,
+      }),
+    ).toBeNull();
+    expect(
+      normalizePersistedCoverage({
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 2,
+        endVerse: 3,
       }),
     ).toBeNull();
     expect(

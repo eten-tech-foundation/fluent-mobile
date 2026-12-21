@@ -38,6 +38,8 @@ export type DraftDownloadManifest = {
   /** New downloads require one fresh chapter listing before publishing ready. */
   audioValidationId?: string;
   audioValidation?: 'pending' | 'confirmed' | 'stale';
+  /** Set once a confirmed manifest has completed its bounded coverage check. */
+  coverageEnrichmentChecked?: boolean;
 };
 
 export type DraftManifestIdentity = {
@@ -89,60 +91,245 @@ export async function runDraftDownloadPublication<T>(
   }
 }
 
-export async function writeDraftDownloadManifest(
-  manifest: DraftDownloadManifest,
-  options?: { newSession?: boolean; shouldWrite?: () => boolean },
-): Promise<string | null> {
-  const path = manifestPath(manifest);
+async function serializeManifestWrite<T>(
+  identity: DraftManifestIdentity,
+  task: (path: string) => Promise<T>,
+): Promise<T> {
+  const path = manifestPath(identity);
   const previousWrite = manifestWrites.get(path) ?? Promise.resolve();
-  const write = previousWrite
-    .catch(() => undefined)
-    .then(async () => {
-      const current = await readDraftDownloadManifest(manifest);
-      if (options?.newSession && current) {
-        if (
-          !manifest.purged &&
-          current.purgeGeneration !== manifest.purgeGeneration
-        )
-          return null;
-        if (manifest.purged) {
-          manifest = {
-            ...manifest,
-            purgeGeneration: Math.max(
-              manifest.purgeGeneration,
-              current.purgeGeneration + 1,
-            ),
-          };
-        }
-      }
-      if (!options?.newSession && current) {
-        if (
-          current.purgeGeneration !== manifest.purgeGeneration ||
-          current.audioValidationId !== manifest.audioValidationId ||
-          (current.purged && !manifest.purged)
-        )
-          return null;
-        // A writer that read pending state before validation finished must not
-        // restore pending state or overwrite enriched units over the settled result.
-        if (current.audioValidation && current.audioValidation !== 'pending') {
-          manifest = {
-            ...manifest,
-            audioValidation: current.audioValidation,
-            units: current.units,
-          };
-        }
-      }
-      await ensureDownloadsDir(manifest.projectId);
-      if (options?.shouldWrite && !options.shouldWrite()) return null;
-      await FileSystem.writeAsStringAsync(path, JSON.stringify(manifest));
-      return path;
-    });
+  const write = previousWrite.catch(() => undefined).then(() => task(path));
   manifestWrites.set(path, write);
   try {
     return await write;
   } finally {
     if (manifestWrites.get(path) === write) manifestWrites.delete(path);
   }
+}
+
+function normalizeManifestUnits(
+  units: DraftDownloadManifestUnit[],
+): DraftDownloadManifestUnit[] {
+  return units.map(unit => ({
+    ...unit,
+    coverage: normalizePersistedCoverage(unit.coverage),
+  }));
+}
+
+function sameUnitIdentity(
+  left: DraftDownloadManifestUnit,
+  right: DraftDownloadManifestUnit,
+): boolean {
+  return (
+    left.bibleTextId === right.bibleTextId &&
+    left.verseNumber === right.verseNumber &&
+    left.activeTakeId === right.activeTakeId &&
+    left.contentHash === right.contentHash &&
+    left.conflictStatus === right.conflictStatus &&
+    left.resourceId === right.resourceId
+  );
+}
+
+function matchesImmutableManifestIdentity(
+  current: DraftDownloadManifest,
+  expected: DraftDownloadManifest,
+): boolean {
+  if (
+    !matchesIdentity(current, expected) ||
+    current.projectUnitId !== expected.projectUnitId ||
+    current.bibleId !== expected.bibleId ||
+    current.bookId !== expected.bookId ||
+    current.bookCode !== expected.bookCode ||
+    current.chapterNumber !== expected.chapterNumber ||
+    current.purgeGeneration !== expected.purgeGeneration ||
+    current.audioValidationId !== expected.audioValidationId ||
+    current.units.length !== expected.units.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < current.units.length; i += 1) {
+    if (!sameUnitIdentity(current.units[i], expected.units[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeEnrichedUnits(
+  currentUnits: DraftDownloadManifestUnit[],
+  incomingUnits: DraftDownloadManifestUnit[],
+): DraftDownloadManifestUnit[] | null {
+  if (currentUnits.length !== incomingUnits.length) {
+    return null;
+  }
+  const merged: DraftDownloadManifestUnit[] = [];
+  for (let i = 0; i < currentUnits.length; i += 1) {
+    const currentUnit = currentUnits[i];
+    const incomingUnit = incomingUnits[i];
+    if (!sameUnitIdentity(currentUnit, incomingUnit)) {
+      return null;
+    }
+    const normalizedIncoming = normalizePersistedCoverage(
+      incomingUnit.coverage,
+    );
+    merged.push(
+      currentUnit.coverage === null && normalizedIncoming !== null
+        ? { ...currentUnit, coverage: normalizedIncoming }
+        : currentUnit,
+    );
+  }
+  return merged;
+}
+
+export type DraftDownloadValidationSettlement =
+  | {
+      status: 'confirmed';
+      units?: DraftDownloadManifestUnit[];
+    }
+  | {
+      status: 'stale';
+    };
+
+/**
+ * Explicit metadata-only publication for the one bounded coverage enrichment
+ * pass on an already-confirmed manifest. Starts from the latest on-disk
+ * manifest so concurrent fields (e.g. sourceScriptureError set/clear) are
+ * preserved, rejects replaced/mismatched immutable identity before recording
+ * completion, and ignores late duplicates.
+ */
+export async function enrichConfirmedDraftDownloadManifest(
+  expected: DraftDownloadManifest,
+  enrichedUnits: DraftDownloadManifestUnit[] | null,
+  options?: { shouldWrite?: () => boolean },
+): Promise<string | null> {
+  return serializeManifestWrite(expected, async path => {
+    const current = await readDraftDownloadManifest(expected);
+    if (
+      !current ||
+      current.purged ||
+      current.audioValidation !== 'confirmed' ||
+      current.coverageEnrichmentChecked ||
+      !matchesImmutableManifestIdentity(current, expected)
+    ) {
+      return null;
+    }
+
+    let nextUnits = current.units;
+    if (enrichedUnits !== null) {
+      const merged = mergeEnrichedUnits(current.units, enrichedUnits);
+      if (merged === null) {
+        return null;
+      }
+      nextUnits = merged;
+    }
+
+    const next: DraftDownloadManifest = {
+      ...current,
+      units: nextUnits,
+      coverageEnrichmentChecked: true,
+    };
+    await ensureDownloadsDir(next.projectId);
+    if (options?.shouldWrite && !options.shouldWrite()) return null;
+    await FileSystem.writeAsStringAsync(path, JSON.stringify(next));
+    return path;
+  });
+}
+
+/**
+ * Explicit metadata-only settlement for a pending/legacy validation check.
+ * Starts from the latest on-disk manifest so concurrent scripture/retry state
+ * is preserved rather than overwritten by a stale pre-fetch snapshot.
+ */
+export async function settleDraftDownloadValidation(
+  expected: DraftDownloadManifest,
+  settlement: DraftDownloadValidationSettlement,
+  options?: { shouldWrite?: () => boolean },
+): Promise<string | null> {
+  return serializeManifestWrite(expected, async path => {
+    const current = await readDraftDownloadManifest(expected);
+    if (
+      !current ||
+      current.purged ||
+      !matchesImmutableManifestIdentity(current, expected)
+    ) {
+      return null;
+    }
+    if (current.audioValidation && current.audioValidation !== 'pending') {
+      return null;
+    }
+
+    let nextUnits = current.units;
+    if (settlement.status === 'confirmed' && settlement.units !== undefined) {
+      const merged = mergeEnrichedUnits(current.units, settlement.units);
+      if (merged === null) {
+        return null;
+      }
+      nextUnits = merged;
+    }
+
+    const next: DraftDownloadManifest = {
+      ...current,
+      units: nextUnits,
+      audioValidation: settlement.status,
+      ...(settlement.status === 'confirmed'
+        ? { coverageEnrichmentChecked: true }
+        : {}),
+    };
+    await ensureDownloadsDir(next.projectId);
+    if (options?.shouldWrite && !options.shouldWrite()) return null;
+    await FileSystem.writeAsStringAsync(path, JSON.stringify(next));
+    return path;
+  });
+}
+
+export async function writeDraftDownloadManifest(
+  manifest: DraftDownloadManifest,
+  options?: { newSession?: boolean; shouldWrite?: () => boolean },
+): Promise<string | null> {
+  return serializeManifestWrite(manifest, async path => {
+    let next: DraftDownloadManifest = {
+      ...manifest,
+      units: normalizeManifestUnits(manifest.units ?? []),
+    };
+    const current = await readDraftDownloadManifest(next);
+    if (options?.newSession && current) {
+      if (!next.purged && current.purgeGeneration !== next.purgeGeneration) {
+        return null;
+      }
+      if (next.purged) {
+        next = {
+          ...next,
+          purgeGeneration: Math.max(
+            next.purgeGeneration,
+            current.purgeGeneration + 1,
+          ),
+        };
+      }
+    }
+    if (!options?.newSession && current) {
+      if (
+        current.purgeGeneration !== next.purgeGeneration ||
+        current.audioValidationId !== next.audioValidationId ||
+        (current.purged && !next.purged)
+      ) {
+        return null;
+      }
+      // A general writer that read earlier state must not restore pending
+      // validation, erase settled/enriched coverage, or smuggle enrichment
+      // through an ordinary manifest write.
+      if (current.audioValidation && current.audioValidation !== 'pending') {
+        next = {
+          ...next,
+          audioValidation: current.audioValidation,
+          units: current.units,
+          coverageEnrichmentChecked: current.coverageEnrichmentChecked,
+        };
+      }
+    }
+    await ensureDownloadsDir(next.projectId);
+    if (options?.shouldWrite && !options.shouldWrite()) return null;
+    await FileSystem.writeAsStringAsync(path, JSON.stringify(next));
+    return path;
+  });
 }
 
 /**
