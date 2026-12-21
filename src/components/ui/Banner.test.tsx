@@ -37,6 +37,15 @@ describe('Banner', () => {
     expect(onAction).toHaveBeenCalledTimes(1);
   });
 
+  it('shows a notice with no action button when none is given', async () => {
+    await render(
+      <Banner message="Recordings were not sent." testID="banner" />,
+    );
+    expect(screen.getByText('Recordings were not sent.')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByTestId('banner-action')).toBeNull();
+  });
+
   it('announces the message when it appears', async () => {
     const announce = jest
       .spyOn(AccessibilityInfo, 'announceForAccessibility')
