@@ -14,18 +14,20 @@ import { Warning } from './icons';
 const BANNER_MIN_HEIGHT = 56;
 const PRESSED_OPACITY = 0.7;
 
-export interface BannerProps {
+/** The one thing to do about it, e.g. "Sign in", or none for a notice. */
+type BannerAction =
+  | { actionLabel: string; onAction: () => void }
+  | { actionLabel?: undefined; onAction?: undefined };
+
+export type BannerProps = BannerAction & {
   message: string;
-  /** The one thing to do about it, e.g. "Sign in". */
-  actionLabel: string;
-  onAction: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
-}
+};
 
 /**
  * A warning across the top of a page (Figma Gap / Banner, node 2644:62):
- * surface/inverse with the message and one action.
+ * surface/inverse with the message and at most one action.
  */
 export function Banner({
   message,
@@ -64,17 +66,19 @@ export function Banner({
         size={theme.controlSizes.icon24}
       />
       <Text style={styles.message}>{message}</Text>
-      <Pressable
-        onPress={onAction}
-        android_disableSound
-        hitSlop={{ top: slop, bottom: slop, left: slop, right: slop }}
-        accessibilityRole="button"
-        accessibilityLabel={actionLabel}
-        style={({ pressed }) => pressed && styles.pressed}
-        testID={testID ? `${testID}-action` : undefined}
-      >
-        <Text style={styles.action}>{actionLabel}</Text>
-      </Pressable>
+      {actionLabel !== undefined ? (
+        <Pressable
+          onPress={onAction}
+          android_disableSound
+          hitSlop={{ top: slop, bottom: slop, left: slop, right: slop }}
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
+          style={({ pressed }) => pressed && styles.pressed}
+          testID={testID ? `${testID}-action` : undefined}
+        >
+          <Text style={styles.action}>{actionLabel}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
