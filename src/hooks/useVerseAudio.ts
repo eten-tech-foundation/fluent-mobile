@@ -46,6 +46,7 @@ import {
 import {
   uniqueTakesById,
   type StitchedTakeRow,
+  type StitchSegment,
 } from '../utils/crossGranularityRows';
 import {
   advanceStitchQueue,
@@ -148,6 +149,22 @@ export type UseVerseAudioArgs = {
 /** Append a segment URI unless it is already the last one (pause/resume reuses the same file). */
 function appendSegment(list: readonly string[], uri: string): string[] {
   return list[list.length - 1] === uri ? [...list] : [...list, uri];
+}
+
+/** A stitched row's id is its span, so a refreshed row can hold other takes. */
+function sameSegments(
+  a: readonly StitchSegment[],
+  b: readonly StitchSegment[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (segment, i) =>
+        segment.takeId === b[i].takeId &&
+        segment.localFilePath === b[i].localFilePath &&
+        segment.durationMs === b[i].durationMs,
+    )
+  );
 }
 
 /**
@@ -489,6 +506,8 @@ export function useVerseAudio({
   /** Remaining segments of a stitched row, or null when not stitching (#411). */
   const stitchQueueRef = useRef<StitchQueue | null>(null);
   const stitchRowIdRef = useRef<string | null>(null);
+  /** The segments the queue was built from, to spot a refreshed row (#1080). */
+  const stitchSegmentsRef = useRef<readonly StitchSegment[]>([]);
   /** Bumped when the stitch queue is cleared so in-flight segment loads abort. */
   const stitchPlaybackGenerationRef = useRef(0);
   /** Per-segment durations of the active stitched row, in queue order (#544). */
@@ -517,6 +536,7 @@ export function useVerseAudio({
     stitchPlaybackGenerationRef.current += 1;
     stitchQueueRef.current = null;
     stitchRowIdRef.current = null;
+    stitchSegmentsRef.current = [];
     stitchDurationsRef.current = [];
     stitchPendingSeekRef.current = null;
     setStitchBaseMs(0);
@@ -1503,10 +1523,11 @@ export function useVerseAudio({
       // Resume mid-row after a pause or a scrub - keep queue position and
       // segment. play(uri) skips `replace` when that file is already loaded,
       // so playback continues from the current position (#544).
-      if (
-        stitchRowIdRef.current === row.id &&
-        stitchQueueRef.current !== null
-      ) {
+      const retained =
+        stitchRowIdRef.current === row.id && stitchQueueRef.current !== null;
+      const refreshed =
+        retained && !sameSegments(stitchSegmentsRef.current, row.segments);
+      if (retained && !refreshed && stitchQueueRef.current !== null) {
         const resumeUri = currentStitchUri(stitchQueueRef.current);
         if (resumeUri !== null) {
           // Explicit Play owns playback now: an older pause or seek that is
@@ -1540,14 +1561,20 @@ export function useVerseAudio({
       // Same claim as the resume path above. Natural segment advance calls
       // playStitchedSegment directly and keeps its generation.
       stitchPlaybackGenerationRef.current += 1;
-      stitchPendingSeekRef.current = null;
+      // A refreshed row's restart outlives a blur during its file check, so the
+      // next Play still starts over. A segment that plays consumes it (#1080).
+      stitchPendingSeekRef.current = refreshed
+        ? { rowId: row.id, index: 0, offset: 0 }
+        : null;
       stitchQueueRef.current = queue;
       stitchRowIdRef.current = row.id;
+      stitchSegmentsRef.current = row.segments;
       stitchDurationsRef.current = row.segments.map(
         segment => segment.durationMs ?? 0,
       );
       syncStitchBase(0);
-      await playStitchedSegment(uri, row.id);
+      // An explicit 0, since the first file may still be loaded partway in.
+      await playStitchedSegment(uri, row.id, false, refreshed ? 0 : undefined);
     },
     [playStitchedSegment, syncStitchBase],
   );
@@ -1589,6 +1616,7 @@ export function useVerseAudio({
         setErrorMessage(null);
         stitchDurationsRef.current = durations;
         stitchRowIdRef.current = row.id;
+        stitchSegmentsRef.current = row.segments;
         stitchQueueRef.current = { uris, index };
         stitchPendingSeekRef.current = { rowId: row.id, index, offset };
         setStitchBaseMs(base);

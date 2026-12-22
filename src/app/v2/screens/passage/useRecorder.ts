@@ -1015,10 +1015,28 @@ export function useRecorder({
     ms: number | undefined,
   ) {
     loadingFrom.current = ms === undefined ? null : { id: t.id, ms };
+    // Play owns the position now; an older scrub still settling doesn't.
+    pendingScrub.current = null;
     try {
       await verseAudio.playTake(t, ms);
     } finally {
       loadingFrom.current = null;
+    }
+  }
+
+  /** Where a playing take is being scrubbed to, until that seek settles. */
+  const pendingScrub = useRef<{ id: string; ms: number } | null>(null);
+  async function scrubPlaying(
+    t: NonNullable<Parameters<typeof verseAudio.seek>[1]>,
+    ms: number,
+  ) {
+    const scrub = { id: t.id, ms };
+    pendingScrub.current = scrub;
+    try {
+      await verseAudio.seek(ms, t);
+    } finally {
+      // A newer scrub keeps its own target.
+      if (pendingScrub.current === scrub) pendingScrub.current = null;
     }
   }
 
@@ -1030,7 +1048,11 @@ export function useRecorder({
   function releaseReview() {
     if (capturing || verseAudio.state === 'saving') return;
     if (verseAudio.state === 'playing') {
-      if (playingFront) {
+      const scrub = pendingScrub.current;
+      if (scrub !== null && scrub.id === verseAudio.playingTakeId) {
+        // The pause below can cancel this seek before the player moves.
+        setParked(scrub);
+      } else if (playingFront) {
         setParked({ id: frontTake.id, ms: verseAudio.positionMs });
       } else if (playingCover) {
         setParked({ id: frontCover.id, ms: verseAudio.positionMs });
@@ -1050,7 +1072,7 @@ export function useRecorder({
     if (!frontTake) return;
     const ms = Math.round(p * frontLength);
     if (playingFront && verseAudio.state === 'playing') {
-      await verseAudio.seek(ms, frontTake);
+      await scrubPlaying(frontTake, ms);
       return;
     }
     setParked({ id: frontTake.id, ms });
@@ -1060,7 +1082,7 @@ export function useRecorder({
     if (!frontCover) return;
     const ms = Math.round(p * coverLength);
     if (playingCover && verseAudio.state === 'playing') {
-      await verseAudio.seek(ms, frontCover);
+      await scrubPlaying(frontCover, ms);
       return;
     }
     setParked({ id: frontCover.id, ms });

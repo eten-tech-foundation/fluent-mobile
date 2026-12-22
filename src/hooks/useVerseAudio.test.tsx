@@ -3831,6 +3831,208 @@ describe('useVerseAudio', () => {
       expect(result.current.stitchPositionMs).toBe(1200);
     });
 
+    describe('when the same span is refreshed while paused (#1080)', () => {
+      type Row = ReturnType<typeof makeStitchedRow>;
+      const withSegment = (
+        index: number,
+        change: Partial<Row['segments'][number]>,
+      ): Row => {
+        const row = makeStitchedRow();
+        row.segments[index] = { ...row.segments[index], ...change };
+        return row;
+      };
+
+      async function playRow() {
+        loadTakes.mockResolvedValue([makeTake()]);
+        const hook = await renderHook(() => useVerseAudio(verseAudioArgs()));
+        await waitFor(() => expect(hook.result.current.state).toBe('recorded'));
+        await act(async () => {
+          await hook.result.current.playStitched(makeStitchedRow());
+        });
+        return hook;
+      }
+
+      it.each([
+        [
+          'a replaced later segment',
+          withSegment(1, {
+            takeId: 'v4b',
+            localFilePath: '/recordings/v4b.m4a',
+          }),
+        ],
+        ['another take at the same path', withSegment(1, { takeId: 'v4b' })],
+        [
+          'the same take at another path',
+          withSegment(1, { localFilePath: '/recordings/v4b.m4a' }),
+        ],
+        ['a changed duration', withSegment(1, { durationMs: 900 })],
+      ])(
+        'starts over with %s, though the first file is loaded partway in',
+        async (_name, refreshed) => {
+          const { result, rerender } = await playRow();
+          playbackState.status = 'playing';
+          playbackState.positionMs = 400;
+          await act(async () => {
+            await rerender(undefined);
+          });
+          await act(async () => {
+            await result.current.pausePlayback({ cancelPending: true });
+          });
+          mockPlaybackPlay.mockClear();
+
+          await act(async () => {
+            await result.current.playStitched(refreshed);
+          });
+
+          // play() would carry on from 400 in the file already loaded.
+          expect(mockPlaybackPlay).not.toHaveBeenCalled();
+          expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+          expect(mockPlaybackResume).toHaveBeenCalledWith(
+            0,
+            '/recordings/v3.m4a',
+          );
+
+          // The refreshed queue follows.
+          playbackState.status = 'idle';
+          await act(async () => {
+            await rerender(undefined);
+          });
+          await waitFor(() =>
+            expect(mockPlaybackPlay).toHaveBeenLastCalledWith(
+              refreshed.segments[1].localFilePath,
+            ),
+          );
+        },
+      );
+
+      it('still starts over when a blur cut off the refreshed row during its file check', async () => {
+        const { result, rerender } = await playRow();
+        playbackState.positionMs = 400;
+        await act(async () => {
+          await rerender(undefined);
+        });
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        mockPlaybackPlay.mockClear();
+        mockPlaybackResume.mockClear();
+
+        // Only the later segment changed; the first URI is still loaded at 400.
+        const refreshed = withSegment(1, {
+          takeId: 'v4b',
+          localFilePath: '/recordings/v4b.m4a',
+        });
+        let releaseCheck!: (exists: boolean) => void;
+        mockFileExists.mockImplementationOnce(
+          () =>
+            new Promise<boolean>(resolve => {
+              releaseCheck = resolve;
+            }),
+        );
+        let starting!: Promise<void>;
+        await act(() => {
+          starting = result.current.playStitched(refreshed);
+        });
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        await act(async () => {
+          releaseCheck(true);
+          await starting;
+        });
+
+        // The cancelled start never plays on its own.
+        expect(mockPlaybackPlay).not.toHaveBeenCalled();
+        expect(mockPlaybackResume).not.toHaveBeenCalled();
+        expect(result.current.state).toBe('recorded');
+
+        await act(async () => {
+          await result.current.playStitched(refreshed);
+        });
+
+        expect(mockPlaybackPlay).not.toHaveBeenCalled();
+        expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+        expect(mockPlaybackResume).toHaveBeenCalledWith(
+          0,
+          '/recordings/v3.m4a',
+        );
+        expect(result.current.state).toBe('playing');
+
+        // That play consumed the restart: a later pause resumes in place.
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        mockPlaybackResume.mockClear();
+        await act(async () => {
+          await result.current.playStitched(refreshed);
+        });
+        expect(mockPlaybackResume).not.toHaveBeenCalled();
+        expect(mockPlaybackPlay).toHaveBeenCalledWith('/recordings/v3.m4a');
+      });
+
+      it('drops a scrub cut off by the blur when its segment was replaced', async () => {
+        const { result } = await playRow();
+        let releaseLoad!: () => void;
+        mockPlaybackLoad.mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              releaseLoad = resolve;
+            }),
+        );
+        let seeking!: Promise<void>;
+        await act(() => {
+          seeking = result.current.seekStitched(makeStitchedRow(), 1500);
+        });
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        mockPlaybackResume.mockClear();
+        mockPlaybackSeek.mockClear();
+
+        await act(async () => {
+          await result.current.playStitched(
+            withSegment(1, {
+              takeId: 'v4b',
+              localFilePath: '/recordings/v4b.m4a',
+            }),
+          );
+        });
+        await act(async () => {
+          releaseLoad();
+          await seeking;
+        });
+
+        expect(mockPlaybackSeek).not.toHaveBeenCalled();
+        expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+        expect(mockPlaybackResume).toHaveBeenCalledWith(
+          0,
+          '/recordings/v3.m4a',
+        );
+        expect(result.current.stitchPositionMs).toBe(0);
+        expect(result.current.state).toBe('playing');
+      });
+
+      it('resumes in place when a rebuilt row has the same recordings', async () => {
+        const { result } = await playRow();
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        await act(async () => {
+          await result.current.seekStitched(makeStitchedRow(), 1500);
+        });
+        mockPlaybackPlay.mockClear();
+        mockPlaybackResume.mockClear();
+
+        await act(async () => {
+          await result.current.playStitched(makeStitchedRow());
+        });
+
+        expect(mockPlaybackResume).not.toHaveBeenCalled();
+        expect(mockPlaybackPlay).toHaveBeenCalledWith('/recordings/v4.m4a');
+        expect(result.current.stitchPositionMs).toBe(1500);
+      });
+    });
+
     describe.each([
       ['the same row resumed', 'stitched:1:3-1:4'],
       ['a new row', 'stitched:other'],

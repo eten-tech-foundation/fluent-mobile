@@ -97,6 +97,7 @@ const sessionDefaults = {
   captureBibleTextId: 1022 as number | null,
   playingTakeId: null as string | null,
   positionMs: 0,
+  durationMs: 0,
   hasMultipleRecorders: false,
 };
 let mockSession = { ...sessionDefaults };
@@ -213,7 +214,7 @@ jest.mock('../../../hooks/useRecordSession', () => {
           hasMultipleRecorders: mockSession.hasMultipleRecorders,
           loadedTakeId: null,
           playbackStatus: 'idle',
-          durationMs: 0,
+          durationMs: mockSession.durationMs,
           seek: mockSeekTake,
           getMetering: () => null,
           canRecordNewTake: mockSession.canRecordNewTake,
@@ -1335,6 +1336,151 @@ describe('PassageScreen', () => {
         expect.objectContaining({ id: 't1' }),
         4000,
       );
+    });
+
+    describe.each([
+      ['front', 'pericope', 'Passage take 1 playback'],
+      ['covering', 'verse', 'Passage take 1 · v. 22–23 playback'],
+    ] as const)('with the %s take scrubbed', (_name, unit, label) => {
+      /** Holds the next seek open, as a slow load does. */
+      function holdSeek() {
+        let release = () => {};
+        mockSeekTake.mockImplementationOnce(
+          () =>
+            new Promise<void>(resolve => {
+              release = resolve;
+            }),
+        );
+        return () => act(async () => release());
+      }
+      async function scrub() {
+        await act(async () => {
+          await fireEvent(screen.getByLabelText(label), 'accessibilityAction', {
+            nativeEvent: { actionName: 'increment' },
+          });
+        });
+      }
+      async function openPlaying() {
+        mockDraftingUnit = unit;
+        playing();
+        mockSession = {
+          ...mockSession,
+          takes: [
+            { ...take(1), isSelected: true, startVerse: 22, endVerse: 23 },
+          ],
+          durationMs: 10000,
+        };
+        await openRecord();
+      }
+      async function leaveAndReturn() {
+        mockFocused = false;
+        await screen.rerender(<PassageScreen />);
+        expect(mockPauseTake).toHaveBeenLastCalledWith(routeRelease);
+        stopped();
+        await screen.rerender(<PassageScreen />);
+        mockFocused = true;
+        await screen.rerender(<PassageScreen />);
+      }
+      async function expectPlayFrom(ms: number, id = 't1') {
+        expect(mockPlayTake).not.toHaveBeenCalled();
+        await act(async () => {
+          await fireEvent.press(screen.getByTestId('passage-key-play'));
+        });
+        expect(mockPlayTake).toHaveBeenCalledTimes(1);
+        expect(mockPlayTake).toHaveBeenCalledWith(
+          expect.objectContaining({ id }),
+          ms,
+        );
+      }
+
+      it('uses the player position when another take is current by the release', async () => {
+        await openPlaying();
+        const release = holdSeek();
+        await scrub();
+        const span = { startVerse: 22, endVerse: 23 };
+        mockSession = {
+          ...mockSession,
+          takes: [
+            { ...take(1), ...span },
+            { ...take(2), ...span, isSelected: true },
+          ],
+          playingTakeId: 't2',
+          positionMs: 7000,
+        };
+        await screen.rerender(<PassageScreen />);
+
+        await leaveAndReturn();
+        await release();
+
+        await expectPlayFrom(7000, 't2');
+      });
+
+      it('plays from a target whose seek had not settled', async () => {
+        await openPlaying();
+        const release = holdSeek();
+        await scrub();
+        expect(mockSeekTake).toHaveBeenLastCalledWith(
+          4500,
+          expect.objectContaining({ id: 't1' }),
+        );
+
+        await leaveAndReturn();
+        await release();
+
+        await expectPlayFrom(4500);
+      });
+
+      it('keeps a newer target when an older scrub settles', async () => {
+        await openPlaying();
+        const releaseOlder = holdSeek();
+        await scrub();
+        mockSession = { ...mockSession, positionMs: 6000 };
+        await screen.rerender(<PassageScreen />);
+        const releaseNewer = holdSeek();
+        await scrub();
+        expect(mockSeekTake).toHaveBeenLastCalledWith(
+          6500,
+          expect.objectContaining({ id: 't1' }),
+        );
+        await releaseOlder();
+
+        await leaveAndReturn();
+        await releaseNewer();
+
+        await expectPlayFrom(6500);
+      });
+
+      it('drops a target still held from before the last Play', async () => {
+        await openPlaying();
+        const release = holdSeek();
+        await scrub();
+        await leaveAndReturn();
+        await expectPlayFrom(4500);
+        mockPlayTake.mockClear();
+        mockSession = {
+          ...mockSession,
+          state: 'playing',
+          playingTakeId: 't1',
+          positionMs: 8000,
+        };
+        await screen.rerender(<PassageScreen />);
+
+        await leaveAndReturn();
+        await release();
+
+        await expectPlayFrom(8000);
+      });
+
+      it('uses the player position once the scrub has settled', async () => {
+        await openPlaying();
+        await scrub();
+        mockSession = { ...mockSession, positionMs: 7000 };
+        await screen.rerender(<PassageScreen />);
+
+        await leaveAndReturn();
+
+        await expectPlayFrom(7000);
+      });
     });
 
     it('leaves a take saving alone', async () => {
