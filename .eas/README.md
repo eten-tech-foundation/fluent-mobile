@@ -86,13 +86,34 @@ See [`.github/README.md`](../.github/README.md) for secrets and skip / force beh
 
 ## Manual build (without tag)
 
+Build a production AAB without sending it to Play:
+
 ```bash
-npx eas build --profile production --platform android
-npx eas submit --profile production --platform android
+npx eas-cli build --profile production --platform android
 ```
+
+Do not add `--auto-submit`, and do not push a `v*` tag for a build-only check: the tag workflow also submits. On the EAS build page, confirm the artifact is an AAB and check its version and `versionCode`.
+
+Sending it to Play is a separate manual step:
+
+- **First upload:** upload the AAB by hand in Play Console once the Play app exists. EAS Submit works only after that.
+- **Later uploads:** use Play Console, or run `npx eas-cli submit --profile production --platform android` and select the intended build.
+
+**A build-only AAB can affect the next tag release.** The tag workflow skips its build and submit job when `get-build` finds a `production` build with the same fingerprint. Changing only the app version may not change the fingerprint. After pushing a tag, check that **Build and submit Android** ran. If it was skipped, nothing was sent to Play. Check that the existing AAB has the intended version and `versionCode`, then upload it manually once the Play app exists. If it is not the intended AAB, run a new production build first.
 
 Nightly-equivalent local build:
 
 ```bash
 npx eas build --profile nightly --platform android
 ```
+
+### Version numbers
+
+| Value | Source |
+|-------|--------|
+| Marketing version (`versionName`) | `APP_VERSION_FALLBACK` in `app.config.ts`, set from the release tag |
+| Android `versionCode` | Stored by EAS for each application ID (`cli.appVersionSource: remote` in `eas.json`) |
+
+- All profiles share the latest EAS `versionCode` for the same application ID. Only `production` increments it, even if the build later fails. Gaps are normal.
+- If EAS has no value for that application ID, the first build from any profile seeds it from `android.versionCode` in `app.config.ts` (currently `1`). A first `production` build also increments, so it gets `2`. After that, EAS ignores the config value. Do not bump it for a release.
+- If a build with the same application ID was already distributed with a higher `versionCode`, run `npx eas-cli build:version:set --platform android --profile production` before the first build and set the baseline to at least that number.

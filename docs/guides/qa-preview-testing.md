@@ -45,6 +45,8 @@ If the app looks wrong after installing a different APK:
 1. Uninstall Fluent (or install over it from the new install link).
 2. Fully close Fluent (swipe it away from recent apps) and reopen.
 
+**Going back to an older build:** Android will not install a build with a lower `versionCode` over a newer install of the same app ID. Uninstall the newer one first, then install the older preview. Uninstalling deletes local recordings, so sync and confirm pending recordings have uploaded before you do.
+
 ---
 
 ## Important: Fluent is not Expo Go
