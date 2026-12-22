@@ -121,7 +121,7 @@ export default function SyncScreen() {
   });
 
   const { recordings: heldRecordings, loading: heldRecordingsLoading } =
-    useHeldRecordings();
+    useHeldRecordings(refreshKey);
   const metadataSyncActive = useMetadataSyncActive();
 
   useEffect(() => {

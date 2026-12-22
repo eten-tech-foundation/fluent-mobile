@@ -11,6 +11,8 @@ const ArrowLeftIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/ArrowLeft').ArrowLeftIcon;
 const ArrowRightIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/ArrowRight').ArrowRightIcon;
+const ArrowsHorizontalIcon: PhosphorIcon =
+  require('phosphor-react-native/src/icons/ArrowsHorizontal').ArrowsHorizontalIcon;
 const ArrowUUpLeftIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/ArrowUUpLeft').ArrowUUpLeftIcon;
 const BooksIcon: PhosphorIcon =
@@ -59,6 +61,10 @@ const UserSoundIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/UserSound').UserSoundIcon;
 const WarningIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/Warning').WarningIcon;
+const LockSimpleIcon: PhosphorIcon =
+  require('phosphor-react-native/src/icons/LockSimple').LockSimpleIcon;
+const TextAlignLeftIcon: PhosphorIcon =
+  require('phosphor-react-native/src/icons/TextAlignLeft').TextAlignLeftIcon;
 const NotebookIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/Notebook').NotebookIcon;
 const XIcon: PhosphorIcon = require('phosphor-react-native/src/icons/X').XIcon;
@@ -123,6 +129,24 @@ export const Warning = weighted(WarningIcon, 'regular', 'Warning');
 export const Waveform = weighted(WaveformIcon, 'regular', 'Waveform');
 export const Notebook = weighted(NotebookIcon, 'regular', 'Notebook');
 export const X = weighted(XIcon, 'regular', 'X');
+/** Range chip at a length limit. */
+export const ArrowsHorizontal = weighted(
+  ArrowsHorizontalIcon,
+  'regular',
+  'ArrowsHorizontal',
+);
+/** A range locked while its comment records (Range chip, Comment card). */
+export const LockSimpleFill = weighted(
+  LockSimpleIcon,
+  'fill',
+  'LockSimpleFill',
+);
+/** Review's text pane toggle: Bold, as Figma draws it. */
+export const TextAlignLeftBold = weighted(
+  TextAlignLeftIcon,
+  'bold',
+  'TextAlignLeftBold',
+);
 
 export const PlayFill = weighted(PlayIcon, 'fill', 'PlayFill');
 export const PauseFill = weighted(PauseIcon, 'fill', 'PauseFill');

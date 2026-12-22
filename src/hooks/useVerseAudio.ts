@@ -4,6 +4,7 @@ import {
   addRecordingTake,
   findOfficialAtOtherAnchor,
   getAllTakesForVerse,
+  getRecordingById,
   getTakesForVerse,
   selectRecordingTake,
   setCanonicalTake,
@@ -22,6 +23,7 @@ import { getRemuxNativeModule } from '../audio/aacRemux';
 import { concatAdtsSegments } from '../audio/concatAdtsSegments';
 import { ensureSeekableTakeUri } from '../audio/ensureSeekableTakeUri';
 import { logger } from '../utils/logger';
+import { allocateTakeId } from '../utils/takeId';
 import { claimChapterOffline } from '../db/repository';
 import { syncChapterClaim } from '../services/chapterClaimSync';
 import { usePlaybackEngine } from './usePlaybackEngine';
@@ -56,6 +58,8 @@ import {
   listPausedTakes,
   upsertPausedTake,
   type PausedTakeCapture,
+  type PausedTakeMarker,
+  type PausedTakePhase,
 } from '../services/pausedTakes';
 import { isPausedTakeForeign } from '../services/pausedTakeOwner';
 import { decideRecovery } from '../services/pausedTakeRecovery';
@@ -64,6 +68,15 @@ import { RECORD_FOREIGN_PAUSED_TAKE } from '../constants/messages';
 export type { RecordingUnitCapture };
 
 const log = logger.create('useVerseAudio');
+
+/**
+ * Take ids whose Stop save is running in this process. The saving marker is
+ * durable, so verse-open hydration can't tell a live save from an interrupted
+ * one by the marker alone; a live one must not be recovered into paused (#1047).
+ * Process-local on purpose: after process death the set is empty and the
+ * marker is a genuine interruption.
+ */
+const inFlightSaveTakeIds = new Set<string>();
 
 /** Frozen at successful `start()` — `stop()` must not read live recording props. */
 export type CapturePersistSnapshot = {
@@ -80,6 +93,11 @@ export type CapturePersistSnapshot = {
 };
 
 export type PersistTakeArgs = CapturePersistSnapshot & {
+  /**
+   * Stable `recordings.id`, allocated before the save starts and reused by any
+   * retry, so a save interrupted around the DB commit resolves to one take (#1047).
+   */
+  id: string;
   tempUri: string;
   tempUris?: string[];
   durationMs: number;
@@ -90,6 +108,8 @@ export type VerseAudioPersistDeps = {
     args: PersistTakeArgs,
   ) => Promise<{ id: string; localFilePath: string }>;
   loadTakes?: (bibleTextId: number) => Promise<Recording[]>;
+  /** Look up a take by id — tells verse-open whether a save intent already committed (#1047). */
+  findTakeById?: (id: string) => Promise<Recording | null>;
   loadAllTakes?: (bibleTextId: number) => Promise<RecordingWithOwner[]>;
   checkMultipleRecorders?: (bibleTextId: number) => Promise<boolean>;
   countTakesAtView?: (view: VerseViewRef) => Promise<number>;
@@ -159,14 +179,22 @@ async function deleteTakeIntermediates(
 export async function defaultPersistTake(
   args: PersistTakeArgs,
 ): Promise<{ id: string; localFilePath: string }> {
-  await ensureRecordingsDir();
-  const id = `rec_${Date.now().toString(36)}_${Math.random()
-    .toString(36)
-    .slice(2, 10)}`;
-  const dest = recordingPath(id);
+  const { id } = args;
   const tempUris = args.tempUris?.length ? args.tempUris : [args.tempUri];
   const scratchAac = recordingsScratchPath(id, '.aac');
   const scratchM4a = recordingsScratchPath(id, '.m4a');
+  // A retry after the commit already landed: the take exists, so only finish
+  // the cleanup. Never insert a second take or bump take numbers (#1047).
+  const committed = await getRecordingById(id);
+  if (committed) {
+    await deleteTakeIntermediates(tempUris, committed.localFilePath, [
+      scratchAac,
+      scratchM4a,
+    ]);
+    return { id, localFilePath: committed.localFilePath };
+  }
+  await ensureRecordingsDir();
+  const dest = recordingPath(id);
   // Concatenate the kill-safe ADTS segments into scratch space — never into the
   // final path, so the copy below is never a self-copy (#567).
   const captureUri = await concatAdtsSegments(tempUris, scratchAac);
@@ -182,6 +210,12 @@ export async function defaultPersistTake(
     await FileSystem.copyAsync({ from: seekableUri, to: finalDest });
   }
   const fileSizeBytes = await fileSize(finalDest);
+  // The take must not become visible / selected on an empty or missing file.
+  // The capture segments are untouched, so the save can be retried (#1047).
+  if (fileSizeBytes === undefined || fileSizeBytes <= 0) {
+    await deleteFile(finalDest).catch(() => undefined);
+    throw new Error('Staged take audio is missing or empty.');
+  }
   await addRecordingTake({
     id,
     bibleTextId: args.bibleTextId,
@@ -210,6 +244,16 @@ function pausedTakeSessionKey(
     verseNumber !== undefined
     ? `${chapterAssignmentId}:${verseNumber}`
     : `bibleText:${bibleTextId}`;
+}
+
+/** The stored marker for this session, unless another account owns it. */
+function findOwnPausedTake(
+  sessionKey: string,
+  userId: number | null,
+): PausedTakeMarker | undefined {
+  return listPausedTakes().find(
+    m => m.sessionKey === sessionKey && !isPausedTakeForeign(m, userId),
+  );
 }
 
 /** Capture span stored in the paused-take marker (drops the view-only id). */
@@ -249,6 +293,7 @@ export function useVerseAudio({
   onReplacementBlocked,
   persistTake = defaultPersistTake,
   loadTakes,
+  findTakeById = getRecordingById,
   loadAllTakes,
   checkMultipleRecorders,
   countTakesAtView: countTakesAtViewArg,
@@ -652,9 +697,7 @@ export function useVerseAudio({
           bibleTextId,
         );
         // Another account's paused take is neither recovered nor cleaned up here.
-        const marker = listPausedTakes().find(
-          m => m.sessionKey === key && !isPausedTakeForeign(m, userId),
-        );
+        const marker = findOwnPausedTake(key, userId);
         if (!marker) {
           markLoaded();
           return;
@@ -667,12 +710,41 @@ export function useVerseAudio({
             }
           }),
         );
+        // A save intent whose take already committed (the process died before the
+        // marker was cleared) must not RECOVER into paused over the live take.
+        let committedPath: string | null = null;
+        if (marker.takeId !== undefined) {
+          try {
+            committedPath =
+              (await findTakeById(marker.takeId))?.localFilePath ?? null;
+          } catch (error) {
+            // Unknown is not committed: keep the audio; a retry is idempotent.
+            log.warn('Failed to check whether paused take was committed', {
+              takeId: marker.takeId,
+              error,
+            });
+          }
+        }
         // Critical: nothing below may write refs, dispatch RECOVER, or clear a
         // marker for a run that is no longer the active verse. No await sits
         // between this check and the ref writes (decideRecovery is sync).
         if (isStale()) return;
 
-        const decision = decideRecovery(marker, existingFiles);
+        // A Stop in this process is still saving under this id: the marker is
+        // its live intent, not an interruption. Leave it for that save to settle.
+        if (
+          marker.takeId !== undefined &&
+          inFlightSaveTakeIds.has(marker.takeId)
+        ) {
+          markLoaded();
+          return;
+        }
+
+        const decision = decideRecovery(
+          marker,
+          existingFiles,
+          committedPath !== null,
+        );
         if (decision.kind === 'prompt') {
           // Already hydrated for this marker (effect can re-run) — don't redo.
           if (recoveredSegmentsRef.current.length === 0) {
@@ -699,8 +771,15 @@ export function useVerseAudio({
           return;
         }
         clearPausedTake(marker.sessionKey);
+        const doomed = marker.segments.filter(uri => uri !== committedPath);
+        if (committedPath !== null && marker.takeId !== undefined) {
+          doomed.push(
+            recordingsScratchPath(marker.takeId, '.aac'),
+            recordingsScratchPath(marker.takeId, '.m4a'),
+          );
+        }
         await Promise.all(
-          marker.segments.map(uri =>
+          doomed.map(uri =>
             deleteFile(uri).catch(error => {
               log.warn('Failed to delete unrecoverable paused segment', {
                 uri,
@@ -902,6 +981,9 @@ export function useVerseAudio({
         );
         recoveredSegmentsRef.current = segments;
         const snapshot = capturePersistRef.current;
+        // A failed Stop left a take id on the marker; keep it so the eventual
+        // save still commits under that id (#1047).
+        const priorMarker = findOwnPausedTake(sessionKey, userId);
         upsertPausedTake({
           sessionKey,
           segments,
@@ -913,6 +995,9 @@ export function useVerseAudio({
           // the drafting mode changed before the take is resumed (#567).
           capture: snapshot ? toMarkerCapture(snapshot) : undefined,
           userId: userId ?? undefined,
+          ...(priorMarker?.takeId !== undefined
+            ? { takeId: priorMarker.takeId, phase: 'paused' as const }
+            : {}),
         });
       }
       dispatch({ type: 'PAUSE' });
@@ -1083,11 +1168,47 @@ export function useVerseAudio({
       // Persisting still happens for the old verse; only the saving state is
       // skipped when another query owns the reducer now (#979).
       if (isCurrent()) dispatch({ type: 'STOP' });
+      const totalDurationMs = recoveredElapsedMsRef.current + durationMs;
+      // Durable save intent, written before the commit: the take id, the full
+      // segment list and the captured account / assignment / verse. If the
+      // process dies from here on, relaunch either finishes the save under this
+      // id (not committed) or finds the committed row and clears the marker (#1047).
+      const priorMarker =
+        sessionKey === null ? undefined : findOwnPausedTake(sessionKey, userId);
+      const takeId = priorMarker?.takeId ?? allocateTakeId();
+      const writeSaveMarker = (phase: PausedTakePhase) => {
+        if (sessionKey === null) return;
+        // The marker is recovery insurance: a KV failure must not abort a save
+        // whose audio is still on disk.
+        try {
+          upsertPausedTake({
+            sessionKey,
+            segments: tempUris,
+            elapsedMs: totalDurationMs,
+            startedAt: new Date().toISOString(),
+            chapterAssignmentId: chapterAssignmentId ?? undefined,
+            verseNumber,
+            capture: toMarkerCapture(snapshot),
+            userId: userId ?? undefined,
+            takeId,
+            phase,
+          });
+        } catch (markerError) {
+          log.warn('Failed to write save-intent marker', {
+            takeId,
+            phase,
+            error: markerError,
+          });
+        }
+      };
+      inFlightSaveTakeIds.add(takeId);
+      writeSaveMarker('saving');
       const persistMeta = {
         ...snapshot,
+        id: takeId,
         tempUri: uri,
         tempUris,
-        durationMs: recoveredElapsedMsRef.current + durationMs,
+        durationMs: totalDurationMs,
       };
       log.debug('persisting take', {
         span: `${persistMeta.startChapter}:${persistMeta.startVerse}-${persistMeta.endChapter}:${persistMeta.endVerse}`,
@@ -1103,18 +1224,8 @@ export function useVerseAudio({
         // deleted after the DB insert). The marker only knows the segments up to
         // the last pause, so record the full list and duration — otherwise the
         // audio since that pause cannot be recovered on the next launch (#567).
-        if (sessionKey !== null) {
-          upsertPausedTake({
-            sessionKey,
-            segments: tempUris,
-            elapsedMs: persistMeta.durationMs,
-            startedAt: new Date().toISOString(),
-            chapterAssignmentId: chapterAssignmentId ?? undefined,
-            verseNumber,
-            capture: toMarkerCapture(snapshot),
-            userId: userId ?? undefined,
-          });
-        }
+        // The take id stays on the marker so the retry commits under the same id.
+        writeSaveMarker('paused');
         // The marker above is keyed to the old verse, so recovery finds this take
         // when the user returns. The refs and reducer now belong to another
         // query; writing the old snapshot into them would plant it there (#979).
@@ -1139,6 +1250,8 @@ export function useVerseAudio({
         // Return from inside the outer try so its catch (which clears all
         // recovery state and dispatches ERROR) is skipped.
         return;
+      } finally {
+        inFlightSaveTakeIds.delete(takeId);
       }
       // The take is committed and its segments are gone — clear the marker now,
       // before claim sync / reload can throw and strand a dangling marker.

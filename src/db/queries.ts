@@ -793,6 +793,34 @@ export async function hasPendingChapterClaimsForUser(
   }
 }
 
+/**
+ * True when the user has a claim row that still needs an assignment pull:
+ * `pending` (not pushed yet) or `claim_rejected` (the server answered 404/403
+ * and the reconcile after the pull resolves it). The catalogue quiet window
+ * must not skip the server for either (#1041).
+ */
+export async function hasPendingOrRejectedChapterClaimsForUser(
+  userId: number,
+): Promise<boolean> {
+  const db = getDatabase();
+  try {
+    const result = await db.execute(
+      `SELECT 1 AS present
+       FROM chapter_claim_queue
+       WHERE sync_status IN ('pending', 'claim_rejected') AND user_id = ?
+       LIMIT 1`,
+      [userId],
+    );
+    return (result.rows?.length ?? 0) > 0;
+  } catch (error) {
+    log.error('Error checking pending or rejected chapter claims', {
+      error,
+      userId,
+    });
+    throw error;
+  }
+}
+
 export async function hasPendingStageAdvancesForUser(
   userId: number,
 ): Promise<boolean> {
@@ -813,7 +841,7 @@ export async function hasPendingStageAdvancesForUser(
 }
 
 /**
- * Claims the server rejected with 404 (`sync_status = 'claim_rejected'`).
+ * Claims the server rejected with 404 or 403 (`sync_status = 'claim_rejected'`).
  * Kept after the claim POST so conflict can be persisted once the assignment
  * pull has run — a pre-pull `has_conflict` write is overwritten by the pull (#610).
  */
@@ -1968,6 +1996,7 @@ export async function getBibleTexts(
   bibleId: number,
   bookId: number,
   chapterNumber: number,
+  onError?: () => void,
 ): Promise<DBTypes.VerseData[]> {
   const db = getDatabase();
   try {
@@ -1995,6 +2024,7 @@ export async function getBibleTexts(
     }));
   } catch (error) {
     log.error('Error fetching bible texts', { error });
+    onError?.();
     return [];
   }
 }
@@ -2067,6 +2097,7 @@ export async function getBibleTextId(
   bookId: number,
   chapterNumber: number,
   verseNumber: number,
+  onError?: () => void,
 ): Promise<number | null> {
   const db = getDatabase();
   try {
@@ -2080,6 +2111,7 @@ export async function getBibleTextId(
     return row?.id ?? null;
   } catch (error) {
     log.error('Error resolving bible_text id', { error });
+    onError?.();
     return null;
   }
 }
@@ -2168,12 +2200,15 @@ export async function getPericopesForChapter(
 /**
  * Selected take ranges for Bible-tab recorded/partial status (#408). An
  * unreadable answer is `[]`; `onError` tells a caller it was not a real one.
+ * `recordedByUserId` is omitted to use the stored active user; pass `null` to
+ * force unattributed rows (`IS NULL`), which is not the same as omitting it.
  */
 export async function getSelectedTakeCoverages(
   bibleId: number,
   bookId: number,
   projectUnitId?: number | null,
   onError?: () => void,
+  recordedByUserId?: number | null,
 ): Promise<
   {
     granularity: string;
@@ -2184,7 +2219,8 @@ export async function getSelectedTakeCoverages(
   }[]
 > {
   const db = getDatabase();
-  const userId = parseUserId();
+  const userId =
+    recordedByUserId !== undefined ? recordedByUserId : parseUserId();
   const unit = recordingUnitScope(projectUnitId);
   try {
     const result = await db.execute(

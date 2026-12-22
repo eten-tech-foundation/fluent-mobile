@@ -443,66 +443,73 @@ export function createUploadOrchestrator(
      * retry checks membership again (#855).
      */
     let membershipError: unknown = null;
-    const transportAllowsNow = (): boolean =>
-      transportAllowsTransfer({
+    const shouldAbortPreflight = (): boolean =>
+      !started ||
+      version !== lifecycleVersion ||
+      isUserPaused() ||
+      suppressAutoUntilOnlineEdge ||
+      (reason === 'auto' && draftingHold);
+    const checkMembershipTransportGate = (): boolean => {
+      const membershipGate = transportAllowsTransfer({
         isOnline,
         isWifi,
         connectionType,
         uploadOverCellular: deps.getUploadOverCellular(),
-      }) === 'ok';
-    /**
-     * The session may be stopped (account switch), cancelled or paused while
-     * it waits. Checked after every await in the membership preflight, before
-     * any further request or write (#855). Cancel sets
-     * `suppressAutoUntilOnlineEdge` and Sync Now clears it on entry, so it
-     * stops either kind of session; the drafting hold only applies to
-     * automatic ones.
-     */
-    const sessionStillWanted = (): boolean =>
-      started &&
-      version === lifecycleVersion &&
-      !isUserPaused() &&
-      !suppressAutoUntilOnlineEdge &&
-      !(reason === 'auto' && draftingHold);
-    const reconcileHeld = async (): Promise<void> => {
+      });
+      if (membershipGate !== 'ok') {
+        const enteredWaitingWifi =
+          membershipGate === 'waiting_wifi' && phase !== 'waiting_wifi';
+        phase = membershipGate;
+        if (enteredWaitingWifi) deps.emit({ type: 'waiting_wifi' });
+        return true;
+      }
+      return false;
+    };
+    const reconcileHeld = async (): Promise<boolean> => {
       // No take for membership to affect: no request, no reconcile.
       if (!heldRecordingsChecked && deps.hasRecordingsAffectedByMembership) {
         const affected = await deps
           .hasRecordingsAffectedByMembership()
           .catch(() => true);
-        if (!affected) return;
-        if (!sessionStillWanted()) return;
+        if (shouldAbortPreflight()) return true;
+        if (!affected) return false;
+      } else if (shouldAbortPreflight()) {
+        return true;
       }
+      // The database lookup yielded; connectivity or the cellular preference
+      // may have changed before this session's first membership request.
+      if (checkMembershipTransportGate()) return true;
       // Membership first, once per session: reconciliation can only compare
       // against cached `user_projects`, so a removal that happened offline is
       // invisible until the server answers (#848).
       if (!membershipChecked) {
-        // The connection may have changed during the lookup above (e.g. to
-        // cellular with cellular uploads off): do not start the request then.
-        // A later call on an allowed connection still runs it.
-        if (!transportAllowsNow()) return;
         membershipChecked = true;
         if (deps.refreshMembershipBeforeUpload) {
           try {
             await deps.refreshMembershipBeforeUpload();
-            // Do not hold or release takes for a session that no longer runs.
-            if (!sessionStillWanted()) return;
           } catch (error) {
+            if (shouldAbortPreflight()) return true;
+            if (checkMembershipTransportGate()) return true;
             log.warn('Project membership refresh failed; deferring takes', {
               error,
             });
             // Nothing is uploaded against a cache we could not verify, and
-            // there is nothing fresh to reconcile against.
+            // there is nothing fresh to reconcile against. Takes wait; claims,
+            // deletes and stage advances still run.
             membershipError = error;
             heldRecordingsChecked = true;
-            return;
+            return false;
           }
+          if (shouldAbortPreflight()) return true;
+          if (checkMembershipTransportGate()) return true;
         }
       }
-      if (!deps.reconcileHeldBeforeUpload) return;
+      if (!deps.reconcileHeldBeforeUpload) return false;
       heldRecordingsChecked = true;
       try {
         const outcome = await deps.reconcileHeldBeforeUpload();
+        if (shouldAbortPreflight()) return true;
+        if (checkMembershipTransportGate()) return true;
         if (outcome.held > 0) {
           // Takes newly held are excluded from the pending query, so pending
           // work in other projects/chapters can still run this session (#855).
@@ -511,6 +518,8 @@ export function createUploadOrchestrator(
           });
         }
       } catch (error) {
+        if (shouldAbortPreflight()) return true;
+        if (checkMembershipTransportGate()) return true;
         log.warn(
           'Held-recording membership reconcile failed; deferring takes',
           {
@@ -519,6 +528,7 @@ export function createUploadOrchestrator(
         );
         membershipError = error;
       }
+      return false;
     };
     /** An early exit with membership unconfirmed still asks for a retry. */
     const retryIfMembershipFailed = (): void => {
@@ -550,8 +560,7 @@ export function createUploadOrchestrator(
         // them for this same automatic session. `evaluateAuto` has already
         // checked the transport gate, and `reconcileHeld` makes no request
         // when no take exists for membership to affect.
-        await reconcileHeld();
-        if (!started || version !== lifecycleVersion) return;
+        if (await reconcileHeld()) return;
         // Nothing queued means nothing for `/health` to gate. A clean empty
         // answer holds while no row is written and no work is announced.
         // Work that is queued is re-read after the probe below, as before.
@@ -630,11 +639,11 @@ export function createUploadOrchestrator(
 
       // #848 / #855: refresh membership from the server, then reconcile held
       // rows against it, before evaluating uploads. `reconcileHeld` runs the
-      // refresh once per session and returns true (deferring the session) when
-      // either step fails, so a user removed while offline cannot reach an
-      // upload attempt and a terminal failure (database lock / failed
-      // transaction) cannot delete or fail those takes here.
-      if (!heldRecordingsChecked) await reconcileHeld();
+      // refresh once per session and returns true when the session itself is
+      // no longer wanted or the transport gate closed. A membership failure
+      // defers takes only: claims, deletes and stage advances still run, and
+      // the session fails at the end so the bounded retry checks again.
+      if (!heldRecordingsChecked && (await reconcileHeld())) return;
       if (!started || version !== lifecycleVersion) return;
 
       const [chapters, hasStageWork, hasClaimWork] = await readPendingWork();

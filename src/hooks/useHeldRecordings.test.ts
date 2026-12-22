@@ -87,6 +87,27 @@ describe('useHeldRecordings (#855)', () => {
     );
   });
 
+  it('reloads and publishes updated rows when refreshKey increments', async () => {
+    rowsFor = async () => [held('a')];
+    const { result, rerender } = await renderHook(
+      ({ refreshKey }: { refreshKey: number }) => useHeldRecordings(refreshKey),
+      { initialProps: { refreshKey: 0 } },
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.recordings.map(r => r.id)).toEqual(['a']);
+    const loadsBeforeBump = mockGetHeldRecordings.mock.calls.length;
+
+    rowsFor = async () => [held('a'), held('b')];
+    await rerender({ refreshKey: 1 });
+
+    await waitFor(() =>
+      expect(result.current.recordings.map(r => r.id)).toEqual(['a', 'b']),
+    );
+    expect(mockGetHeldRecordings.mock.calls.length).toBeGreaterThan(
+      loadsBeforeBump,
+    );
+  });
+
   it('drops a load that resolves after the active account changed', async () => {
     const slow = deferred<HeldRecording[]>();
     rowsFor = () => slow.promise;

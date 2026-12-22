@@ -19,7 +19,9 @@ type ConnectivityListener = (
 ) => void;
 const mockReconcileHeldRecordings = jest.fn();
 const mockHasHeldRecordingsForUser = jest.fn();
+const mockGetPendingUploadChapters = jest.fn();
 const mockListeners = new Set<ConnectivityListener>();
+const mockSyncCompleteListeners = new Set<() => void>();
 const mockDrain = jest.fn();
 const mockClaimsDrain = jest.fn();
 const mockOtherAccountClaimsDrain = jest.fn();
@@ -30,9 +32,10 @@ const mockGetCredentials = jest.fn();
 const mockSetReauthRequired = jest.fn();
 const mockEmitReauth = jest.fn();
 const mockIsReauthRequired = jest.fn();
+const mockEmitHeldRecordingsChanged = jest.fn();
 
 jest.mock('../db/queries', () => ({
-  getDevicePendingUploadChapters: async () => [],
+  getDevicePendingUploadChapters: () => mockGetPendingUploadChapters(),
   getPendingChapterClaims: () => mockGetPendingChapterClaims(),
 }));
 jest.mock('../db/stageAdvanceQueueRepository', () => ({
@@ -101,10 +104,13 @@ jest.mock('./keychain', () => ({
   getCredentials: (id: string) => mockGetCredentials(id),
 }));
 jest.mock('./syncEvents', () => ({
-  emitHeldRecordingsChanged: jest.fn(),
+  emitHeldRecordingsChanged: () => mockEmitHeldRecordingsChanged(),
   emitUploadSessionEvent: (event: UploadSessionEvent) => mockEmit(event),
   emitAuthReauthRequired: (id: string) => mockEmitReauth(id),
-  onSyncComplete: jest.fn(),
+  onSyncComplete: (fn: () => void) => {
+    mockSyncCompleteListeners.add(fn);
+    return () => mockSyncCompleteListeners.delete(fn);
+  },
 }));
 jest.mock('../utils/logger', () => ({
   logger: {
@@ -157,9 +163,11 @@ beforeEach(() => {
   stopUploadOrchestrator();
   jest.clearAllMocks();
   mockListeners.clear();
+  mockSyncCompleteListeners.clear();
   mockGetCredentials.mockResolvedValue({ token: 'token-10' });
   mockIsReauthRequired.mockReturnValue(false);
   timers = [];
+  mockGetPendingUploadChapters.mockResolvedValue([]);
   mockGetPendingStageAdvances.mockResolvedValue([{ id: 1, userId: 10 }]);
   mockGetPendingChapterClaims.mockResolvedValue([]);
   mockClaimsDrain.mockResolvedValue({ synced: 0, conflicts: 0, failed: 0 });
@@ -401,6 +409,56 @@ describe('claim push result contract (#886)', () => {
 
       expect(mockReconcileHeldRecordings).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('releases and uploads held takes automatically on the next metadata sync after PM reassignment (#855)', async () => {
+    mockGetPendingStageAdvances.mockResolvedValue([]);
+    mockGetPendingChapterClaims.mockResolvedValue([]);
+    let reassigned = false;
+    let pendingChapters: Array<{ bookId: number; chapterNumber: number }> = [];
+    mockGetPendingUploadChapters.mockImplementation(async () => [
+      ...pendingChapters,
+    ]);
+    mockReconcileHeldRecordings.mockImplementation(async () => {
+      if (reassigned && pendingChapters.length === 0) {
+        pendingChapters = [{ bookId: 1, chapterNumber: 1 }];
+        return { held: 0, released: 1 };
+      }
+      return { held: 0, released: 0 };
+    });
+    const worker = {
+      uploadChapter: jest.fn().mockImplementation(async () => {
+        pendingChapters = [];
+      }),
+    };
+
+    startUploadOrchestrator({ schedule, worker });
+    connect();
+    await waitFor(() => mockReconcileHeldRecordings.mock.calls.length === 1);
+    await waitFor(() => eventTypes().includes('idle'));
+
+    // Before PM reassignment, the held takes stay on device and nothing uploads.
+    expect(mockReconcileHeldRecordings).toHaveBeenCalledTimes(1);
+    expect(mockReconcileHeldRecordings).toHaveBeenNthCalledWith(1, 10, [10]);
+    expect(mockEmitHeldRecordingsChanged).not.toHaveBeenCalled();
+    expect(worker.uploadChapter).not.toHaveBeenCalled();
+
+    // PM reassigns the chapter and the next metadata sync completes.
+    reassigned = true;
+    for (const listener of [...mockSyncCompleteListeners]) {
+      listener();
+    }
+
+    await waitFor(() => eventTypes().includes('complete'));
+    expect(mockReconcileHeldRecordings).toHaveBeenCalledTimes(2);
+    expect(mockReconcileHeldRecordings).toHaveBeenNthCalledWith(2, 10, [10]);
+    expect(mockEmitHeldRecordingsChanged).toHaveBeenCalledTimes(1);
+    expect(worker.uploadChapter).toHaveBeenCalledTimes(1);
+    expect(worker.uploadChapter).toHaveBeenCalledWith(
+      { bookId: 1, chapterNumber: 1 },
+      expect.any(AbortSignal),
+      expect.any(Function),
+    );
   });
 
   it('runs the claim push on reconnect when the claim queue cannot be read', async () => {

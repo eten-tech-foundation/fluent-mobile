@@ -31,6 +31,7 @@ import {
   startDownloadQueueAutoResume,
   stopDownloadQueueAutoResume,
 } from '../services/downloadQueueAutoResume';
+import { suspendDownloadQueueForAccountSwitch } from '../services/downloadQueueAccount';
 import {
   refreshSyncStatusStoreIfChanged,
   resetSyncStatusStore,
@@ -174,8 +175,9 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
       }
       if (!ready) return;
       // Housekeeping, off the path to the first screen. Launch recovery
-      // (`collectLaunchRecoveries`) skips orphans on its own, so order
-      // between the two doesn't matter.
+      // (`collectLaunchRecoveries`) skips orphans on its own. Save intents
+      // (`phase: 'saving'` with a `takeId`) are skipped here and settled by
+      // launch recovery, which checks whether the take already committed.
       clearOrphanedPausedTakes()
         .then(removed => {
           markStartup('paused_takes_cleared', { removed });
@@ -228,6 +230,9 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
       stopUploadProgressNotification();
       stopUploadOrchestrator();
       stopDownloadQueueAutoResume(stopAutoResume);
+      // Pause (not cancel) the previous account's in-flight download so its
+      // progress survives and the next account starts from an idle worker (#1048).
+      void suspendDownloadQueueForAccountSwitch();
       resetSyncStatusStore();
     };
     // userSwitchEpoch: stop/restart so pending downloads cannot resume for the previous account

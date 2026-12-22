@@ -61,6 +61,7 @@ const mockPause = jest.fn();
 const mockCancel = jest.fn();
 const mockResumeUploads = jest.fn();
 const mockSyncNowFromHook = jest.fn();
+const mockUseHeldRecordings = jest.fn();
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({
@@ -135,10 +136,13 @@ jest.mock('../../hooks/usePlaybackEngine', () => ({
 }));
 
 jest.mock('../../hooks/useHeldRecordings', () => ({
-  useHeldRecordings: () => ({
-    recordings: mockHeldRecordings,
-    loading: false,
-  }),
+  useHeldRecordings: (...args: unknown[]) => {
+    mockUseHeldRecordings(...args);
+    return {
+      recordings: mockHeldRecordings,
+      loading: false,
+    };
+  },
 }));
 
 let mockOtherAccountNeedsSignIn = false;
@@ -833,6 +837,30 @@ describe('SyncScreen', () => {
 
     expect(screen.queryByTestId('sync-held-section')).toBeNull();
     expect(screen.queryByTestId('sync-held-banner')).toBeNull();
+  });
+
+  it('passes an incrementing refreshKey to useHeldRecordings after Sync Now (#855)', async () => {
+    await render(<SyncScreen />);
+    expect(mockUseHeldRecordings).toHaveBeenCalledWith(0);
+
+    await fireEvent.press(screen.getByTestId('sync-action-sync-now'));
+
+    await waitFor(() => {
+      const keys = mockUseHeldRecordings.mock.calls.map(([key]) => key);
+      expect(keys[keys.length - 1]).toBeGreaterThan(0);
+    });
+  });
+
+  it('passes an incrementing refreshKey to useHeldRecordings after Cancel (#855)', async () => {
+    mockPageStatus = 'syncing';
+    await render(<SyncScreen />);
+    expect(mockUseHeldRecordings).toHaveBeenCalledWith(0);
+
+    await fireEvent.press(screen.getByTestId('sync-action-cancel'));
+
+    await waitFor(() => {
+      expect(mockUseHeldRecordings).toHaveBeenLastCalledWith(1);
+    });
   });
 
   it('shows failed upload detail while offline', async () => {

@@ -3029,6 +3029,214 @@ describe('uploadOrchestrator', () => {
     expect(h.orchestrator.getSnapshot().phase).toBe('waiting_wifi');
   });
 
+  it('defers membership refresh when Wi-Fi drops during the affected-takes lookup (#855)', async () => {
+    const refresh = jest.fn(async () => undefined);
+    let finishLookup!: (affected: boolean) => void;
+    const lookup = jest.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          finishLookup = resolve;
+        }),
+    );
+    const h = createHarness({
+      uploadOverCellular: false,
+      refreshMembershipBeforeUpload: refresh,
+      hasRecordingsAffectedByMembership: lookup,
+    });
+
+    h.emitConnectivity(true, true);
+    await h.flush();
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    h.emitConnectivity(true, false);
+    finishLookup(true);
+    await h.flush();
+    await h.flush();
+
+    expect(refresh).not.toHaveBeenCalled();
+    expect(h.uploaded).toEqual([]);
+    expect(h.orchestrator.getSnapshot().phase).toBe('waiting_wifi');
+
+    h.emitConnectivity(true, true);
+    await h.flush();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    finishLookup(true);
+    await h.flush();
+    await h.flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pause', 'cancel', 'drafting hold'] as const)(
+    'skips membership refresh and reconcile when %s occurs during the affected-takes lookup (#858)',
+    async interrupt => {
+      const refresh = jest.fn(async () => undefined);
+      const reconcile = jest.fn(async () => ({ held: 0, released: 0 }));
+      let finishLookup!: (affected: boolean) => void;
+      const lookup = jest.fn(
+        () =>
+          new Promise<boolean>(resolve => {
+            finishLookup = resolve;
+          }),
+      );
+      const h = createHarness({
+        uploadOverCellular: false,
+        refreshMembershipBeforeUpload: refresh,
+        reconcileHeldBeforeUpload: reconcile,
+        hasRecordingsAffectedByMembership: lookup,
+      });
+
+      h.emitConnectivity(true, true);
+      await h.flush();
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      if (interrupt === 'pause') {
+        await h.orchestrator.pause();
+      } else if (interrupt === 'cancel') {
+        await h.orchestrator.cancel();
+      } else {
+        await h.orchestrator.setDraftingHold(true);
+      }
+
+      finishLookup(true);
+      await h.flush();
+      await h.flush();
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(h.uploaded).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['Wi-Fi loss', true, false],
+    ['offline', false, false],
+  ] as const)(
+    'stays paused when user pauses and %s occurs before the affected-takes lookup completes (#858)',
+    async (_label, isOnline, isWifi) => {
+      const refresh = jest.fn(async () => undefined);
+      const reconcile = jest.fn(async () => ({ held: 0, released: 0 }));
+      let finishLookup!: (affected: boolean) => void;
+      const lookup = jest.fn(
+        () =>
+          new Promise<boolean>(resolve => {
+            finishLookup = resolve;
+          }),
+      );
+      const h = createHarness({
+        uploadOverCellular: false,
+        refreshMembershipBeforeUpload: refresh,
+        reconcileHeldBeforeUpload: reconcile,
+        hasRecordingsAffectedByMembership: lookup,
+      });
+
+      h.emitConnectivity(true, true);
+      await h.flush();
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      await h.orchestrator.pause();
+      h.emitConnectivity(isOnline, isWifi);
+
+      finishLookup(true);
+      await h.flush();
+      await h.flush();
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(h.uploaded).toEqual([]);
+      expect(h.orchestrator.getSnapshot().phase).toBe('paused');
+    },
+  );
+
+  it.each(['stop', 'cancel'] as const)(
+    'does not reconcile when a deferred membership refresh finishes after %s (#858)',
+    async interrupt => {
+      let finishRefresh!: () => void;
+      const refresh = jest.fn(
+        () =>
+          new Promise<void>(resolve => {
+            finishRefresh = resolve;
+          }),
+      );
+      const reconcile = jest.fn(async () => ({ held: 0, released: 0 }));
+      const h = createHarness({
+        uploadOverCellular: false,
+        refreshMembershipBeforeUpload: refresh,
+        reconcileHeldBeforeUpload: reconcile,
+        hasRecordingsAffectedByMembership: async () => true,
+      });
+
+      h.emitConnectivity(true, true);
+      await h.flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+
+      if (interrupt === 'stop') {
+        h.orchestrator.stop();
+      } else {
+        await h.orchestrator.cancel();
+      }
+
+      finishRefresh();
+      await h.flush();
+      await h.flush();
+
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(h.uploaded).toEqual([]);
+    },
+  );
+
+  it.each(['resolve', 'reject'] as const)(
+    'defers to waiting_wifi when Wi-Fi drops while membership refresh awaits and %ss (#858)',
+    async outcome => {
+      let resolveRefresh!: () => void;
+      let rejectRefresh!: (error: Error) => void;
+      const refresh = jest.fn(async (): Promise<void> => undefined);
+      refresh.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            resolveRefresh = resolve;
+            rejectRefresh = reject;
+          }),
+      );
+      const reconcile = jest.fn(async () => ({ held: 0, released: 0 }));
+      const h = createHarness({
+        uploadOverCellular: false,
+        refreshMembershipBeforeUpload: refresh,
+        reconcileHeldBeforeUpload: reconcile,
+        hasRecordingsAffectedByMembership: async () => true,
+      });
+
+      h.emitConnectivity(true, true);
+      await h.flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+
+      h.emitConnectivity(true, false);
+      if (outcome === 'resolve') {
+        resolveRefresh();
+      } else {
+        rejectRefresh(new Error('network blip'));
+      }
+      await h.flush();
+      await h.flush();
+
+      expect(reconcile).not.toHaveBeenCalled();
+      expect(h.uploaded).toEqual([]);
+      expect(h.pendingTimers()).toEqual([]);
+      expect(h.orchestrator.getSnapshot().phase).toBe('waiting_wifi');
+
+      h.emitConnectivity(true, true);
+      await h.flush();
+      await h.flush();
+
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(h.uploaded).toEqual([
+        { bookId: 1, chapterNumber: 1 },
+        { bookId: 1, chapterNumber: 2 },
+      ]);
+      expect(h.orchestrator.getSnapshot().phase).toBe('idle');
+    },
+  );
+
   it('refreshes membership and releases held takes before the empty-queue shortcut when takes exist (#855)', async () => {
     const refresh = jest.fn(async () => undefined);
     const h = createHarness({

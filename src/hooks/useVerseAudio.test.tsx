@@ -93,6 +93,9 @@ jest.mock('../utils/audioStorage', () => ({
   fileExists: (...args: unknown[]) => mockFileExists(...args),
   fileSize: (...args: unknown[]) => mockFileSize(...args),
   recordingPath: jest.fn((id: string) => `/recordings/${id}.m4a`),
+  recordingsScratchPath: jest.fn(
+    (id: string, ext: string) => `/recordings/${id}.part${ext}`,
+  ),
 }));
 
 jest.mock('../services/connectivity', () => ({
@@ -600,6 +603,7 @@ describe('useVerseAudio', () => {
 
     expect(mockRecordingStop).toHaveBeenCalled();
     expect(persistTake).toHaveBeenCalledWith({
+      id: expect.stringMatching(/^rec_/),
       bibleTextId: 42,
       viewBibleTextId: 42,
       projectUnitId: null,
@@ -1884,6 +1888,290 @@ describe('useVerseAudio', () => {
     expect(result.current.state).toBe('recorded');
   });
 
+  describe('durable save intent (#1047)', () => {
+    it('writes a saving marker with the take id before persist resolves', async () => {
+      let finishPersist!: (value: {
+        id: string;
+        localFilePath: string;
+      }) => void;
+      persistTake.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishPersist = resolve;
+          }),
+      );
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...recoveryArgs(), userId: 5 }),
+      );
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => {
+        await result.current.start();
+      });
+
+      let stopping!: Promise<void>;
+      await act(async () => {
+        stopping = result.current.stop();
+      });
+      await waitFor(() => expect(persistTake).toHaveBeenCalledTimes(1));
+
+      const persisted = persistTake.mock.calls[0]![0] as { id: string };
+      expect(persisted.id).toMatch(/^rec_/);
+      // Intent is durable while the save is still in flight.
+      expect(mockPausedMarkers).toEqual([
+        expect.objectContaining({
+          sessionKey: '7:3',
+          takeId: persisted.id,
+          phase: 'saving',
+          segments: ['file:///tmp/take.m4a'],
+          elapsedMs: 500,
+          userId: 5,
+          chapterAssignmentId: 7,
+          verseNumber: 3,
+          capture: expect.objectContaining({ bibleTextId: 42 }),
+        }),
+      ]);
+
+      await act(async () => {
+        finishPersist({ id: persisted.id, localFilePath: '/recordings/x.m4a' });
+        await stopping;
+      });
+      expect(mockPausedMarkers).toEqual([]);
+      expect(result.current.state).toBe('recorded');
+    });
+
+    it('retries a failed save under the same take id and keeps the segments', async () => {
+      persistTake.mockRejectedValueOnce(new Error('disk full'));
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => {
+        await result.current.start();
+      });
+      await act(async () => {
+        await result.current.stop();
+      });
+
+      const firstId = (persistTake.mock.calls[0]![0] as { id: string }).id;
+      expect(result.current.state).toBe('paused');
+      expect(mockPausedMarkers).toEqual([
+        expect.objectContaining({
+          takeId: firstId,
+          phase: 'paused',
+          segments: ['file:///tmp/take.m4a'],
+        }),
+      ]);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await result.current.stop();
+      });
+
+      expect(persistTake).toHaveBeenCalledTimes(2);
+      expect(persistTake.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({ id: firstId }),
+      );
+      expect(mockPausedMarkers).toEqual([]);
+    });
+
+    it('reuses the take id of a recovered saving marker', async () => {
+      mockPausedMarkers.push({
+        ...recoveredMarker(),
+        takeId: 'rec_interrupted',
+        phase: 'saving',
+      });
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('paused'));
+
+      await act(async () => {
+        await result.current.stop();
+      });
+
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'rec_interrupted',
+          tempUris: ['file:///old.aac'],
+        }),
+      );
+      expect(mockPausedMarkers).toEqual([]);
+    });
+
+    it('does not recover over a take whose save already committed', async () => {
+      const committed = makeTake({
+        id: 'rec_done',
+        localFilePath: '/recordings/rec_done.m4a',
+      });
+      loadTakes.mockResolvedValue([committed]);
+      const findTakeById = jest.fn().mockResolvedValue(committed);
+      // Process died after the commit, before the marker was cleared.
+      mockPausedMarkers.push({
+        ...recoveredMarker(),
+        // The committed file is also listed, to prove it is never deleted.
+        segments: ['file:///old.aac', '/recordings/rec_done.m4a'],
+        takeId: 'rec_done',
+        phase: 'saving',
+      });
+
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...recoveryArgs(), findTakeById }),
+      );
+      await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+
+      expect(findTakeById).toHaveBeenCalledWith('rec_done');
+      expect(result.current.state).toBe('recorded');
+      expect(result.current.takes).toHaveLength(1);
+      expect(mockPausedMarkers).toEqual([]);
+      expect(persistTake).not.toHaveBeenCalled();
+      expect(mockDeleteFile).toHaveBeenCalledWith('file:///old.aac');
+      expect(mockDeleteFile).toHaveBeenCalledWith(
+        '/recordings/rec_done.part.aac',
+      );
+      expect(mockDeleteFile).toHaveBeenCalledWith(
+        '/recordings/rec_done.part.m4a',
+      );
+      expect(mockDeleteFile).not.toHaveBeenCalledWith(
+        '/recordings/rec_done.m4a',
+      );
+    });
+
+    it('keeps the audio and recovers when the committed-take lookup rejects', async () => {
+      mockPausedMarkers.push({
+        ...recoveredMarker(),
+        takeId: 'rec_unknown',
+        phase: 'saving',
+      });
+      const findTakeById = jest.fn().mockRejectedValue(new Error('db busy'));
+
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...recoveryArgs(), findTakeById }),
+      );
+
+      await waitFor(() => expect(result.current.state).toBe('paused'));
+      expect(result.current.takesLoaded).toBe(true);
+      expect(mockPausedMarkers).toHaveLength(1);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+    });
+
+    it('does not recover a saving marker whose Stop is still saving in this process', async () => {
+      let finishPersist!: (value: {
+        id: string;
+        localFilePath: string;
+      }) => void;
+      persistTake.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishPersist = resolve;
+          }),
+      );
+      const first = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(first.result.current.state).toBe('idle'));
+      await act(async () => {
+        await first.result.current.start();
+      });
+      let stopping!: Promise<void>;
+      await act(async () => {
+        stopping = first.result.current.stop();
+      });
+      await waitFor(() => expect(persistTake).toHaveBeenCalledTimes(1));
+      const id = (persistTake.mock.calls[0]![0] as { id: string }).id;
+      expect(mockPausedMarkers).toEqual([
+        expect.objectContaining({ takeId: id, phase: 'saving' }),
+      ]);
+
+      // The user returns to the verse while the save is running.
+      const second = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(second.result.current.takesLoaded).toBe(true));
+
+      expect(second.result.current.state).toBe('idle');
+      expect(mockPausedMarkers).toHaveLength(1);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+
+      await act(async () => {
+        finishPersist({ id, localFilePath: '/recordings/x.m4a' });
+        await stopping;
+      });
+      expect(mockPausedMarkers).toEqual([]);
+
+      // Once the save settled, a failed one is recoverable again.
+      mockPausedMarkers.push({
+        ...recoveredMarker(),
+        takeId: id,
+        phase: 'saving',
+      });
+      const third = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(third.result.current.state).toBe('paused'));
+    });
+
+    it('still saves when the save-intent marker cannot be written', async () => {
+      mockUpsertPausedTake.mockImplementationOnce(() => {
+        throw new Error('kv unavailable');
+      });
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => {
+        await result.current.start();
+      });
+      await act(async () => {
+        await result.current.stop();
+      });
+
+      expect(persistTake).toHaveBeenCalledTimes(1);
+      expect(result.current.state).toBe('recorded');
+    });
+
+    it('keeps the take id through a failed Stop, Resume, Pause and Stop', async () => {
+      persistTake.mockRejectedValueOnce(new Error('disk full'));
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => {
+        await result.current.start();
+      });
+      await act(async () => {
+        await result.current.stop();
+      });
+      const firstId = (persistTake.mock.calls[0]![0] as { id: string }).id;
+      expect(result.current.state).toBe('paused');
+
+      await act(async () => {
+        await result.current.resume();
+      });
+      await act(async () => {
+        await result.current.pause();
+      });
+      // Pause rewrites the marker; it must not drop the take id.
+      expect(mockPausedMarkers).toEqual([
+        expect.objectContaining({ takeId: firstId, phase: 'paused' }),
+      ]);
+
+      await act(async () => {
+        await result.current.resume();
+      });
+      await act(async () => {
+        await result.current.stop();
+      });
+
+      expect(persistTake).toHaveBeenCalledTimes(2);
+      expect(persistTake.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({ id: firstId }),
+      );
+      expect(mockPausedMarkers).toEqual([]);
+    });
+
+    it('still recovers a saving marker whose take is not committed', async () => {
+      mockPausedMarkers.push({
+        ...recoveredMarker(),
+        takeId: 'rec_pending',
+        phase: 'saving',
+      });
+      const findTakeById = jest.fn().mockResolvedValue(null);
+
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...recoveryArgs(), findTakeById }),
+      );
+
+      await waitFor(() => expect(result.current.state).toBe('paused'));
+      expect(mockPausedMarkers).toHaveLength(1);
+    });
+  });
+
   it('resumes after a multi-segment save failure without duplicating audio or elapsed time', async () => {
     mockPausedMarkers.push(recoveredMarker());
     persistTake.mockRejectedValueOnce(new Error('disk full'));
@@ -2503,6 +2791,7 @@ describe('useVerseAudio', () => {
     });
 
     expect(persistTake).toHaveBeenCalledWith({
+      id: expect.stringMatching(/^rec_/),
       bibleTextId: 103,
       viewBibleTextId: 105,
       projectUnitId: null,
