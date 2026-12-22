@@ -258,7 +258,10 @@ describeReal('automatic empty-queue checks against real SQLite', () => {
 
     await returnHome();
 
-    expect(mockPushStages).toHaveBeenCalledWith(new Map([[7, 'owner-token']]));
+    expect(mockPushStages).toHaveBeenCalledWith(
+      new Map([[7, 'owner-token']]),
+      expect.any(Function),
+    );
     expect(uploadChapter).not.toHaveBeenCalled();
   });
 
@@ -270,7 +273,11 @@ describeReal('automatic empty-queue checks against real SQLite', () => {
 
     await returnHome();
 
-    expect(mockPushClaims).toHaveBeenCalledWith(7, 'owner-token');
+    expect(mockPushClaims).toHaveBeenCalledWith(
+      7,
+      'owner-token',
+      expect.any(Function),
+    );
   });
 
   it('finds a take written while the empty check was reading', async () => {

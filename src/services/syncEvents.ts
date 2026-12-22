@@ -136,7 +136,12 @@ export type UploadSessionEvent =
   | { type: 'cancelled' }
   | { type: 'complete' }
   | { type: 'waiting_wifi' }
-  | { type: 'idle' };
+  /**
+   * The session ended without `complete`: nothing was queued, or work remains.
+   * `contentChanged` is set when some work still landed (another account's
+   * work may be what remains), so lists must re-read (#854).
+   */
+  | { type: 'idle'; contentChanged?: true };
 
 type UploadSessionListener = (event: UploadSessionEvent) => void;
 

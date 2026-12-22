@@ -23,11 +23,21 @@ export type SyncPendingStageAdvancesResult = {
   dropped: number;
   failed: number;
   /**
-   * This drain's rows left pending behind an earlier stage change it could not
-   * send (another account's, or an account that must sign in again). Not a
-   * failure: they go once the earlier change lands (#854).
+   * This drain's rows left pending behind another account's earlier stage
+   * change on the chapter. Not a failure: they go once that change lands (#854).
    */
   blocked: number;
+  /**
+   * Accounts with a row that was tried and failed; a retry may send it. This
+   * and the next two lists are set by multi-account drains only, absent when
+   * empty. They account for every row left pending: each one either names its
+   * own account here or sits behind a row that does (#854).
+   */
+  failedOwners?: number[];
+  /** Accounts with a row waiting for their own earlier takes or deletes. */
+  ownTakesOwners?: number[];
+  /** Accounts with a row this drain could not try: no token, or a rejected one. */
+  unsentOwners?: number[];
 };
 
 type DrainOptions = {
@@ -38,9 +48,23 @@ type DrainOptions = {
    * account) rethrows it, so its session fails into the sign-in path.
    */
   onOwnerAuthFailure?: (userId: number) => boolean;
+  /**
+   * Called once rows have landed or resolved, before any later throw. May be
+   * called more than once per drain. A caller that joins a running drain hears
+   * at once about rows that drain already landed, since the shared result
+   * counts them too.
+   */
+  onLanded?: () => void;
 };
 
-const inFlight = new Map<string, Promise<SyncPendingStageAdvancesResult>>();
+/** One running or queued drain. Its listeners go away with it. */
+type InFlightDrain = {
+  pass: Promise<SyncPendingStageAdvancesResult>;
+  landedListeners: Set<() => void>;
+  landed: boolean;
+};
+
+const inFlight = new Map<string, InFlightDrain>();
 // A call that joins a pass already in flight may have been triggered after that
 // pass read its state (e.g. takes just finished uploading). Run one more pass.
 const rerunRequested = new Set<string>();
@@ -62,6 +86,10 @@ export function __resetStageAdvanceSyncForTests(): void {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function distinct(ids: Iterable<number>): number[] {
+  return [...new Set(ids)];
 }
 
 function normalizeStatus(status: string): string {
@@ -118,8 +146,9 @@ export async function syncPendingStageAdvances(
 export async function drainStageAdvancesForAccounts(
   tokens: ReadonlyMap<number, string>,
   onOwnerAuthFailure: (userId: number) => boolean,
+  onLanded?: () => void,
 ): Promise<SyncPendingStageAdvancesResult> {
-  return runSingleFlight(tokens, { onOwnerAuthFailure });
+  return runSingleFlight(tokens, { onOwnerAuthFailure, onLanded });
 }
 
 function runSingleFlight(
@@ -137,13 +166,24 @@ function runSingleFlight(
   if (existing) {
     latestTokens.set(key, tokens);
     rerunRequested.add(key);
-    return existing;
+    if (options.onLanded) {
+      existing.landedListeners.add(options.onLanded);
+      if (existing.landed) options.onLanded();
+    }
+    return existing.pass;
   }
+  const landedListeners = new Set<() => void>();
+  if (options.onLanded) landedListeners.add(options.onLanded);
+  const notifyLanded = (): void => {
+    drain.landed = true;
+    for (const listener of landedListeners) listener();
+  };
   // Drains with different keys can touch the same rows (a multi-account drain
   // covers every single-user one). Submit advances whatever stage the server
   // is on, so two drains sending one row would move the chapter twice (#854).
   // Run every drain one at a time behind a single lock.
-  const run = () => runDrainPasses(key, tokens, options);
+  const run = () =>
+    runDrainPasses(key, tokens, { ...options, onLanded: notifyLanded });
   const pass = (drainLock ? drainLock.then(run) : run()).finally(() => {
     rerunRequested.delete(key);
     latestTokens.delete(key);
@@ -152,7 +192,9 @@ function runSingleFlight(
   });
   const settled = pass.catch(() => undefined);
   drainLock = settled;
-  inFlight.set(key, pass);
+  // Assigned before any row can land: a drain first awaits its queue read.
+  const drain: InFlightDrain = { pass, landedListeners, landed: false };
+  inFlight.set(key, drain);
   return pass;
 }
 
@@ -167,12 +209,17 @@ async function runDrainPasses(
       latestTokens.get(key) ?? tokens,
       options,
     );
+    const failedOwners = distinct([
+      ...(total.failedOwners ?? []),
+      ...(next.failedOwners ?? []),
+    ]);
     total = {
+      // Rows still blocked or waiting after the last pass, not a running sum.
+      ...next,
       synced: total.synced + next.synced,
       dropped: total.dropped + next.dropped,
       failed: total.failed + next.failed,
-      // Rows still blocked after the last pass, not a running sum.
-      blocked: next.blocked,
+      ...(failedOwners.length > 0 ? { failedOwners } : {}),
     };
   }
   return total;
@@ -187,19 +234,22 @@ async function drainStageAdvances(
   let dropped = 0;
   let failed = 0;
   let blocked = 0;
-  const holdAssignmentIds = new Set<number>();
+  // Chapters whose earlier row was tried and left pending, and why.
+  const holds = new Map<number, { userId: number; ownTakes: boolean }>();
   // Chapters with an earlier queued stage change this drain cannot send (another
   // account's, or one whose session expired). A later row on the same chapter
   // waits for it: sending it first would find the server a stage behind and
   // the keep-lower rule would silently drop it (#854 / #847).
   const blockedAssignmentIds = new Set<number>();
   const signInRequiredOwners = new Set<number>();
+  const unsentOwners = new Set<number>();
 
   for (const row of pending) {
     const token = tokens.get(row.userId);
     if (!tokens.has(row.userId) || signInRequiredOwners.has(row.userId)) {
       // That account's own rows wait for it to sign in (the Sync page says
       // so); only other accounts' rows held behind them count as `blocked`.
+      unsentOwners.add(row.userId);
       blockedAssignmentIds.add(row.chapterAssignmentId);
       continue;
     }
@@ -211,11 +261,15 @@ async function drainStageAdvances(
       blocked += 1;
       continue;
     }
-    if (holdAssignmentIds.has(row.chapterAssignmentId)) continue;
+    const hold = holds.get(row.chapterAssignmentId);
+    if (hold) {
+      if (hold.userId !== row.userId) blocked += 1;
+      continue;
+    }
 
-    const holdRest = (): void => {
+    const holdRest = (ownTakes = false): void => {
       // Later chained rows (same assignment, later from/to) stay pending.
-      holdAssignmentIds.add(row.chapterAssignmentId);
+      holds.set(row.chapterAssignmentId, { userId: row.userId, ownTakes });
     };
 
     try {
@@ -342,7 +396,7 @@ async function drainStageAdvances(
           chapterAssignmentId: row.chapterAssignmentId,
           userId: row.userId,
         });
-        holdRest();
+        holdRest(true);
         continue;
       }
 
@@ -431,9 +485,28 @@ async function drainStageAdvances(
         throw error;
       }
       signInRequiredOwners.add(row.userId);
+      unsentOwners.add(row.userId);
       blockedAssignmentIds.add(row.chapterAssignmentId);
+    } finally {
+      // Before a rethrown 401 discards the counts (#854).
+      if (synced + dropped > 0) options.onLanded?.();
     }
   }
 
-  return { synced, dropped, failed, blocked };
+  const result = { synced, dropped, failed, blocked };
+  // A single-user drain's caller already knows whose rows these are.
+  if (!options.onOwnerAuthFailure) return result;
+  const holders = [...holds.values()];
+  const failedOwners = distinct(
+    holders.filter(hold => !hold.ownTakes).map(hold => hold.userId),
+  );
+  const ownTakesOwners = distinct(
+    holders.filter(hold => hold.ownTakes).map(hold => hold.userId),
+  );
+  return {
+    ...result,
+    ...(failedOwners.length > 0 ? { failedOwners } : {}),
+    ...(ownTakesOwners.length > 0 ? { ownTakesOwners } : {}),
+    ...(unsentOwners.size > 0 ? { unsentOwners: [...unsentOwners] } : {}),
+  };
 }

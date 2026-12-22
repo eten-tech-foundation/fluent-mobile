@@ -709,11 +709,51 @@ describe('stage advances from several accounts on one device (#854)', () => {
         new Map([[2, 'token-2']]),
         jest.fn(() => true),
       ),
-    ).resolves.toEqual({ synced: 0, dropped: 0, failed: 0, blocked: 1 });
+    ).resolves.toEqual({
+      synced: 0,
+      dropped: 0,
+      failed: 0,
+      blocked: 1,
+      unsentOwners: [9],
+    });
 
     expect(getAssignment).not.toHaveBeenCalled();
     expect(setStatus).not.toHaveBeenCalled();
     expect(deleteRow).not.toHaveBeenCalled();
+  });
+
+  it("names A when its advance fails, holds B's behind it, and keeps what landed", async () => {
+    const otherChapter = { ...aToPeerCheck, id: 3, chapterAssignmentId: 8 };
+    listPending.mockResolvedValue([
+      { ...otherChapter, userId: 2 },
+      aToPeerCheck,
+      bToCommunityReview,
+    ]);
+    getAssignment.mockImplementation(async (id: number) => ({
+      ...assignment('draft'),
+      chapterAssignmentId: id,
+    }));
+    submitAssignment.mockImplementation(async (id: number) => {
+      if (id === 7) throw new Error('unavailable');
+      return { ...assignment('peer_check'), chapterAssignmentId: id };
+    });
+
+    await expect(
+      drainStageAdvancesForAccounts(
+        new Map([
+          [9, 'token-9'],
+          [2, 'token-2'],
+        ]),
+        jest.fn(() => true),
+      ),
+    ).resolves.toEqual({
+      synced: 1,
+      dropped: 0,
+      failed: 1,
+      blocked: 1,
+      failedOwners: [9],
+    });
+    expect(deleteRow.mock.calls).toEqual([[3]]);
   });
 
   it("holds B's advance while A's own takes are still uploading", async () => {
@@ -728,7 +768,13 @@ describe('stage advances from several accounts on one device (#854)', () => {
         ]),
         jest.fn(() => true),
       ),
-    ).resolves.toEqual({ synced: 0, dropped: 0, failed: 0, blocked: 0 });
+    ).resolves.toEqual({
+      synced: 0,
+      dropped: 0,
+      failed: 0,
+      blocked: 1,
+      ownTakesOwners: [9],
+    });
 
     // A waits for its own takes; B is held behind A (same chapter) and is
     // never sent against a server still in draft.
@@ -766,7 +812,13 @@ describe('stage advances from several accounts on one device (#854)', () => {
         ]),
         onOwnerAuthFailure,
       ),
-    ).resolves.toEqual({ synced: 1, dropped: 0, failed: 0, blocked: 0 });
+    ).resolves.toEqual({
+      synced: 1,
+      dropped: 0,
+      failed: 0,
+      blocked: 0,
+      unsentOwners: [9],
+    });
 
     expect(onOwnerAuthFailure).toHaveBeenCalledWith(9);
     expect(submitAssignment).toHaveBeenCalledWith(8, 'token-2');
@@ -792,7 +844,13 @@ describe('stage advances from several accounts on one device (#854)', () => {
         ]),
         jest.fn(() => true),
       ),
-    ).resolves.toEqual({ synced: 0, dropped: 0, failed: 0, blocked: 1 });
+    ).resolves.toEqual({
+      synced: 0,
+      dropped: 0,
+      failed: 0,
+      blocked: 1,
+      unsentOwners: [9],
+    });
 
     // A's rejected token is sent once, never for A's second row.
     expect(getAssignment).toHaveBeenCalledTimes(1);
@@ -850,6 +908,151 @@ describe('stage advances from several accounts on one device (#854)', () => {
       ),
     ).rejects.toBeInstanceOf(AuthError);
     expect(onOwnerAuthFailure).toHaveBeenCalledWith(9);
+  });
+
+  it("reports a landed advance before the active account's 401 ends the drain", async () => {
+    listPending.mockResolvedValue([
+      { ...bToCommunityReview, chapterAssignmentId: 8 },
+      aToPeerCheck,
+    ]);
+    getAssignment.mockImplementation(async (_id: number, token?: string) => {
+      if (token === 'token-9') throw new AuthError('expired', 'TOKEN_EXPIRED');
+      return { ...assignment('peer_check'), chapterAssignmentId: 8 };
+    });
+    submitAssignment.mockResolvedValue({
+      ...assignment('community_review'),
+      chapterAssignmentId: 8,
+    });
+    const onLanded = jest.fn();
+
+    await expect(
+      drainStageAdvancesForAccounts(
+        new Map([
+          [9, 'token-9'],
+          [2, 'token-2'],
+        ]),
+        userId => userId !== 9,
+        onLanded,
+      ),
+    ).rejects.toBeInstanceOf(AuthError);
+    expect(deleteRow.mock.calls).toEqual([[2]]);
+    expect(onLanded).toHaveBeenCalled();
+  });
+
+  describe('a caller that joins a running drain', () => {
+    const tokens = () =>
+      new Map([
+        [9, 'token-9'],
+        [2, 'token-2'],
+      ]);
+    const drain = (onLanded: () => void) =>
+      drainStageAdvancesForAccounts(tokens(), userId => userId !== 9, onLanded);
+    /** User 2's advance on chapter 8, then user 9's on chapter 7. */
+    let answers: Map<number, (status: string | Error) => void>;
+
+    beforeEach(() => {
+      answers = new Map();
+      listPending.mockResolvedValue([
+        { ...bToCommunityReview, chapterAssignmentId: 8 },
+        aToPeerCheck,
+      ]);
+      getAssignment.mockImplementation(
+        (id: number) =>
+          new Promise((resolve, reject) => {
+            answers.set(id, status =>
+              status instanceof Error
+                ? reject(status)
+                : resolve({ ...assignment(status), chapterAssignmentId: id }),
+            );
+          }),
+      );
+      submitAssignment.mockResolvedValue({
+        ...assignment('community_review'),
+        chapterAssignmentId: 8,
+      });
+    });
+
+    it('hears about a row that lands after it joined, though the drain then rejects', async () => {
+      const onFirst = jest.fn();
+      const onJoined = jest.fn();
+      const first = drain(onFirst);
+      const joined = drain(onJoined);
+      const settled = Promise.allSettled([first, joined]);
+      await flush();
+      expect(onJoined).not.toHaveBeenCalled();
+
+      answers.get(8)!('peer_check');
+      await flush();
+      expect(onFirst).toHaveBeenCalled();
+      expect(onJoined).toHaveBeenCalled();
+
+      answers.get(7)!(new AuthError('expired', 'TOKEN_EXPIRED'));
+      expect((await settled).map(({ status }) => status)).toEqual([
+        'rejected',
+        'rejected',
+      ]);
+      expect(submitAssignment).toHaveBeenCalledTimes(1);
+    });
+
+    it('hears about a row that landed before it joined, without sending it again', async () => {
+      const first = drain(jest.fn());
+      await flush();
+      answers.get(8)!('peer_check');
+      await flush();
+      expect(deleteRow.mock.calls).toEqual([[2]]);
+
+      const onJoined = jest.fn();
+      const joined = drain(onJoined);
+      const settled = Promise.allSettled([first, joined]);
+      expect(onJoined).toHaveBeenCalledTimes(1);
+
+      answers.get(7)!(new AuthError('expired', 'TOKEN_EXPIRED'));
+      await settled;
+      expect(getAssignment.mock.calls).toEqual([
+        [8, 'token-2'],
+        [7, 'token-9'],
+      ]);
+      expect(submitAssignment).toHaveBeenCalledTimes(1);
+    });
+
+    it('hears nothing when nothing lands, nor from a drain that already ended', async () => {
+      const onFirst = jest.fn();
+      const first = drain(onFirst);
+      await flush();
+      answers.get(8)!('peer_check');
+      await flush();
+      answers.get(7)!(new AuthError('expired', 'TOKEN_EXPIRED'));
+      await expect(first).rejects.toBeInstanceOf(AuthError);
+      const heard = onFirst.mock.calls.length;
+
+      // A new drain, with a joiner, that lands nothing.
+      listPending.mockResolvedValue([aToPeerCheck]);
+      const onNext = jest.fn();
+      const onJoined = jest.fn();
+      const settled = Promise.allSettled([drain(onNext), drain(onJoined)]);
+      await flush();
+      answers.get(7)!(new AuthError('expired', 'TOKEN_EXPIRED'));
+      await settled;
+
+      expect(onNext).not.toHaveBeenCalled();
+      expect(onJoined).not.toHaveBeenCalled();
+      expect(onFirst).toHaveBeenCalledTimes(heard);
+    });
+  });
+
+  it('reports nothing landed when the first row is rejected', async () => {
+    listPending.mockResolvedValue([aToPeerCheck]);
+    getAssignment.mockRejectedValue(new AuthError('expired', 'TOKEN_EXPIRED'));
+    const onLanded = jest.fn();
+
+    await expect(
+      drainStageAdvancesForAccounts(
+        new Map([[9, 'token-9']]),
+        () => false,
+        onLanded,
+      ),
+    ).rejects.toBeInstanceOf(AuthError);
+    expect(onLanded).not.toHaveBeenCalled();
   });
 
   it('still rethrows a rejected token from a single-user drain', async () => {

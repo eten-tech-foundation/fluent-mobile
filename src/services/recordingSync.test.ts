@@ -556,7 +556,7 @@ describe('recordingSync', () => {
     expect(mockEmitUploadSessionEvent.mock.calls.map(call => call[0])).toEqual([
       { type: 'start', totalChapters: 2 },
       { type: 'progress', completedChapters: 1, totalChapters: 2 },
-      { type: 'idle' },
+      { type: 'idle', contentChanged: true },
     ]);
   });
 
@@ -589,7 +589,7 @@ describe('recordingSync', () => {
     expect(mockEmitUploadSessionEvent.mock.calls.map(call => call[0])).toEqual([
       { type: 'start', totalChapters: 2 },
       { type: 'progress', completedChapters: 1, totalChapters: 2 },
-      { type: 'idle' },
+      { type: 'idle', contentChanged: true },
     ]);
   });
 
@@ -854,6 +854,7 @@ describe('recordingSync', () => {
       });
       expect(mockEmitUploadSessionEvent).toHaveBeenLastCalledWith({
         type: 'idle',
+        contentChanged: true,
       });
     });
 
@@ -1127,7 +1128,136 @@ describe('recordingSync', () => {
         .catch(caught => caught);
 
       expect(isChapterUploadDeferredError(error)).toBe(true);
+      expect(error).toMatchObject({ reason: 'stage_order' });
       expect(mockUploadVerseAudio).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('chapter outcome per owner (#854)', () => {
+    // Active account 2 and other account 7 have takes in one chapter.
+    const uploadBoth = async (
+      respond: (token: string) => Promise<VerseAudioResponse>,
+    ): Promise<unknown> => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({
+          id: 'theirs',
+          recordedByUserId: 7,
+          isSelected: false,
+        }),
+        pendingRecording({
+          id: 'mine',
+          recordedByUserId: 2,
+          isSelected: false,
+        }),
+      ]);
+      mockUploadVerseAudio.mockImplementation(
+        (_input: unknown, token: string) => respond(token),
+      );
+      return createChapterUploadWorker(() => 'worker-tok')
+        .uploadChapter(
+          { bookId: 40, chapterNumber: 1 },
+          new AbortController().signal,
+        )
+        .catch(caught => caught);
+    };
+    const signedIn = async (id: string) => ({ token: `owner-${id}` });
+    const only7SignedOut = async (id: string) =>
+      id === '7' ? null : { token: `owner-${id}` };
+
+    it('reports other_account when only a signed-out account is left', async () => {
+      mockGetCredentials.mockImplementation(only7SignedOut);
+      const error = await uploadBoth(async () => successResponse());
+      expect(error).toMatchObject({ reason: 'other_account' });
+      expect(mockMarkRecordingUploaded).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports other_account when only another account's refused take is left", async () => {
+      mockGetCredentials.mockImplementation(signedIn);
+      const error = await uploadBoth(async token => {
+        if (token === 'owner-7') throw new ApiError(403, 'Forbidden');
+        return successResponse();
+      });
+      // A refused take gets no retry.
+      expect(error).toMatchObject({
+        reason: 'other_account',
+        otherRetryOwners: [],
+      });
+    });
+
+    it.each([400, 503])(
+      "fails the chapter when the active account's take gets a %s beside a signed-out account",
+      async status => {
+        mockGetCredentials.mockImplementation(only7SignedOut);
+        const error = await uploadBoth(async () => {
+          throw new ApiError(status, 'not accepted');
+        });
+        expect(error).toBeInstanceOf(Error);
+        expect(isChapterUploadDeferredError(error)).toBe(false);
+      },
+    );
+
+    it("defers for a retry when the active account's take changed beside a signed-out account", async () => {
+      mockGetCredentials.mockImplementation(only7SignedOut);
+      mockMarkRecordingUploaded.mockResolvedValue(false);
+      const error = await uploadBoth(async () => successResponse());
+      expect(error).toMatchObject({ reason: 'retry' });
+    });
+
+    it.each([408, 429, 503])(
+      "names another account's %s for a retry on that account's budget",
+      async status => {
+        mockGetCredentials.mockImplementation(signedIn);
+        const error = await uploadBoth(async token => {
+          if (token === 'owner-7') throw new ApiError(status, 'try later');
+          return successResponse();
+        });
+        expect(error).toMatchObject({
+          reason: 'other_account',
+          otherRetryOwners: [7],
+        });
+      },
+    );
+
+    it('names both accounts when both takes fail', async () => {
+      mockGetCredentials.mockImplementation(signedIn);
+      const error = await uploadBoth(async () => {
+        throw new ApiError(503, 'try later');
+      });
+      expect(error).toMatchObject({
+        name: 'UploadWorkFailedError',
+        activeAccountFailed: true,
+        otherRetryOwners: [7],
+      });
+    });
+
+    it('reports a take that landed just before the session was interrupted', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({
+          id: 'mine',
+          recordedByUserId: 2,
+          isSelected: false,
+        }),
+      ]);
+      mockGetCredentials.mockImplementation(signedIn);
+      mockUploadVerseAudio.mockResolvedValue(successResponse());
+      const session = new AbortController();
+      mockMarkRecordingUploaded.mockImplementation(async () => {
+        session.abort();
+        return true;
+      });
+      const onTakeProgress = jest.fn();
+
+      await expect(
+        createChapterUploadWorker(() => 'worker-tok').uploadChapter(
+          { bookId: 40, chapterNumber: 1 },
+          session.signal,
+          onTakeProgress,
+        ),
+      ).rejects.toThrow();
+
+      expect(onTakeProgress).toHaveBeenLastCalledWith(
+        expect.objectContaining({ completedTakes: 1 }),
+      );
     });
   });
 

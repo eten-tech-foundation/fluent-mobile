@@ -59,11 +59,13 @@ import {
 import {
   reconcilePendingClaimsAfterAssignmentPull,
   syncPendingChapterClaims,
+  type ChapterClaimProgressListener,
   type SyncPendingChapterClaimsResult,
 } from './chapterClaimSync';
 import {
   drainStageAdvancesForAccounts,
   syncPendingStageAdvances,
+  type SyncPendingStageAdvancesResult,
 } from './stageAdvanceSync';
 import { getPendingStageAdvances } from '../db/stageAdvanceQueueRepository';
 import {
@@ -1058,10 +1060,14 @@ export async function syncMilestones(
  * `token` is the session of `userId`. The multi-account drain must pass each
  * account's own captured token — the claim endpoint assigns to the bearer
  * (#886). Omit only for the active session.
+ *
+ * `onProgress` hears every claim saved in any attempt; the returned counts
+ * cover only the last one.
  */
 export async function syncPendingChapterClaimsForUser(
   userId: number,
   token?: string,
+  onProgress?: ChapterClaimProgressListener,
 ) {
   // An empty queue needs no `/health` probe (#886). A failed read falls
   // through to the probe + drain, which is what ran before.
@@ -1109,7 +1115,11 @@ export async function syncPendingChapterClaimsForUser(
       'Pending chapter claim sync',
       KV_KEYS.SYNC_ERROR_CHAPTER_CLAIMS,
       async () => {
-        const result = await syncPendingChapterClaims(userId, token);
+        const result = await syncPendingChapterClaims(
+          userId,
+          token,
+          ...(onProgress ? [onProgress] : []),
+        );
         if (result.failed > 0) {
           throw Object.assign(
             new Error(
@@ -1137,10 +1147,8 @@ export async function syncPendingChapterClaimsForUser(
   }
 }
 
-export interface StageAdvanceDrainResult {
-  synced: number;
-  dropped: number;
-  failed: number;
+export interface StageAdvanceDrainResult
+  extends SyncPendingStageAdvancesResult {
   /**
    * Rows left untouched because the device was offline when the drain ran.
    * Not a failure, but not done either: a session that still has deferred
@@ -1148,8 +1156,6 @@ export interface StageAdvanceDrainResult {
    * pending count itself cannot be read.
    */
   deferred: number;
-  /** Rows held behind an earlier stage change still pending on this device (#854). */
-  blocked: number;
 }
 
 export async function syncPendingStageAdvancesForUser(
@@ -1202,10 +1208,12 @@ export async function syncPendingStageAdvancesForUser(
  * own token (#854). `tokens` holds the accounts with a stored session; rows
  * from any other account stay pending and hold later rows on their chapter.
  * An account whose token is rejected is flagged for sign-in and skipped
- * without stopping the others.
+ * without stopping the others. `onLanded` reports progress that a later throw
+ * (the active account's 401) would drop from the result.
  */
 export async function syncPendingStageAdvancesForAccounts(
   tokens: ReadonlyMap<number, string>,
+  onLanded?: () => void,
 ): Promise<StageAdvanceDrainResult> {
   let pendingCount: number | null = null;
   try {
@@ -1229,13 +1237,17 @@ export async function syncPendingStageAdvancesForAccounts(
   }
 
   try {
-    const result = await drainStageAdvancesForAccounts(tokens, userId => {
-      // Only another account's 401 is absorbed; the active account's still
-      // ends the session into its sign-in path, as before #854.
-      if (String(userId) === getActiveUserId()) return false;
-      void handleSyncAuthFailure(String(userId));
-      return true;
-    });
+    const result = await drainStageAdvancesForAccounts(
+      tokens,
+      userId => {
+        // Only another account's 401 is absorbed; the active account's still
+        // ends the session into its sign-in path, as before #854.
+        if (String(userId) === getActiveUserId()) return false;
+        void handleSyncAuthFailure(String(userId));
+        return true;
+      },
+      onLanded,
+    );
     return { ...result, deferred: 0 };
   } catch (error) {
     if (isAuthError(error)) {

@@ -42,17 +42,26 @@ import {
   syncPendingChapterClaimsForUser,
   syncPendingStageAdvancesForAccounts,
 } from './sync';
-import { syncPendingChapterClaims } from './chapterClaimSync';
+import {
+  syncPendingChapterClaims,
+  type ChapterClaimProgressListener,
+} from './chapterClaimSync';
 import {
   getUploadOverCellular,
   subscribeToPreference,
 } from './userPreferences';
 import { logger } from '../utils/logger';
-import { UploadNetworkInterruptedError } from '../utils/networkError';
+import { UploadWorkFailedError } from '../utils/chapterDeferredError';
+import {
+  isNetworkTransportError,
+  isUploadNetworkInterruptedError,
+  UploadNetworkInterruptedError,
+} from '../utils/networkError';
 import {
   createUploadOrchestrator,
   PAUSE_WINDOW_MS,
   type ChapterUploadWorker,
+  type RetryOwner,
   type StagePushOutcome,
   type UploadOrchestrator,
   type UploadOrchestratorDeps,
@@ -117,6 +126,38 @@ function distinctOwners(rows: ReadonlyArray<{ userId: number }>): number[] {
 }
 
 /**
+ * Run one account's claim drain, reporting each saved outcome to `onLanded`.
+ *
+ * Held takes on a chapter claimed back stay held until the claim lands, and
+ * this session already reconciled. Ask for a follow-up session so they release
+ * and upload with no user step (#855), also when a later claim failed. A claim
+ * that lands after an account switch leaves the new session alone.
+ */
+async function drainClaims<T>(
+  userId: number,
+  drain: (onProgress: ChapterClaimProgressListener) => Promise<T>,
+  onLanded?: () => void,
+): Promise<T> {
+  const startedBy = singleton;
+  let claimed = false;
+  try {
+    return await drain(progress => {
+      onLanded?.();
+      if (progress === 'claimed') claimed = true;
+    });
+  } finally {
+    if (
+      claimed &&
+      singleton === startedBy &&
+      (await hasHeldRecordingsForUser(userId)) &&
+      singleton === startedBy
+    ) {
+      notifyPendingUploads();
+    }
+  }
+}
+
+/**
  * Push every account's queued offline claims before any take, each with that
  * account's own token: the claim endpoint assigns to the bearer (#886, #854).
  * Once `signal` aborts (cancel / pause), no further account's drain starts; a
@@ -124,6 +165,7 @@ function distinctOwners(rows: ReadonlyArray<{ userId: number }>): number[] {
  */
 async function pushPendingClaimsBeforeUpload(
   signal?: AbortSignal,
+  onLanded?: () => void,
 ): Promise<void> {
   let owners: number[];
   try {
@@ -140,6 +182,8 @@ async function pushPendingClaimsBeforeUpload(
   }
   let deferred = 0;
   let failed = 0;
+  let activeAccountFailed = false;
+  const otherRetryOwners: number[] = [];
   for (const userId of owners) {
     if (signal?.aborted) return;
     const token = await storedOwnerToken(userId);
@@ -149,15 +193,15 @@ async function pushPendingClaimsBeforeUpload(
       continue;
     }
     if (getActiveUserId() === String(userId)) {
-      const result = await syncPendingChapterClaimsForUser(userId, token);
+      const result = await drainClaims(
+        userId,
+        onProgress =>
+          syncPendingChapterClaimsForUser(userId, token, onProgress),
+        onLanded,
+      );
       deferred += result.deferred ?? 0;
       failed += result.failed;
-      // Held takes on a chapter claimed back stay held until the claim lands,
-      // and this session already reconciled. Ask for a follow-up session so
-      // they release and upload with no user step (#855).
-      if (result.synced > 0 && (await hasHeldRecordingsForUser(userId))) {
-        notifyPendingUploads();
-      }
+      if (result.failed > 0) activeAccountFailed = true;
       continue;
     }
     // Another account: drain its rows directly, so its outcome never lands in
@@ -165,11 +209,39 @@ async function pushPendingClaimsBeforeUpload(
     // keeps its claims queued and flags it for sign-in; this account's upload
     // goes on.
     try {
-      failed += (await syncPendingChapterClaims(userId, token)).failed;
+      const result = await drainClaims(
+        userId,
+        onProgress => syncPendingChapterClaims(userId, token, onProgress),
+        onLanded,
+      );
+      failed += result.failed;
+      if (result.failed > 0) otherRetryOwners.push(userId);
     } catch (error) {
-      if (!isAuthError(error)) throw error;
-      setReauthRequired(String(userId));
-      log.info('Account with queued claims must sign in again', { userId });
+      if (isAuthError(error)) {
+        setReauthRequired(String(userId));
+        log.info('Account with queued claims must sign in again', { userId });
+        continue;
+      }
+      // A cancel, pause or dropped link stops the whole push, not one account.
+      // Only the signal means cancel or pause. A raw transport error is typed
+      // so the session pauses for connectivity instead of uploading past it.
+      if (signal?.aborted || isUploadNetworkInterruptedError(error)) {
+        throw error;
+      }
+      if (isNetworkTransportError(error)) {
+        throw new UploadNetworkInterruptedError(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      // Anything else is local to this account (e.g. its queue row could not
+      // be written, or an abort nobody signaled). Its claims stay queued for
+      // its own retry, and the accounts already collected keep theirs.
+      log.warn('Claim push failed for another account; will retry', {
+        userId,
+        error,
+      });
+      failed += 1;
+      otherRetryOwners.push(userId);
     }
   }
   // Offline at claim time is deferred work: the orchestrator takes its
@@ -180,11 +252,16 @@ async function pushPendingClaimsBeforeUpload(
       `Chapter claim push deferred ${deferred} claim(s): offline`,
     );
   }
-  // Rows left failed resolve rather than throw. Throw so a drain-only session
-  // skips `complete` and schedules its bounded retry; a take session logs and
-  // uploads anyway, as before (#886).
+  // Rows left failed resolve rather than throw. Throw so the session skips
+  // `complete` and schedules the bounded retry of each account whose claim
+  // failed. Beside takes it uploads anyway, and the active account's own
+  // failed claim is only logged, as before (#886).
   if (failed > 0) {
-    throw new Error(`Chapter claim push left ${failed} claim(s) pending`);
+    throw new UploadWorkFailedError(
+      `Chapter claim push left ${failed} claim(s) pending`,
+      otherRetryOwners,
+      activeAccountFailed,
+    );
   }
 }
 
@@ -194,8 +271,13 @@ async function pushPendingClaimsBeforeUpload(
  * page asks it to sign in); rows from other accounts on the same chapter wait
  * behind them and are reported as `blocked`. A signed-out account's own rows
  * do not keep the active account's session from completing.
+ *
+ * Failed rows resolve as `retryOwners` rather than throwing, so the session
+ * still learns what landed and charges only the accounts whose rows failed.
  */
-async function pushPendingStageAdvancesAfterUpload(): Promise<StagePushOutcome> {
+async function pushPendingStageAdvancesAfterUpload(
+  onLanded?: () => void,
+): Promise<StagePushOutcome> {
   const owners = distinctOwners(await getPendingStageAdvances());
   const tokens = new Map<number, string>();
   for (const userId of owners) {
@@ -206,26 +288,61 @@ async function pushPendingStageAdvancesAfterUpload(): Promise<StagePushOutcome> 
       ownerNeedsSignIn(userId);
     }
   }
+  // Every owner without a token here is another account: the active one threw.
   if (tokens.size === 0) {
-    return { progressed: false, blocked: 0 };
+    return {
+      progressed: false,
+      blocked: 0,
+      ...(owners.length > 0 ? { waitsForAccountToAct: true as const } : {}),
+    };
   }
-  const result = await syncPendingStageAdvancesForAccounts(tokens);
-  // Rows left pending resolve as `failed` rather than throwing. Throw so the
-  // session skips `complete` and schedules its bounded retry (#257).
-  if (result.failed > 0) {
-    throw new Error(`Stage-advance drain left ${result.failed} row(s) pending`);
-  }
+  const result = await syncPendingStageAdvancesForAccounts(tokens, onLanded);
   // Offline at drain time is deferred work, not a failure: take the
   // connectivity-pause path (resume on reconnect, retry budget untouched)
-  // instead of emitting `complete` over queued rows (#886).
+  // instead of emitting `complete` over queued rows (#886). Reported rather
+  // than thrown, so rows that landed before the drop still count (#854).
+  const progressed = result.synced + result.dropped > 0;
   if (result.deferred > 0) {
-    throw new UploadNetworkInterruptedError(
-      `Stage-advance drain deferred ${result.deferred} row(s): offline`,
-    );
+    log.info('Stage-advance drain deferred row(s): offline', {
+      deferred: result.deferred,
+    });
+    return { progressed, blocked: result.blocked, interrupted: true };
   }
+  const isActive = (userId: number): boolean =>
+    String(userId) === getActiveUserId();
+  // Checked after the drain, which flags an account whose token it rejected.
+  const mustSignIn = (userId: number): boolean =>
+    !isActive(userId) &&
+    ((owners.includes(userId) && !tokens.has(userId)) ||
+      isReauthRequired(String(userId)));
+  // The accounts whose rows the drain did not try. Only one that must sign in
+  // explains rows held behind it; any other (its row was queued after the
+  // tokens were read) can go on a retry.
+  const unsent = result.unsentOwners ?? owners.filter(mustSignIn);
+  const ownTakes = result.ownTakesOwners ?? [];
+  const verified = getVerifiedMembershipOwners();
+  const retryUserIds = [
+    ...(result.failedOwners ?? []),
+    ...unsent.filter(userId => !mustSignIn(userId)),
+    // Held behind its own takes, and nobody could confirm its membership: the
+    // takes may only be waiting for that check, which a retry repeats.
+    ...ownTakes.filter(
+      userId =>
+        !isActive(userId) && !mustSignIn(userId) && !verified.has(userId),
+    ),
+  ];
+  const retryOwners = new Set<RetryOwner>(
+    retryUserIds.map(userId => (isActive(userId) ? 'active' : userId)),
+  );
+  // The drain itself failed, so no account is to blame.
+  if (result.failed > 0 && !result.failedOwners) retryOwners.add('active');
   return {
-    progressed: result.synced + result.dropped > 0,
+    progressed,
     blocked: result.blocked,
+    ...(retryOwners.size > 0 ? { retryOwners: [...retryOwners] } : {}),
+    ...(unsent.some(mustSignIn) || ownTakes.length > 0
+      ? { waitsForAccountToAct: true as const }
+      : {}),
   };
 }
 

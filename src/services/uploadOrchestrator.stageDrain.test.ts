@@ -5,6 +5,8 @@
 // production result contract.
 import type { UploadSessionEvent } from './syncEvents';
 import { AuthError } from './authError';
+import { ApiError } from '../types/api/errors';
+import { UploadNetworkInterruptedError } from '../utils/networkError';
 import {
   SESSION_RETRY_MAX_ATTEMPTS,
   sessionRetryDelayMs,
@@ -336,7 +338,11 @@ describe('claim push result contract (#886)', () => {
     await waitFor(() => mockClaimsDrain.mock.calls.length === 1);
     await waitFor(() => eventTypes().includes('paused'));
 
-    expect(mockClaimsDrain).toHaveBeenCalledWith(10, 'token-10');
+    expect(mockClaimsDrain).toHaveBeenCalledWith(
+      10,
+      'token-10',
+      expect.any(Function),
+    );
     expect(mockEmit).toHaveBeenCalledWith({
       type: 'paused',
       reason: 'connectivity',
@@ -361,7 +367,11 @@ describe('claim push result contract (#886)', () => {
     await waitFor(() => eventTypes().includes('complete'));
 
     expect(mockGetPendingChapterClaims).toHaveBeenCalled();
-    expect(mockClaimsDrain).toHaveBeenCalledWith(10, 'token-10');
+    expect(mockClaimsDrain).toHaveBeenCalledWith(
+      10,
+      'token-10',
+      expect.any(Function),
+    );
     expect(stubWorker.uploadChapter).not.toHaveBeenCalled();
   });
 
@@ -379,11 +389,19 @@ describe('claim push result contract (#886)', () => {
       mockGetPendingChapterClaims.mockImplementation(async () =>
         claimQueued ? [{ id: 1, userId: 10 }] : [],
       );
-      mockClaimsDrain.mockImplementation(async () => {
-        const synced = claimQueued ? 1 : 0;
-        claimQueued = false;
-        return { synced, conflicts: 0, failed: 0 };
-      });
+      mockClaimsDrain.mockImplementation(
+        async (
+          _userId: number,
+          _token: string,
+          onProgress: (progress: string) => void,
+        ) => {
+          const synced = claimQueued ? 1 : 0;
+          if (claimQueued) onProgress('applied');
+          claimQueued = false;
+          if (synced > 0) onProgress('claimed');
+          return { synced, conflicts: 0, failed: 0 };
+        },
+      );
     });
 
     it('runs a follow-up session so the held takes release and upload', async () => {
@@ -475,7 +493,11 @@ describe('claim push result contract (#886)', () => {
     connect();
     await waitFor(() => eventTypes().includes('complete'));
 
-    expect(mockClaimsDrain).toHaveBeenCalledWith(10, 'token-10');
+    expect(mockClaimsDrain).toHaveBeenCalledWith(
+      10,
+      'token-10',
+      expect.any(Function),
+    );
   });
 
   it('retries a drain-only session when the claim push leaves rows failed', async () => {
@@ -559,13 +581,18 @@ describe('queued work from other accounts on this device (#854)', () => {
     // The active account's claims go through the sync-error-tracking wrapper;
     // another account's drain directly, outside the active account's sync
     // error state.
-    expect(mockClaimsDrain.mock.calls).toEqual([[10, 'token-10']]);
-    expect(mockOtherAccountClaimsDrain.mock.calls).toEqual([[20, 'token-20']]);
+    expect(mockClaimsDrain.mock.calls).toEqual([
+      [10, 'token-10', expect.any(Function)],
+    ]);
+    expect(mockOtherAccountClaimsDrain.mock.calls).toEqual([
+      [20, 'token-20', expect.any(Function)],
+    ]);
     expect(mockDrain).toHaveBeenCalledWith(
       new Map([
         [20, 'token-20'],
         [10, 'token-10'],
       ]),
+      expect.any(Function),
     );
     expect(mockSetReauthRequired).not.toHaveBeenCalled();
   });
@@ -595,9 +622,14 @@ describe('queued work from other accounts on this device (#854)', () => {
     await waitFor(() => eventTypes().includes('complete'));
 
     // The active account's work still goes; the other account's never borrows it.
-    expect(mockClaimsDrain.mock.calls).toEqual([[10, 'token-10']]);
+    expect(mockClaimsDrain.mock.calls).toEqual([
+      [10, 'token-10', expect.any(Function)],
+    ]);
     expect(mockOtherAccountClaimsDrain).not.toHaveBeenCalled();
-    expect(mockDrain).toHaveBeenCalledWith(new Map([[10, 'token-10']]));
+    expect(mockDrain).toHaveBeenCalledWith(
+      new Map([[10, 'token-10']]),
+      expect.any(Function),
+    );
     // Flagged for the Sync page, but the active account is not sent to sign-in.
     expect(mockSetReauthRequired).toHaveBeenCalledWith('20');
     expect(mockEmitReauth).not.toHaveBeenCalled();
@@ -623,6 +655,25 @@ describe('queued work from other accounts on this device (#854)', () => {
 
     connect();
     await waitFor(() => mockDrain.mock.calls.length === 1);
+    await waitFor(() => eventTypes().includes('idle'));
+    await settle();
+
+    expect(eventTypes()).not.toContain('complete');
+    // Only a sign-in can release it, so no retry is spent on it.
+    expect(armedTimers()).toHaveLength(0);
+  });
+
+  it('retries a blocked stage advance when no account must sign in', async () => {
+    mockDrain.mockResolvedValue({
+      synced: 0,
+      dropped: 0,
+      failed: 0,
+      deferred: 0,
+      blocked: 1,
+    });
+    startUploadOrchestrator({ schedule, worker: stubWorker });
+
+    connect();
     await waitFor(() => armedTimers().length === 1);
 
     expect(eventTypes()).not.toContain('complete');
@@ -647,7 +698,11 @@ describe('queued work from other accounts on this device (#854)', () => {
 
     expect(mockSetReauthRequired).toHaveBeenCalledWith('20');
     expect(mockEmitReauth).not.toHaveBeenCalled();
-    expect(mockClaimsDrain).toHaveBeenCalledWith(10, 'token-10');
+    expect(mockClaimsDrain).toHaveBeenCalledWith(
+      10,
+      'token-10',
+      expect.any(Function),
+    );
   });
 
   it("still ends the session into sign-in when the active account's claim push is rejected", async () => {
@@ -699,12 +754,21 @@ describe('cancelling during the claim push (#854)', () => {
       { id: 1, userId: 10 },
       { id: 2, userId: 20 },
     ]);
+    // The late claim leaves a held take ready to release (#855).
+    mockHasHeldRecordingsForUser.mockResolvedValue(true);
     let releaseActive!: () => void;
     mockClaimsDrain.mockImplementation(
-      () =>
+      (
+        _userId: number,
+        _token: string,
+        onProgress: (progress: string) => void,
+      ) =>
         new Promise(resolve => {
-          releaseActive = () =>
+          releaseActive = () => {
+            onProgress('applied');
+            onProgress('claimed');
             resolve({ synced: 1, conflicts: 0, failed: 0, deferred: 0 });
+          };
         }),
     );
     const orchestrator = startUploadOrchestrator({
@@ -718,8 +782,125 @@ describe('cancelling during the claim push (#854)', () => {
     releaseActive();
     await settle();
 
+    // The follow-up was asked for, and the cancel still holds.
+    expect(mockHasHeldRecordingsForUser).toHaveBeenCalledWith(10);
+    expect(mockClaimsDrain).toHaveBeenCalledTimes(1);
+    expect(mockReconcileHeldRecordings).toHaveBeenCalledTimes(1);
     expect(mockOtherAccountClaimsDrain).not.toHaveBeenCalled();
     expect(mockDrain).not.toHaveBeenCalled();
+    expect(stubWorker.uploadChapter).not.toHaveBeenCalled();
+  });
+});
+
+describe("another account's claim push throws (#854)", () => {
+  beforeEach(() => {
+    mockGetCredentials.mockImplementation(async (id: string) => ({
+      token: `token-${id}`,
+    }));
+    mockGetPendingStageAdvances.mockResolvedValue([]);
+    mockGetPendingChapterClaims.mockResolvedValue([
+      { id: 1, userId: 20 },
+      { id: 2, userId: 30 },
+      { id: 3, userId: 10 },
+    ]);
+  });
+
+  it('pauses for connectivity on a network interruption instead of charging an account', async () => {
+    mockOtherAccountClaimsDrain
+      .mockResolvedValueOnce({ synced: 0, conflicts: 0, failed: 1 })
+      .mockRejectedValueOnce(new UploadNetworkInterruptedError('link dropped'));
+    startUploadOrchestrator({ schedule, worker: stubWorker });
+
+    connect();
+    await waitFor(() => eventTypes().includes('paused'));
+
+    expect(mockEmit).toHaveBeenCalledWith({
+      type: 'paused',
+      reason: 'connectivity',
+    });
+    expect(mockClaimsDrain).not.toHaveBeenCalled();
+    expect(eventTypes()).not.toContain('idle');
+    expect(eventTypes()).not.toContain('complete');
+  });
+
+  it('pauses beside queued takes on a raw transport error, then pushes every claim again on reconnect', async () => {
+    let chapters = [{ bookId: 1, chapterNumber: 1 }];
+    mockGetPendingUploadChapters.mockImplementation(async () => chapters);
+    const worker = {
+      uploadChapter: jest.fn(async () => {
+        chapters = [];
+      }),
+    };
+    // Account 20 is already collected for a retry when the link drops on 30.
+    mockOtherAccountClaimsDrain
+      .mockResolvedValueOnce({ synced: 0, conflicts: 0, failed: 1 })
+      .mockRejectedValueOnce(new ApiError(0, 'Network request failed'));
+    startUploadOrchestrator({ schedule, worker });
+
+    connect();
+    await waitFor(() => armedTimers().length === 1);
+
+    expect(mockEmit).toHaveBeenLastCalledWith({
+      type: 'paused',
+      reason: 'connectivity',
+    });
+    expect(worker.uploadChapter).not.toHaveBeenCalled();
+    expect(mockClaimsDrain).not.toHaveBeenCalled();
+    expect(eventTypes()).not.toContain('idle');
+
+    armedTimers()[0]?.callback();
+    await waitFor(() => eventTypes().includes('complete'));
+
+    expect(
+      mockOtherAccountClaimsDrain.mock.calls.map(([userId]) => userId),
+    ).toEqual([20, 30, 20, 30]);
+    expect(worker.uploadChapter).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries only that account on an abort nobody signaled, without pausing', async () => {
+    mockOtherAccountClaimsDrain.mockRejectedValueOnce(
+      Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+    );
+    startUploadOrchestrator({ schedule, worker: stubWorker });
+
+    connect();
+    await waitFor(() => armedTimers().length === 1);
+
+    expect(mockOtherAccountClaimsDrain).toHaveBeenCalledTimes(2);
+    expect(mockClaimsDrain).toHaveBeenCalledTimes(1);
+    expect(eventTypes()).toContain('idle');
+    expect(eventTypes()).not.toContain('paused');
+    expect(eventTypes()).not.toContain('complete');
+  });
+
+  it('stays quiet when a cancel makes the in-flight claim push fail', async () => {
+    mockGetPendingUploadChapters.mockResolvedValue([
+      { bookId: 1, chapterNumber: 1 },
+    ]);
+    let failDrain!: (error: Error) => void;
+    mockOtherAccountClaimsDrain.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failDrain = reject;
+        }),
+    );
+    const orchestrator = startUploadOrchestrator({
+      schedule,
+      worker: stubWorker,
+    });
+
+    connect();
+    await waitFor(() => mockOtherAccountClaimsDrain.mock.calls.length === 1);
+    await orchestrator.cancel();
+    failDrain(new ApiError(0, 'Network request failed'));
+    await settle();
+
+    expect(eventTypes().at(-1)).toBe('cancelled');
+    expect(eventTypes()).not.toContain('paused');
+    expect(armedTimers()).toHaveLength(0);
+    expect(mockOtherAccountClaimsDrain).toHaveBeenCalledTimes(1);
+    expect(mockClaimsDrain).not.toHaveBeenCalled();
+    expect(stubWorker.uploadChapter).not.toHaveBeenCalled();
   });
 });
 
@@ -761,8 +942,13 @@ describe('another account whose stored session was rejected (#854)', () => {
     await waitFor(() => eventTypes().includes('complete'));
 
     expect(mockOtherAccountClaimsDrain).not.toHaveBeenCalled();
-    expect(mockClaimsDrain.mock.calls).toEqual([[10, 'token-10']]);
-    expect(mockDrain).toHaveBeenCalledWith(new Map([[10, 'token-10']]));
+    expect(mockClaimsDrain.mock.calls).toEqual([
+      [10, 'token-10', expect.any(Function)],
+    ]);
+    expect(mockDrain).toHaveBeenCalledWith(
+      new Map([[10, 'token-10']]),
+      expect.any(Function),
+    );
     expect(mockEmitReauth).not.toHaveBeenCalled();
   });
 });

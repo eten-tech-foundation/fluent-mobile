@@ -62,6 +62,8 @@ function harness(
     events,
     timers,
     connect: () => listener?.(true, true),
+    disconnect: () => listener?.(false, false),
+    cancel: () => orchestrator.cancel(),
     stop: () => orchestrator.stop(),
   };
 }
@@ -87,7 +89,12 @@ describe('upload session across accounts on one device (#854)', () => {
         }
         if (bTakes > 0) {
           // B recorded after A's queued advance: deferred while it is pending.
-          if (aStage) throw new ChapterUploadDeferredError('B waits for A');
+          if (aStage) {
+            throw new ChapterUploadDeferredError(
+              'B waits for A',
+              'stage_order',
+            );
+          }
           log.push(`B uploads ${bTakes} takes`);
           bTakes = 0;
         }
@@ -123,28 +130,131 @@ describe('upload session across accounts on one device (#854)', () => {
     h.stop();
   });
 
-  it("keeps B's takes pending without completing while A must sign in", async () => {
-    const worker: ChapterUploadWorker = {
-      uploadChapter: async () => {
-        throw new ChapterUploadDeferredError('B waits for A');
-      },
-    };
+  const bWaitsForA: ChapterUploadWorker['uploadChapter'] = async () => {
+    throw new ChapterUploadDeferredError('B waits for A', 'stage_order');
+  };
+
+  it("keeps B's takes pending, without completing or retrying, while A must act", async () => {
     const pushStages = jest.fn(
       async (): Promise<StagePushOutcome> => ({
         progressed: false,
         blocked: 1,
+        waitsForAccountToAct: true,
       }),
     );
-    const h = harness(worker, () => true, pushStages);
+    const h = harness({ uploadChapter: bWaitsForA }, () => true, pushStages);
 
     h.connect();
     await settle();
 
     expect(pushStages).toHaveBeenCalledTimes(1);
+    expect(h.events.at(-1)).toEqual({ type: 'idle' });
     expect(h.events.map(event => event.type)).not.toContain('complete');
-    // Bounded retry, as for any other session that left work behind.
-    expect(h.timers).toHaveLength(1);
+    // No retry of B's can move A's advance.
+    expect(h.timers).toEqual([]);
     h.stop();
+  });
+
+  it("retries B's waiting takes when the push does not explain the wait", async () => {
+    const h = harness(
+      { uploadChapter: bWaitsForA },
+      () => true,
+      async () => ({ progressed: false, blocked: 0 }),
+    );
+
+    h.connect();
+    await settle();
+
+    expect(h.timers).toHaveLength(1);
+    expect(h.events.map(event => event.type)).not.toContain('complete');
+    h.stop();
+  });
+
+  it("retries A's failed delete when it holds the advance B waits for", async () => {
+    const h = harness(
+      {
+        uploadChapter: bWaitsForA,
+        drainPendingDeletions: async () => ({
+          failed: 0,
+          retryOtherOwners: [7],
+        }),
+      },
+      () => true,
+      async () => ({
+        progressed: false,
+        blocked: 0,
+        waitsForAccountToAct: true,
+      }),
+    );
+
+    h.connect();
+    await settle();
+
+    expect(h.timers).toHaveLength(1);
+    expect(h.events.at(-1)).toEqual({ type: 'idle' });
+    h.stop();
+  });
+
+  describe('a stage push still running when the session is aborted', () => {
+    const start = async () => {
+      let land: (outcome: StagePushOutcome) => void = () => undefined;
+      const stuck: StagePushOutcome = {
+        progressed: false,
+        blocked: 1,
+        waitsForAccountToAct: true,
+      };
+      const pushStages = jest
+        .fn<Promise<StagePushOutcome>, []>()
+        .mockResolvedValue(stuck)
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              land = resolve;
+            }),
+        );
+      const h = harness(
+        { uploadChapter: async () => undefined },
+        () => false,
+        pushStages,
+      );
+      h.connect();
+      await settle();
+      return { h, land: () => land({ progressed: true, blocked: 0 }) };
+    };
+
+    it('reports what it landed once the next session ends after a network drop', async () => {
+      const { h, land } = await start();
+      h.disconnect();
+      await settle();
+      land();
+      await settle();
+      expect(h.events.at(-1)).toEqual({
+        type: 'paused',
+        reason: 'connectivity',
+      });
+
+      h.connect();
+      await settle();
+      expect(h.events.at(-1)).toEqual({ type: 'idle', contentChanged: true });
+
+      // Reported once.
+      h.connect();
+      await settle();
+      expect(h.events.at(-1)).toEqual({ type: 'idle' });
+      h.stop();
+    });
+
+    it('stays cancelled, with no retry, after a user cancel', async () => {
+      const { h, land } = await start();
+      await h.cancel();
+      land();
+      await settle();
+
+      expect(h.events.at(-1)).toEqual({ type: 'cancelled' });
+      expect(h.events.map(event => event.type)).not.toContain('idle');
+      expect(h.timers).toEqual([]);
+      h.stop();
+    });
   });
 
   it('does not complete while a stage advance stays blocked, even with no takes left', async () => {

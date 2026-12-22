@@ -84,6 +84,18 @@ export type SyncPendingChapterClaimsResult = {
 };
 
 /**
+ * One claim's outcome, reported as soon as it is saved on this device, so it
+ * survives a later row failing, a retry, a rejected token or a cancel (#854):
+ * - `applied`: the claim's result is saved; lists that show it are stale.
+ * - `claimed`: a won claim has also left the queue, so the account's held
+ *   takes on the chapter can be released (#855).
+ */
+export type ChapterClaimProgress = 'applied' | 'claimed';
+export type ChapterClaimProgressListener = (
+  progress: ChapterClaimProgress,
+) => void;
+
+/**
  * Syncs pending offline claims from `chapter_claim_queue` for the given user (#271).
  * Resolves each row on a definitive API outcome (win, conflict flag, other
  * finite assignee). A claim 404 or the claim policy's 403 (#610, #1041) counts as a conflict but marks the row
@@ -92,11 +104,13 @@ export type SyncPendingChapterClaimsResult = {
  * transient failure, any other 403 (e.g. an inactive account) or malformed /
  * non-finite assignee so the next sync cycle retries (#470). An expired session
  * (`AuthError`) is rethrown so the caller can mark the account for re-auth
- * instead of retrying with it (#886).
+ * instead of retrying with it (#886). `onProgress` reports each saved outcome
+ * even when the drain then fails or throws.
  */
 export async function syncPendingChapterClaims(
   userId: number,
   token?: string,
+  onProgress?: ChapterClaimProgressListener,
 ): Promise<SyncPendingChapterClaimsResult> {
   const pending = await getPendingChapterClaims();
   let synced = 0;
@@ -116,12 +130,16 @@ export async function syncPendingChapterClaims(
       );
       if (response.hasClaimConflict) {
         conflicts += 1;
+        onProgress?.('applied');
         await resolveChapterClaimQueueEntry(row.id);
       } else if (response.assignedUserId === row.userId) {
         synced += 1;
+        onProgress?.('applied');
         await resolveChapterClaimQueueEntry(row.id);
+        onProgress?.('claimed');
       } else if (isFinitePositiveId(response.assignedUserId)) {
         conflicts += 1;
+        onProgress?.('applied');
         await resolveChapterClaimQueueEntry(row.id);
       } else {
         failed += 1;
@@ -143,6 +161,7 @@ export async function syncPendingChapterClaims(
         // reconcilePendingClaimsAfterAssignmentPull persists conflict + resolves.
         conflicts += 1;
         await markChapterClaimQueueEntryRejected(row.id);
+        onProgress?.('applied');
         log.info(
           'Pending claim rejected (claim 404/403); conflict after pull',
           {

@@ -802,7 +802,7 @@ describe('uploadOrchestrator', () => {
 
       // Independent work progressed; the session is honest about the leftover.
       expect(h.events.some(event => event.type === 'complete')).toBe(false);
-      expect(h.events.at(-1)).toEqual({ type: 'idle' });
+      expect(h.events.at(-1)).toEqual({ type: 'idle', contentChanged: true });
       expect(h.pendingTimers().map(timer => timer.delayMs)).toEqual([
         sessionRetryDelayMs(1),
       ]);
@@ -831,7 +831,7 @@ describe('uploadOrchestrator', () => {
 
       expect(h.uploaded).toEqual([{ bookId: 1, chapterNumber: 2 }]);
       expect(h.events.some(event => event.type === 'complete')).toBe(false);
-      expect(h.events.at(-1)).toEqual({ type: 'idle' });
+      expect(h.events.at(-1)).toEqual({ type: 'idle', contentChanged: true });
       // The deferred work is still retried, within the usual budget.
       expect(h.pendingTimers().map(timer => timer.delayMs)).toEqual([
         sessionRetryDelayMs(1),
@@ -2920,6 +2920,27 @@ describe('uploadOrchestrator', () => {
     // The chapter itself uploaded; only the delete is still waiting.
     expect(h.uploaded).toEqual([{ bookId: 1, chapterNumber: 1 }]);
     expect(h.events.some(e => e.type === 'complete')).toBe(false);
+    // The upload still refreshes lists, and no retry can help the delete.
+    expect(h.events.at(-1)).toEqual({ type: 'idle', contentChanged: true });
+    expect(h.pendingTimers()).toEqual([]);
+  });
+
+  it("retries while the active account's own delete is deferred (#854)", async () => {
+    const h = createHarness({
+      chapters: [{ bookId: 1, chapterNumber: 1 }],
+      drainPendingDeletions: async () => ({
+        failed: 0,
+        deferred: 2,
+        deferredForActiveUser: 1,
+      }),
+    });
+    h.emitConnectivity(true, true);
+    await h.flush();
+    await h.flush();
+    expect(h.events.some(e => e.type === 'complete')).toBe(false);
+    expect(h.pendingTimers().map(timer => timer.delayMs)).toEqual([
+      sessionRetryDelayMs(1),
+    ]);
   });
 
   it('still pushes claims and stage advances when the membership refresh fails (#855)', async () => {
