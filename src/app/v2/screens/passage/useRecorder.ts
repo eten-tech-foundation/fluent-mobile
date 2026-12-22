@@ -1023,8 +1023,9 @@ export function useRecorder({
   }
 
   // Passage stays mounted under a pushed screen, Record still open. Losing
-  // the route stops review, including a take still loading, and keeps its
-  // spot for Play; coming back doesn't play it. A take being recorded is
+  // the route pauses review, including a take or stitched segment still
+  // loading or seeking, and keeps its spot for explicit Play on return.
+  // Idle or already paused players stay untouched. A take being recorded is
   // left to the capture leave guard.
   function releaseReview() {
     if (capturing || verseAudio.state === 'saving') return;
@@ -1037,7 +1038,7 @@ export function useRecorder({
     } else if (loadingFrom.current) {
       setParked(loadingFrom.current);
     }
-    void verseAudio.stopPlayback();
+    void verseAudio.pausePlayback({ cancelPending: true });
   }
   const releaseRef = useRef(releaseReview);
   releaseRef.current = releaseReview;

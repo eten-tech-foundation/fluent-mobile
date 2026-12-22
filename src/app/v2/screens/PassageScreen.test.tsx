@@ -1136,6 +1136,8 @@ describe('PassageScreen', () => {
   });
 
   describe('when Passage loses its route with a take playing', () => {
+    // Without cancelPending, a take still loading would start after the blur.
+    const routeRelease = { cancelPending: true };
     const playing = () => {
       mockSession = {
         ...mockSession,
@@ -1155,22 +1157,22 @@ describe('PassageScreen', () => {
       mockPauseTake.mockClear();
     }
 
-    it('stops review before Book is pushed over the open player', async () => {
+    it('pauses review without stopping before Book is pushed over the open player', async () => {
       playing();
       await openRecord();
 
       await fireEvent.press(screen.getByTestId('passage-title'));
       await fireEvent.press(screen.getByTestId('passage-book'));
 
-      expect(mockStopPlayback).toHaveBeenCalled();
+      expect(mockPauseTake).toHaveBeenNthCalledWith(1, routeRelease);
       expect(mockPush).toHaveBeenCalledTimes(1);
-      expect(mockStopPlayback.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockPauseTake.mock.invocationCallOrder[0]).toBeLessThan(
         mockPush.mock.invocationCallOrder[0],
       );
-      expect(mockPauseTake).not.toHaveBeenCalled();
+      expect(mockStopPlayback).not.toHaveBeenCalled();
     });
 
-    it('stops review before going back to the book page it came from', async () => {
+    it('pauses review without stopping before going back to the book page it came from', async () => {
       mockParams = { ...baseParams, from: 'book' };
       playing();
       await openRecord();
@@ -1178,41 +1180,48 @@ describe('PassageScreen', () => {
       await fireEvent.press(screen.getByTestId('passage-title'));
       await fireEvent.press(screen.getByTestId('passage-book'));
 
-      expect(mockStopPlayback).toHaveBeenCalled();
+      expect(mockPauseTake).toHaveBeenNthCalledWith(1, routeRelease);
       expect(mockBack).toHaveBeenCalledTimes(1);
-      expect(mockStopPlayback.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockPauseTake.mock.invocationCallOrder[0]).toBeLessThan(
         mockBack.mock.invocationCallOrder[0],
       );
+      expect(mockStopPlayback).not.toHaveBeenCalled();
     });
 
-    it('stops review on Back', async () => {
+    it('pauses review on Back without clearing loaded state', async () => {
       playing();
       await render(<PassageScreen />);
+      mockPauseTake.mockClear();
 
       await fireEvent.press(screen.getByTestId('passage-back', hidden));
 
-      expect(mockStopPlayback).toHaveBeenCalled();
+      expect(mockPauseTake).toHaveBeenNthCalledWith(1, routeRelease);
+      expect(mockStopPlayback).not.toHaveBeenCalled();
       expect(mockBack).toHaveBeenCalledTimes(1);
     });
 
-    it('stops review when covered while still mounted, and waits for Play on return', async () => {
+    it('pauses review when covered while still mounted, and waits for Play on return', async () => {
       playing();
       await openRecord();
 
       mockFocused = false;
       await screen.rerender(<PassageScreen />);
-      expect(mockStopPlayback).toHaveBeenCalledTimes(1);
+      expect(mockPauseTake).toHaveBeenCalledTimes(1);
+      expect(mockPauseTake).toHaveBeenLastCalledWith(routeRelease);
+      expect(mockStopPlayback).not.toHaveBeenCalled();
 
       stopped();
       await screen.rerender(<PassageScreen />);
-      // Covered again before coming back: stopping twice is harmless.
+      // Covered again before coming back: repeated releases are safe.
       mockFocused = true;
       await screen.rerender(<PassageScreen />);
       mockFocused = false;
       await screen.rerender(<PassageScreen />);
       mockFocused = true;
       await screen.rerender(<PassageScreen />);
-      expect(mockStopPlayback).toHaveBeenCalledTimes(2);
+      expect(mockPauseTake).toHaveBeenCalledTimes(2);
+      expect(mockPauseTake).toHaveBeenLastCalledWith(routeRelease);
+      expect(mockStopPlayback).not.toHaveBeenCalled();
       expect(mockPlayTake).not.toHaveBeenCalled();
 
       await act(async () => {
@@ -1225,13 +1234,73 @@ describe('PassageScreen', () => {
       );
     });
 
+    it('pauses a stitched draft on Book push without stopping and resumes on explicit Play', async () => {
+      mockSession = {
+        ...mockSession,
+        takes: [
+          {
+            id: 'v22',
+            takeNumber: 1,
+            granularity: 'verse',
+            isSelected: true,
+            durationMs: 3000,
+            startChapter: 14,
+            startVerse: 22,
+            endChapter: 14,
+            endVerse: 22,
+            localFilePath: '/recordings/v22.m4a',
+          },
+          {
+            id: 'v23',
+            takeNumber: 1,
+            granularity: 'verse',
+            isSelected: true,
+            durationMs: 3000,
+            startChapter: 14,
+            startVerse: 23,
+            endChapter: 14,
+            endVerse: 23,
+            localFilePath: '/recordings/v23.m4a',
+          },
+        ],
+        state: 'playing',
+        playingTakeId: 'stitched:14:22-14:23',
+      };
+      await openRecord();
+
+      await fireEvent.press(screen.getByTestId('passage-title'));
+      await fireEvent.press(screen.getByTestId('passage-book'));
+
+      expect(mockPauseTake).toHaveBeenNthCalledWith(1, routeRelease);
+      expect(mockPush).toHaveBeenCalledTimes(1);
+      expect(mockPauseTake.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPush.mock.invocationCallOrder[0],
+      );
+      expect(mockStopPlayback).not.toHaveBeenCalled();
+
+      mockSession = { ...mockSession, state: 'recorded' };
+      mockFocused = false;
+      await screen.rerender(<PassageScreen />);
+      mockFocused = true;
+      await screen.rerender(<PassageScreen />);
+      expect(mockPlayStitched).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-play'));
+      });
+      expect(mockPlayStitched).toHaveBeenCalledTimes(1);
+      expect(mockPlayStitched).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'stitched' }),
+      );
+    });
+
     it('keeps the spot a take was loading from when the route goes first', async () => {
       playing();
       await openRecord();
       await act(async () => {
         await fireEvent.press(screen.getByTestId('passage-key-play'));
       });
-      expect(mockPauseTake).toHaveBeenCalled();
+      expect(mockPauseTake).toHaveBeenCalledTimes(1);
       stopped();
       await screen.rerender(<PassageScreen />);
       let finishLoad = () => {};
@@ -1251,7 +1320,9 @@ describe('PassageScreen', () => {
 
       mockFocused = false;
       await screen.rerender(<PassageScreen />);
-      expect(mockStopPlayback).toHaveBeenCalledTimes(1);
+      expect(mockPauseTake).toHaveBeenCalledTimes(2);
+      expect(mockPauseTake).toHaveBeenLastCalledWith(routeRelease);
+      expect(mockStopPlayback).not.toHaveBeenCalled();
       await act(async () => finishLoad());
       mockFocused = true;
       await screen.rerender(<PassageScreen />);
@@ -1273,6 +1344,7 @@ describe('PassageScreen', () => {
       mockFocused = false;
       await screen.rerender(<PassageScreen />);
 
+      expect(mockPauseTake).not.toHaveBeenCalled();
       expect(mockStopPlayback).not.toHaveBeenCalled();
     });
 
@@ -1283,6 +1355,7 @@ describe('PassageScreen', () => {
       mockFocused = false;
       await screen.rerender(<PassageScreen />);
 
+      expect(mockPauseTake).not.toHaveBeenCalled();
       expect(mockStopPlayback).not.toHaveBeenCalled();
       expect(mockDiscard).not.toHaveBeenCalled();
       expect(mockStop).not.toHaveBeenCalled();

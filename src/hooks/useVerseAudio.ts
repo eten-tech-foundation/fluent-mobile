@@ -502,12 +502,23 @@ export function useVerseAudio({
    * up. Android can report 0 briefly after play/seek around segment swaps.
    */
   const [stitchSeekHoldMs, setStitchSeekHoldMs] = useState<number | null>(null);
+  /**
+   * Pending stitched scrub target while `seekStitched` is loading/seeking or
+   * paused before `playback.seek` settled. Consumed by `playStitched` so
+   * explicit Play after a mid-scrub blur starts at the scrubbed offset (#1080).
+   */
+  const stitchPendingSeekRef = useRef<{
+    rowId: string;
+    index: number;
+    offset: number;
+  } | null>(null);
 
   const clearStitchQueue = useCallback(() => {
     stitchPlaybackGenerationRef.current += 1;
     stitchQueueRef.current = null;
     stitchRowIdRef.current = null;
     stitchDurationsRef.current = [];
+    stitchPendingSeekRef.current = null;
     setStitchBaseMs(0);
     setStitchHoldMs(0);
     setStitchSeekHoldMs(null);
@@ -1434,26 +1445,34 @@ export function useVerseAudio({
    * the segment start while the load is in flight.
    */
   const playStitchedSegment = useCallback(
-    async (uri: string, rowId: string, keepHold = false) => {
+    async (uri: string, rowId: string, keepHold = false, fromMs?: number) => {
       const generation = stitchPlaybackGenerationRef.current;
       const isStale = () => generation !== stitchPlaybackGenerationRef.current;
       playbackLoadInFlightRef.current = true;
       beginStitchLoad();
       try {
+        // Stale completions must not write: a later scrub's hold would be clobbered.
         if (isStale()) {
           return;
         }
         if (!keepHold) {
+          // Fresh segment transition: hold at segment start while this generation
+          // owns the bar. Pause preserves it; success clears only that 0 hold.
           setStitchHoldMs(0);
-          setStitchSeekHoldMs(null);
+          setStitchSeekHoldMs(0);
         }
         setErrorMessage(null);
-        await playUri(uri, isStale);
+        await playUri(uri, isStale, fromMs);
         if (isStale()) {
           return;
         }
+        stitchPendingSeekRef.current = null;
+        if (!keepHold) {
+          // Clear only the 0 hold we established; never overwrite a later scrub.
+          setStitchSeekHoldMs(prev => (prev === 0 ? null : prev));
+        }
         setPlayingTakeId(rowId);
-        // Stitched rows are not seekable via a single file — scrubbing goes
+        // Stitched rows are not seekable via a single file - scrubbing goes
         // through seekStitched.
         setLoadedTakeId(null);
         dispatch({ type: 'PLAY' });
@@ -1481,7 +1500,7 @@ export function useVerseAudio({
   /** Play a synthetic stitched row's verse takes back to back (#411). */
   const playStitched = useCallback(
     async (row: StitchedTakeRow) => {
-      // Resume mid-row after a pause or a scrub — keep queue position and
+      // Resume mid-row after a pause or a scrub - keep queue position and
       // segment. play(uri) skips `replace` when that file is already loaded,
       // so playback continues from the current position (#544).
       if (
@@ -1490,11 +1509,21 @@ export function useVerseAudio({
       ) {
         const resumeUri = currentStitchUri(stitchQueueRef.current);
         if (resumeUri !== null) {
+          // Explicit Play owns playback now: an older pause or seek that is
+          // still settling must not publish over it (#1080).
+          stitchPlaybackGenerationRef.current += 1;
+          const pendingSeek = stitchPendingSeekRef.current;
+          const fromMs =
+            pendingSeek &&
+            pendingSeek.rowId === row.id &&
+            pendingSeek.index === stitchQueueRef.current.index
+              ? pendingSeek.offset
+              : undefined;
           // Hold the bar at the current in-segment position during the load.
           // A pending scrub target (stitchSeekHoldMs) still takes precedence in
           // stitchPositionMs.
-          setStitchHoldMs(positionMsRef.current);
-          await playStitchedSegment(resumeUri, row.id, true);
+          setStitchHoldMs(fromMs ?? positionMsRef.current);
+          await playStitchedSegment(resumeUri, row.id, true, fromMs);
           return;
         }
       }
@@ -1508,6 +1537,10 @@ export function useVerseAudio({
         dispatch({ type: 'ERROR', message });
         return;
       }
+      // Same claim as the resume path above. Natural segment advance calls
+      // playStitchedSegment directly and keeps its generation.
+      stitchPlaybackGenerationRef.current += 1;
+      stitchPendingSeekRef.current = null;
       stitchQueueRef.current = queue;
       stitchRowIdRef.current = row.id;
       stitchDurationsRef.current = row.segments.map(
@@ -1557,22 +1590,31 @@ export function useVerseAudio({
         stitchDurationsRef.current = durations;
         stitchRowIdRef.current = row.id;
         stitchQueueRef.current = { uris, index };
+        stitchPendingSeekRef.current = { rowId: row.id, index, offset };
         setStitchBaseMs(base);
         setStitchHoldMs(offset);
         setStitchSeekHoldMs(offset);
+        setPlayingTakeId(row.id);
         setLoadedTakeId(null);
         await playback.load(uris[index]); // no-op when already loaded
         if (isStale()) return;
         await playback.seek(offset);
         if (isStale()) return;
-        setPlayingTakeId(row.id);
         if (wasPlaying) {
           await playback.resume(offset, uris[index]);
           if (isStale()) return;
+          stitchPendingSeekRef.current = null;
           dispatch({ type: 'PLAY' });
+        } else {
+          stitchPendingSeekRef.current = null;
         }
       } catch (error) {
         if (isStale()) return;
+        // Rejected target must not be reused on explicit Play, nor stay on the
+        // bar: fall back to the native position.
+        stitchPendingSeekRef.current = null;
+        setStitchHoldMs(positionMsRef.current);
+        setStitchSeekHoldMs(null);
         const message = error instanceof Error ? error.message : 'seek failed';
         setErrorMessage(message);
         dispatch({ type: 'ERROR', message });
@@ -1675,42 +1717,62 @@ export function useVerseAudio({
     };
   }, []);
 
-  /** Pause draft review playback (design review control shows Pause while playing). */
-  const pausePlayback = useCallback(async () => {
-    // No-op when already idle/paused so exclusivity fallbacks cannot cascade
-    // expo-audio status → setState loops on physical devices.
-    if (state !== 'playing' && playback.status !== 'playing') {
-      return;
-    }
-    const isStitched = stitchRowIdRef.current !== null;
-    // Invalidate in-flight seekStitched so a pending wasPlaying resume cannot
-    // override this pause after PLAYBACK_END.
-    const pauseGeneration = isStitched
-      ? ++stitchPlaybackGenerationRef.current
-      : null;
-    try {
-      // Stitched rows keep queue + playingTakeId so Play resumes in-segment.
-      if (!isStitched) {
-        clearStitchQueue();
-        setPlayingTakeId(null);
-      }
-      await playback.pause();
-      dispatch({ type: 'PLAYBACK_END' });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'pause playback failed';
-      setErrorMessage(message);
-      dispatch({ type: 'ERROR', message });
-    } finally {
+  /**
+   * Pause draft review playback (design review control shows Pause while playing).
+   * Pass `{ cancelPending: true }` from Passage route release so in-flight
+   * play/load/seek cannot start audio after blur; ordinary pause omits it.
+   */
+  const pausePlayback = useCallback(
+    async (options?: { cancelPending?: boolean }) => {
+      const cancelPending = options?.cancelPending === true;
+      // Ordinary pause: no-op when not playing (prior hide/collapse contract).
+      // cancelPending: also treat in-flight play/load/seek as active (#1080).
       if (
-        isStitched &&
-        stitchPlaybackGenerationRef.current === pauseGeneration
+        state !== 'playing' &&
+        playback.status !== 'playing' &&
+        !(cancelPending && playbackLoadInFlightRef.current)
       ) {
-        playbackLoadInFlightRef.current = false;
-        setPlaybackLoadGate(n => n + 1);
+        return;
       }
-    }
-  }, [clearStitchQueue, playback, state]);
+      const isStitched = stitchRowIdRef.current !== null;
+      // Invalidate in-flight play/load/seek so a pending operation cannot
+      // start or resume playback after this pause.
+      let pauseGeneration: number;
+      if (isStitched) {
+        pauseGeneration = ++stitchPlaybackGenerationRef.current;
+      } else {
+        clearStitchQueue();
+        pauseGeneration = stitchPlaybackGenerationRef.current;
+      }
+      try {
+        // Stitched rows keep queue + playingTakeId so Play resumes in-segment.
+        if (!isStitched) {
+          setPlayingTakeId(null);
+        }
+        await playback.pause(
+          cancelPending ? { cancelPending: true } : undefined,
+        );
+        if (stitchPlaybackGenerationRef.current !== pauseGeneration) {
+          return;
+        }
+        dispatch({ type: 'PLAYBACK_END' });
+      } catch (error) {
+        if (stitchPlaybackGenerationRef.current !== pauseGeneration) {
+          return;
+        }
+        const message =
+          error instanceof Error ? error.message : 'pause playback failed';
+        setErrorMessage(message);
+        dispatch({ type: 'ERROR', message });
+      } finally {
+        if (stitchPlaybackGenerationRef.current === pauseGeneration) {
+          playbackLoadInFlightRef.current = false;
+          setPlaybackLoadGate(n => n + 1);
+        }
+      }
+    },
+    [clearStitchQueue, playback, state],
+  );
 
   // Natural end (`didJustFinish` → idle). Explicit pause already dispatches
   // PLAYBACK_END. Do not treat brief idle during in-flight play/load (replace)
