@@ -259,7 +259,7 @@ npm run prebuild
 npm run android
 ```
 
-Then keep Metro running (`npm start`). If you installed an old **EAS dev-client** or **preview** APK by mistake, uninstall it and use a fresh local build or the PR **Install Fluent** link — see [docs/guides/qa-preview-testing.md](docs/guides/qa-preview-testing.md).
+Then keep Metro running (`npm start`). If you installed an old **EAS dev-client** or **preview** APK by mistake, keep the install and follow the safe switch and rollback guidance in [docs/guides/qa-preview-testing.md](docs/guides/qa-preview-testing.md).
 
 **Dev client won't load / `UnexpectedServerData` / Expo code-signing errors on launch**
 Local development needs **no Expo account** — clone and run anonymously. The Expo CLI signs the dev manifest with your user credentials, so if you are logged into an Expo account that lacks access to this EAS project, it fails fetching a development code-signing certificate for the committed `projectId`. Check and clear your CLI session:
