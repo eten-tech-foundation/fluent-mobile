@@ -9,7 +9,7 @@
 #
 # State-safety: `goto-home` / `ensure-no-modal` may back out of stack screens
 # to reach Home; session KV is not cleared. Does not use ensure-warm-session.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session

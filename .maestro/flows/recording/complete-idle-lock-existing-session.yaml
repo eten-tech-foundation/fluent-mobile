@@ -6,7 +6,7 @@
 # The chapter must be in the Complete stage and have no cached takes.
 # Never taps capture/play/claim/stage or changes auth, data or preferences.
 # Proves idle controls only, not populated Review or native playback.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - record
   - existing-session

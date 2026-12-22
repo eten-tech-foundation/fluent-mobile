@@ -1,5 +1,5 @@
 # Logout from Settings → lands on login.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - auth

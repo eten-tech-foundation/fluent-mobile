@@ -5,7 +5,7 @@
 # Scroll order: resources chrome first (may be above footer), then groups, then footer CTA.
 # Rounded displayed sizes only — do NOT equate row sums to total bytes.
 # NEVER tap Download / Pause / Resume / Cancel.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session

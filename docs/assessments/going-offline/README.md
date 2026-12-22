@@ -374,6 +374,8 @@ with nothing written to disk (`src/services/prepareOfflineDownload.ts:41-52`).
 2. Select another chapter in the same project.
 3. On a debug build:
    `adb shell run-as com.eten.fluent ls -laR files/downloads/`.
+   (Historical app ID from the audited build. Current builds use
+   `org.etentechfoundation.fluent`.)
 
 **Expected behavior:** real resources with real sizes from the fluent-api
 manifests (including Tier 1 source audio); Download is available for newly

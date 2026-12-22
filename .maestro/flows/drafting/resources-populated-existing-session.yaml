@@ -33,7 +33,7 @@
 #
 # Tags: drafting, existing-session, fixture-blocked. The fixture-blocked tag
 # keeps default lanes from running it without the fixture.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - drafting
   - existing-session

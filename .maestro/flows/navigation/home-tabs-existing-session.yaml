@@ -1,7 +1,7 @@
 # Home My Work <-> Projects tab roundtrip on an already signed-in session.
 # Requires: logged-in app on Home with at least one Projects milestone row and
 # one My Work row. No login, clearState, or warm-session helpers.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - nav
   - existing-session

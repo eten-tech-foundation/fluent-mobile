@@ -4,7 +4,7 @@
 # MAESTRO_FIXTURE_VERSE_NUMBER (positive integer), MAESTRO_EXPECT_RECORD_REFERENCE
 # (exact rendered reference ending in :<verse>, e.g. <book> <chapter>:<verse>).
 # No Record-tab tap, capture, playback, claim, sync, login, or state reset.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - drafting
   - existing-session

@@ -1,5 +1,5 @@
 # Reach Home tabs from Sync / Settings / Prepare Offline / drafting.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ordered-readonly
 ---

@@ -79,7 +79,7 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     const docs = loadYamlDocs(ordered);
     assert.ok(docs.length >= 1);
     const text = fs.readFileSync(ordered, 'utf8');
-    assert.ok(text.includes('appId: com.eten.fluent'));
+    assert.ok(text.includes('appId: org.etentechfoundation.fluent'));
     assert.ok(fs.existsSync(fixture));
     const manifest = JSON.parse(fs.readFileSync(fixture, 'utf8'));
     assert.equal(manifest.criterion, 'C-0051-06');

@@ -1,5 +1,5 @@
 # Android-only Maestro workspace (fluent-mobile). See docs/guides/maestro.md.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 flows:
   - 'flows/**'
   - '!helpers/**'

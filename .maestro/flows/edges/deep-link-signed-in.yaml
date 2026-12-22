@@ -1,6 +1,6 @@
 # Signed-in fluent://home stays in the app. Existing session only: no launch,
 # warm helper, or clearState.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - deeplink

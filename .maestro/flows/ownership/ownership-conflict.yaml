@@ -1,5 +1,5 @@
 # Conflict list indicator + Record conflict banner (#607 / #574).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ownership
   - ownership-conflict

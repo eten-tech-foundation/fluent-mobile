@@ -614,10 +614,10 @@ class C0051AdmissionTests(unittest.TestCase):
     def test_legacy_unsafe_sh_c_queue_form_rejected(self):
         unsafe = self.m.serialize_adb_shell_argv(
             "run-as",
-            "com.eten.fluent",
+            "org.etentechfoundation.fluent",
             "sh",
             "-c",
-            f'cd /data/user/0/com.eten.fluent && sqlite3 "{self.m.ADB_DB_PATH}" "{self.m.QUEUE_SQL}"',
+            f'cd /data/user/0/org.etentechfoundation.fluent && sqlite3 "{self.m.ADB_DB_PATH}" "{self.m.QUEUE_SQL}"',
         )
         with self.assertRaises(AssertionError):
             self.m.assert_safe_queue_serialization(unsafe)
@@ -626,7 +626,7 @@ class C0051AdmissionTests(unittest.TestCase):
         ser = self.m.serialize_adb_shell_argv(*self.m.build_cache_find_argv())
         self.assertEqual(
             ser,
-            "run-as com.eten.fluent find files/downloads -type f",
+            "run-as org.etentechfoundation.fluent find files/downloads -type f",
         )
         self.assertNotIn("sh -c", ser)
         self.assertNotIn("&&", ser)

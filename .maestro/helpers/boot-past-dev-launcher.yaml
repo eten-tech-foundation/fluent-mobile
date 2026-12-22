@@ -3,7 +3,7 @@
 # login-only timeout first. Only re-deep-link if still stuck on launcher
 # and MAESTRO_LAUNCH_MODE=metro. Embedded e2e/nightly: Connect never appears.
 # Launch path only (always follows launchApp); never nest in ordered journeys.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 # Fast path: JS already painting
 - extendedWaitUntil:

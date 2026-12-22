@@ -1,5 +1,5 @@
 # Login validation matrix: empty email, malformed email, empty password.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - edges

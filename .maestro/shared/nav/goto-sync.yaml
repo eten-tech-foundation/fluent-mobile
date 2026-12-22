@@ -3,7 +3,7 @@
 # Maestro 2.10 can report the tap COMPLETED mid-activeOpacity while sync-screen
 # never mounts (#721): settle first and press the element centre via `point`
 # (element-relative, not device pixels). The retry loop stays as the fallback.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ordered-readonly
 ---

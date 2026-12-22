@@ -101,17 +101,17 @@ class FakeBridge:
     """Unit-test / authoring bridge — no device calls."""
 
     takes_tsv: str = (
-        "10|t1|1|file:///data/user/0/com.eten.fluent/files/a.m4a|synced\n"
-        "10|t2|1|file:///data/user/0/com.eten.fluent/files/b.m4a|synced\n"
-        "10|t3|1|file:///data/user/0/com.eten.fluent/files/c.m4a|synced\n"
-        "10|t4|1|file:///data/user/0/com.eten.fluent/files/d.m4a|synced\n"
-        "10|t5|1|file:///data/user/0/com.eten.fluent/files/e.m4a|synced\n"
-        "10|t6|1|file:///data/user/0/com.eten.fluent/files/f.m4a|synced\n"
-        "10|t7|1|file:///data/user/0/com.eten.fluent/files/g.m4a|synced\n"
-        "10|t8|1|file:///data/user/0/com.eten.fluent/files/h.m4a|synced\n"
-        "10|t9|1|file:///data/user/0/com.eten.fluent/files/i.m4a|synced\n"
-        "10|t10|1|file:///data/user/0/com.eten.fluent/files/j.m4a|synced\n"
-        "9|t11|1|file:///data/user/0/com.eten.fluent/files/k.m4a|synced\n"
+        "10|t1|1|file:///data/user/0/org.etentechfoundation.fluent/files/a.m4a|synced\n"
+        "10|t2|1|file:///data/user/0/org.etentechfoundation.fluent/files/b.m4a|synced\n"
+        "10|t3|1|file:///data/user/0/org.etentechfoundation.fluent/files/c.m4a|synced\n"
+        "10|t4|1|file:///data/user/0/org.etentechfoundation.fluent/files/d.m4a|synced\n"
+        "10|t5|1|file:///data/user/0/org.etentechfoundation.fluent/files/e.m4a|synced\n"
+        "10|t6|1|file:///data/user/0/org.etentechfoundation.fluent/files/f.m4a|synced\n"
+        "10|t7|1|file:///data/user/0/org.etentechfoundation.fluent/files/g.m4a|synced\n"
+        "10|t8|1|file:///data/user/0/org.etentechfoundation.fluent/files/h.m4a|synced\n"
+        "10|t9|1|file:///data/user/0/org.etentechfoundation.fluent/files/i.m4a|synced\n"
+        "10|t10|1|file:///data/user/0/org.etentechfoundation.fluent/files/j.m4a|synced\n"
+        "9|t11|1|file:///data/user/0/org.etentechfoundation.fluent/files/k.m4a|synced\n"
     )
     kv_csv: str = (
         "key,value\n"
@@ -379,7 +379,7 @@ def snapshot_takes(bridge: Bridge) -> dict[str, Any]:
     sql = shlex.quote(TAKES_SQL)
     raw = bridge.shell(
         "run-as",
-        "com.eten.fluent",
+        "org.etentechfoundation.fluent",
         "/system/bin/sqlite3",
         "-readonly",
         "databases/default/fluent.db",
@@ -388,10 +388,10 @@ def snapshot_takes(bridge: Bridge) -> dict[str, Any]:
     parsed = parse_takes(raw)
     for row in parsed["rows"]:
         path = row["local_file_path"]
-        rel = path.replace("file:///data/user/0/com.eten.fluent/", "")
+        rel = path.replace("file:///data/user/0/org.etentechfoundation.fluent/", "")
         digest_line = bridge.shell(
             "run-as",
-            "com.eten.fluent",
+            "org.etentechfoundation.fluent",
             "/system/bin/sha256sum",
             rel,
         )
@@ -403,7 +403,7 @@ def snapshot_prefs(bridge: Bridge) -> dict[str, str]:
     sql = shlex.quote(KV_SQL)
     raw = bridge.shell(
         "run-as",
-        "com.eten.fluent",
+        "org.etentechfoundation.fluent",
         "/system/bin/sqlite3",
         "-readonly",
         "-header",

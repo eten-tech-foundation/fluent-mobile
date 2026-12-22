@@ -1,5 +1,5 @@
 # Relaunch without wiping app data. Auth and signed-out cases keep clearState.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - launchApp:
     clearState: false

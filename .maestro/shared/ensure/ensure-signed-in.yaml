@@ -1,5 +1,5 @@
 # Reach Home signed in as Account A. Logs in if login is visible.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: ensure-no-modal.yaml
 - runFlow:

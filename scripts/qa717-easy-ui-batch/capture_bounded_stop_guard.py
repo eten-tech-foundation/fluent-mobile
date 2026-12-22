@@ -56,7 +56,7 @@ STOP_CONTROL_ID = "record-stop-button"
 START_CONTROL_ID = "record-start-button"
 # Review path after saved takes — RecordTab New Take → handleStart() directly.
 NEW_TAKE_CONTROL_ID = "record-new-take-button"
-DEFAULT_PACKAGE = "com.eten.fluent"
+DEFAULT_PACKAGE = "org.etentechfoundation.fluent"
 
 
 class StopBridge(Protocol):

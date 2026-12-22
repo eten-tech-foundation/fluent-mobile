@@ -1,5 +1,5 @@
 # Home tab switching My Work ↔ Milestones.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - nav

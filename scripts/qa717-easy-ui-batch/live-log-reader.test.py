@@ -249,7 +249,7 @@ class LiveLogReaderTests(unittest.TestCase):
             "AndroidRuntime: FATAL EXCEPTION: main\\n"
             "java.io.IOException: No download object available\\n"
             "Authorization: Bearer supersecret\\n"
-            "at com.eten.fluent.Download.cancel(Download.java:1)"
+            "at org.etentechfoundation.fluent.Download.cancel(Download.java:1)"
         )
         out = self.m.sanitize_line(raw)
         self.assertNotIn("supersecret", out)

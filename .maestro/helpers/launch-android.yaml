@@ -1,6 +1,6 @@
 # Cold-start launch for harness / auth-reset flows.
 # clearState ONLY here — never during agent iteration (see docs/guides/maestro.md).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - launchApp:
     clearState: true

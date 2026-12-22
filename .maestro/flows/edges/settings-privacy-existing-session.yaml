@@ -1,7 +1,7 @@
 # Read-only: Home drawer -> Privacy Policy -> header back -> Home.
 # Requires an existing logged-in session on an unblocked Home. Uses the
 # privacy-policy-scroll-back header control; no login/clearState/account actions.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - existing-session

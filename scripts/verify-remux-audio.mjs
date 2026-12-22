@@ -13,9 +13,9 @@
  *   npm run verify:remux-audio -- /path/to/take.m4a
  *   node scripts/verify-remux-audio.mjs /path/to/take.m4a
  *
- * Adb-pulled remuxed takes (Android only; package `com.eten.fluent`):
- *   adb shell "run-as com.eten.fluent ls files/recordings"
- *   adb exec-out run-as com.eten.fluent cat \
+ * Adb-pulled remuxed takes (Android only; package `org.etentechfoundation.fluent`):
+ *   adb shell "run-as org.etentechfoundation.fluent ls files/recordings"
+ *   adb exec-out run-as org.etentechfoundation.fluent cat \
  *     files/recordings/<recordingId>.m4a > /tmp/take.m4a
  *   npm run verify:remux-audio -- /tmp/take.m4a
  *

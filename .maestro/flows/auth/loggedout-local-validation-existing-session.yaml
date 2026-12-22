@@ -3,7 +3,7 @@
 # MAESTRO_LOGGED_OUT_FRESH_STATE=true, MAESTRO_KNOWN_ACCOUNT_COUNT=0 and
 # MAESTRO_VALIDATION_SERIAL=<adb serial of the target device>.
 # No launch/reset/logout/auth helper; no authentication request is made.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - auth
   - existing-session
