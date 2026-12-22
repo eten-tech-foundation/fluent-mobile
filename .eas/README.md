@@ -69,7 +69,7 @@ EAS stores Android signing keystores per application ID, so the one for `com.ete
 
 Before merging #1065, and before the first managed `development`, `preview` or `nightly` build, an EAS maintainer must verify or provision the intended signing identity and CI access:
 
-1. Run `npx eas credentials --platform android` from a checkout with the new ID and select a build profile.
+1. Run `npx eas-cli credentials --platform android` from a checkout with the new ID and select a build profile.
 2. Confirm the application ID shown is `org.etentechfoundation.fluent`.
 3. Confirm it has the intended keystore, or provision one. Check that `development`, `preview`, `nightly` and `production` all resolve to the intended keystore and that CI (`EXPO_TOKEN`) can access it.
 4. Keep that keystore. Changing it later stops new internal APKs from installing over existing ones.

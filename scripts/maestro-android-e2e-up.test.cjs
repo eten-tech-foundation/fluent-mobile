@@ -98,6 +98,23 @@ describe('maestro-android-e2e-up.sh', () => {
     },
   );
 
+  test.each(['Library/Android/sdk', 'Android/Sdk'])(
+    'falls back to aapt2 in $HOME/%s when no SDK variable is set',
+    sdk => {
+      expect(env).not.toHaveProperty('ANDROID_HOME');
+      expect(env).not.toHaveProperty('ANDROID_SDK_ROOT');
+      const aapt2 = path.join(env.HOME, sdk, 'build-tools', '36.0.0', 'aapt2');
+      writeAapt2(aapt2);
+      const result = run();
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      expect(fs.readFileSync(aaptLog, 'utf8')).toContain(
+        `/${sdk}/build-tools/36.0.0/aapt2|dump packagename ${apk}\n`,
+      );
+      expect(installs()).toEqual([`-s emulator-5554 install -r ${apk}`]);
+    },
+  );
+
   test.each([RETIRED_ID, `${APPLICATION_ID}.debug`])(
     'refuses an APK with package %s',
     id => {
