@@ -37,6 +37,7 @@ export function ChapterSelectionAccordion({
         onPress={onToggleExpanded}
         accessibilityRole="button"
         accessibilityState={{ expanded }}
+        testID="prepare-offline-chapters-accordion"
       >
         <Text style={styles.title}>{title}</Text>
         {expanded ? (

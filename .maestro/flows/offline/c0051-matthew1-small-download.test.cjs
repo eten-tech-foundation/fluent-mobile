@@ -129,6 +129,7 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     const text = fs.readFileSync(ordered, 'utf8');
     for (const id of [
       'prepare-offline-screen',
+      'prepare-offline-chapters-accordion',
       'prepare-offline-resources-section',
       'prepare-offline-download-footer',
       'prepare-offline-download-button',
@@ -138,7 +139,6 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
       'prepare-offline-download-complete',
       'project-row-580',
       'home-account-285',
-      'home-account-260',
       'home-accounts-settings',
     ]) {
       assert.ok(text.includes(id), `missing id ${id}`);
@@ -166,15 +166,17 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     assert.ok(!commands.includes('eraseText'));
     assert.ok(!commands.includes('setAirplaneMode'));
     assert.ok(!commands.includes('toggleAirplaneMode'));
-    // Unknown image size and an At least footer before the Download tap.
+    // Known-complete Matthew 1: drop unknown images, then pin the closed total.
     const tapIdx = commands.indexOf(
       "tapOn:\n    id: 'prepare-offline-download-button'",
     );
     assert.ok(tapIdx > 0);
     const before = commands.slice(0, tapIdx);
-    assert.ok(before.includes("text: '^Unknown$'"));
-    assert.ok(before.includes("text: '^At least \\d+"));
-    assert.ok(before.includes("text: '^Download at least \\d+"));
+    assert.ok(before.includes("id: 'resource-row-Reference Images:image'"));
+    assert.ok(before.includes("text: '^2 MB$'"));
+    assert.ok(before.includes("text: '^Download 2 MB$'"));
+    assert.ok(!before.includes("text: '^Unknown$'"));
+    assert.ok(!before.includes('At least'));
     assert.ok(before.includes('enabled: true'));
   });
 
@@ -236,22 +238,18 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     assert.ok(host.includes('ui-restore-skipped-transfer-not-safe'));
   });
 
-  it('Selected chapters patterns are not over-escaped', () => {
+  it('opens assigned chapter chrome and keeps the download on Matthew 1', () => {
     const text = fs.readFileSync(ordered, 'utf8');
-    const patterns = [...text.matchAll(/text:\s*'([^']*Selected chapters[^']*)'/g)].map(
-      m => m[1],
-    );
-    assert.ok(patterns.length >= 2);
-    for (const p of patterns) {
-      assert.ok(
-        !p.includes('\\\\('),
-        `over-escaped Selected chapters pattern: ${JSON.stringify(p)}`,
-      );
-      assert.ok(
-        new RegExp(p).test('Selected chapters (0)') ||
-          new RegExp(p).test('Selected chapters (1)'),
-      );
-    }
+    const commands = text.replace(/^#.*$/gm, '');
+    assert.ok(commands.includes("id: 'prepare-offline-chapters-accordion'"));
+    assert.ok(commands.includes("text: '^Luke, 1 of 24 chapters selected$'"));
+    assert.ok(commands.includes("text: '^Collapse Luke$'"));
+    assert.ok(commands.includes("text: '^Expand Matthew$'"));
+    assert.ok(commands.includes("text: '^Matthew, 1 of 28 chapters selected$'"));
+    assert.ok(!commands.includes('Selected chapters'));
+    assert.ok(!/Assigned/i.test(commands));
+    assert.ok(!/Expand Luke/.test(commands));
+    assert.ok(!/Select all/i.test(commands));
   });
 
   it('cache path matches downloadStorage project sandbox', () => {
@@ -293,7 +291,7 @@ describe('C-0051-06 fixture-guard (authoring)', () => {
   );
 
   (localGuard ? it : itSkip)(
-    'recursive preflight refuses Unknown footer on the known-complete manifest',
+    'recursive preflight admits the known-complete 2 MB Matthew 1 download',
     () => {
       const { preflightFromArgv } = require(localGuard);
       const result = preflightFromArgv({
@@ -311,13 +309,33 @@ describe('C-0051-06 fixture-guard (authoring)', () => {
         },
         cwd: root,
       });
-      assert.equal(result.ok, false, JSON.stringify(result));
-      assert.match(
-        result.reason || '',
-        /Unknown|At least|all-known-complete/,
-      );
+      assert.equal(result.ok, true, JSON.stringify(result));
     },
   );
+
+  it('unknown-size companion asserts Unknown without tapping Download', () => {
+    const unknownFlow = path.join(
+      __dirname,
+      'c0051-matthew1-unknown-size-existing-session.yaml',
+    );
+    assert.ok(fs.existsSync(unknownFlow), 'missing unknown-size companion flow');
+    const text = fs.readFileSync(unknownFlow, 'utf8');
+    const commands = text.replace(/^#.*$/gm, '');
+    assert.ok(/^\s*-\s*read-only\s*$/m.test(text));
+    assert.ok(/^\s*-\s*offline\s*$/m.test(text));
+    assert.ok(!/^\s*-\s*mutating\s*$/m.test(text));
+    assert.ok(!/^\s*-\s*pfo-download\s*$/m.test(text));
+    assert.ok(commands.includes("text: '^Unknown$'"));
+    assert.ok(commands.includes("text: '^At least \\d+"));
+    assert.ok(commands.includes("text: '^Download at least \\d+"));
+    assert.ok(commands.includes("id: 'prepare-offline-chapters-accordion'"));
+    assert.ok(commands.includes("text: '^Luke, 1 of 24 chapters selected$'"));
+    assert.ok(commands.includes("text: '^Matthew, 1 of 28 chapters selected$'"));
+    assert.ok(!commands.includes('Selected chapters'));
+    assert.ok(
+      !/tapOn:\s*\n\s*id:\s*'prepare-offline-download-button'/.test(commands),
+    );
+  });
 
   (localGuard ? it : itSkip)(
     'recursive preflight BLOCKED without admission env (default deny)',

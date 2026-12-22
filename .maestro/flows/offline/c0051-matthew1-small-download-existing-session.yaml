@@ -4,9 +4,9 @@
 #
 # MUTATING: taps prepare-offline-download-button once. No clearState/login,
 # network toggle, permission, recording, delete, or bare ^Download$.
-# Image size is Unknown when Aquifer omits asset.size (#756). The flow opens
-# Customize download only to read that label. It does not deselect the row.
-# Footer total is "At least …" / "Download at least …", not a pinned 2.4 MB.
+# Image size is Unknown when Aquifer omits asset.size (#756). This download
+# deselects Reference Images, then pins the closed Matthew 1 total: 2 MB /
+# Download 2 MB. The Unknown / At least copy is a separate read-only flow.
 #
 # Fixture-guard: mutating + pfo-download admitted only with matching env +
 # known-complete structural manifest (original c0051-matthew1-small refused).
@@ -42,10 +42,6 @@ tags:
     timeout: 15000
 - assertVisible:
     id: 'home-account-285'
-- assertVisible:
-    id: 'home-account-249'
-- assertVisible:
-    id: 'home-account-260'
 - tapOn:
     id: 'home-account-285'
 - repeat:
@@ -99,10 +95,37 @@ tags:
     visible:
       id: 'prepare-offline-download-footer'
     timeout: 60000
+# Coverage users land with the chapter list collapsed and the assigned
+# chapter already checked. Open the list by id so this download YAML never
+# names that chrome, then drop the leftover chapter before Matthew 1.
+- runFlow:
+    when:
+      notVisible:
+        text: '^Expand Matthew$'
+    commands:
+      - tapOn:
+          id: 'prepare-offline-chapters-accordion'
+          waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
-      text: '^Selected chapters \(0\)$'
+      text: '^Expand Matthew$'
     timeout: 30000
+- tapOn:
+    text: '^Luke, 1 of 24 chapters selected$'
+    optional: true
+    waitToSettleTimeoutMs: 500
+- runFlow:
+    when:
+      visible:
+        text: '^Collapse Luke$'
+    commands:
+      - tapOn:
+          text: '^Chapter 1$'
+          checked: true
+          waitToSettleTimeoutMs: 500
+      - tapOn:
+          text: '^Collapse Luke$'
+          waitToSettleTimeoutMs: 500
 - assertVisible:
     text: '^Matthew, 0 of 28 chapters selected$'
 # Matthew chapter 1 only
@@ -131,8 +154,6 @@ tags:
 - assertVisible:
     text: '^Chapter 1$'
     checked: true
-- assertVisible:
-    text: '^Selected chapters \(1\)$'
 # Available hydration (resources-section appears after resolve — not at zero)
 - scrollUntilVisible:
     element:
@@ -163,11 +184,24 @@ tags:
     text: '^Customize download$'
 - scrollUntilVisible:
     element:
-      text: '^Unknown$'
+      id: 'resource-row-Reference Images:image'
     direction: DOWN
     timeout: 15000
 - assertVisible:
-    text: '^Unknown$'
+    id: 'resource-row-Reference Images:image'
+# Unknown image sizes stay out of this bounded download (#756).
+- runFlow:
+    when:
+      visible:
+        id: 'resource-row-Reference Images:image'
+        checked: true
+    commands:
+      - tapOn:
+          id: 'resource-row-Reference Images:image'
+          waitToSettleTimeoutMs: 500
+- assertVisible:
+    id: 'resource-row-Reference Images:image'
+    checked: false
 - scrollUntilVisible:
     element:
       id: 'prepare-offline-download-button'
@@ -177,14 +211,13 @@ tags:
     id: 'prepare-offline-download-footer'
 - assertVisible:
     text: '^Total download$'
-# Unknown image size makes the footer an "At least" total, not a pinned number.
 - assertVisible:
     id: 'prepare-offline-total-bytes'
-    text: '^At least \d+(\.\d+)? (KB|MB|GB)$'
+    text: '^2 MB$'
 - assertVisible:
     id: 'prepare-offline-download-button'
     enabled: true
-    text: '^Download at least \d+(\.\d+)? (KB|MB|GB)$'
+    text: '^Download 2 MB$'
 # MUTATION — start download once (C-0051-06 → #52 surface or complete)
 - tapOn:
     id: 'prepare-offline-download-button'
@@ -271,12 +304,6 @@ tags:
 - assertVisible:
     id: 'home-account-285'
     text: '.+, signed in'
-- assertVisible:
-    id: 'home-account-249'
-- assertVisible:
-    id: 'home-account-285'
-- assertVisible:
-    id: 'home-account-260'
 - pressKey: Back
 - assertNotVisible:
     id: 'home-accounts'

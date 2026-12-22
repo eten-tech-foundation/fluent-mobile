@@ -59,13 +59,32 @@ function run(envOverrides = {}, flowPath = flow) {
 }
 
 describe('pfo-download admission — exact fixture', () => {
-  it('refuses the known-complete manifest when the flow asserts Unknown or At least', () => {
+  it('admits the known-complete Matthew 1 download flow', () => {
     const result = run();
+    assert.equal(result.ok, true, JSON.stringify(result));
+  });
+
+  it('refuses a download flow that still asserts Unknown or At least', () => {
+    const yaml = fs
+      .readFileSync(flow, 'utf8')
+      .replace(
+        "- tapOn:\n    id: 'prepare-offline-download-button'",
+        () =>
+          "- assertVisible:\n    text: '^Unknown$'\n- tapOn:\n    id: 'prepare-offline-download-button'",
+      );
+    const result = evaluateChapterPreflight({
+      chapterId: '',
+      projectId: '580',
+      allowlist: '580',
+      denylist: '',
+      flows: [{ path: 'unknown-size-download.yaml', yaml }],
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: goodEnv,
+      cwd: root,
+    });
     assert.equal(result.ok, false, JSON.stringify(result));
-    assert.match(
-      result.reason || '',
-      /Unknown|At least|all-known-complete/,
-    );
+    assert.match(result.reason || '', /Unknown|At least|all-known-complete/);
   });
 
   it('loads known-complete manifest admission constraints', () => {
@@ -381,14 +400,10 @@ describe('pfo-download admission — negatives (default deny)', () => {
       fs.writeFileSync(tmp, JSON.stringify(manifest));
       const included = evaluateObservedSizeCompleteness(manifest);
       assert.equal(included.ok, true, JSON.stringify(included));
-      const refusedFooter = run({
+      const admittedKnown = run({
         MAESTRO_PFO_DOWNLOAD_MANIFEST: path.relative(root, tmp),
       });
-      assert.equal(refusedFooter.ok, false, JSON.stringify(refusedFooter));
-      assert.match(
-        refusedFooter.reason || '',
-        /Unknown|At least|all-known-complete/,
-      );
+      assert.equal(admittedKnown.ok, true, JSON.stringify(admittedKnown));
     } finally {
       if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
     }
@@ -421,14 +436,12 @@ describe('pfo-download admission — negatives (default deny)', () => {
     assert.match(result.reason, /no known size/i);
   });
 
-  it('BLOCKED unbounded (?!0 B$) size assert beside Unknown and At least', () => {
-    const downloadNeedle =
-      "text: '^Download at least \\d+(\\.\\d+)? (KB|MB|GB)$'";
+  it('BLOCKED unbounded (?!0 B$) size assert beside the known-complete labels', () => {
+    const downloadNeedle = "text: '^Download 2 MB$'";
     const yaml = fs
       .readFileSync(flow, 'utf8')
       .split(downloadNeedle)
       .join(`${downloadNeedle}\n    text: '^Download (?!0 B$).+$'`);
-    assert.ok(yaml.includes('At least'));
     assert.ok(yaml.includes('(?!0 B$)'));
     const result = evaluateChapterPreflight({
       chapterId: '',
@@ -443,20 +456,17 @@ describe('pfo-download admission — negatives (default deny)', () => {
     });
     assert.equal(result.ok, false);
     assert.match(result.reason, /oversized/);
-    assert.doesNotMatch(result.reason, /Unknown|At least/);
   });
 
   it('BLOCKED mutated 999 GB size assert before tap', () => {
-    const totalNeedle = "text: '^At least \\d+(\\.\\d+)? (KB|MB|GB)$'";
-    const downloadNeedle =
-      "text: '^Download at least \\d+(\\.\\d+)? (KB|MB|GB)$'";
+    const totalNeedle = "text: '^2 MB$'";
+    const downloadNeedle = "text: '^Download 2 MB$'";
     const yaml = fs
       .readFileSync(flow, 'utf8')
       .split(totalNeedle)
       .join(`${totalNeedle}\n    text: '^999 GB$'`)
       .split(downloadNeedle)
       .join(`${downloadNeedle}\n    text: '^Download 999 GB$'`);
-    assert.ok(yaml.includes('At least'));
     assert.ok(yaml.includes('999 GB'));
     const result = evaluateChapterPreflight({
       chapterId: '',
@@ -471,15 +481,14 @@ describe('pfo-download admission — negatives (default deny)', () => {
     });
     assert.equal(result.ok, false);
     assert.match(result.reason, /oversized/);
-    assert.doesNotMatch(result.reason, /Unknown|At least/);
   });
 
   it('BLOCKED removed exact size asserts entirely', () => {
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .split("text: '^At least \\d+(\\.\\d+)? (KB|MB|GB)$'")
+      .split("text: '^2 MB$'")
       .join("text: '^REMOVED$'")
-      .split("text: '^Download at least \\d+(\\.\\d+)? (KB|MB|GB)$'")
+      .split("text: '^Download 2 MB$'")
       .join("text: '^REMOVED$'");
     const result = evaluateChapterPreflight({
       chapterId: '',
@@ -493,7 +502,7 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /Unknown|At least/);
+    assert.match(result.reason, /observed labels/);
   });
 
   it('ALWAYS assertProjectAllowed when mixing pfo-download + other mutating', () => {

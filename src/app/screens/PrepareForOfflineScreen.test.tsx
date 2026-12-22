@@ -310,6 +310,9 @@ describe('PrepareForOfflineScreen', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Assigned chapters (1)')).toBeTruthy();
+      expect(
+        screen.getByTestId('prepare-offline-chapters-accordion'),
+      ).toBeTruthy();
       expect(screen.getByText('Genesis')).toBeTruthy();
       expect(
         screen.getByTestId('prepare-offline-resources-section'),
