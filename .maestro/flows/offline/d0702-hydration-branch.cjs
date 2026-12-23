@@ -18,13 +18,14 @@
 'use strict';
 
 const UNAVAILABLE_MESSAGE =
-  "Couldn't load downloadable resources for the selected chapters. Check your connection and try again.";
+  'Connect to the internet to upload and download.';
 
 const EMPTY_MESSAGE =
   'No downloadable resources are available for the selected chapters.';
 
-const POSITIVE_SIZE_RE = /^(?!0 B$)\d+(\.\d+)? (B|KB|MB|GB)$/;
-const POSITIVE_DOWNLOAD_RE = /^Download (?!0 B$).+$/;
+const POSITIVE_SIZE_RE =
+  /^(?:At least )?(?!0 B$)\d+(\.\d+)? (B|KB|MB|GB)$/;
+const POSITIVE_DOWNLOAD_RE = /^Download (?:at least )?(?!0 B$).+$/;
 
 /**
  * @param {HydrationSignals} signals

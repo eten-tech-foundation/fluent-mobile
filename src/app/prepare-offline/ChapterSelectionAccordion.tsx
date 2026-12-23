@@ -31,7 +31,7 @@ export function ChapterSelectionAccordion({
   isBookFullySelected,
 }: ChapterSelectionAccordionProps) {
   return (
-    <View style={styles.card}>
+    <View style={styles.card} testID="prepare-offline-chapters-accordion">
       <TouchableOpacity
         style={styles.header}
         onPress={onToggleExpanded}

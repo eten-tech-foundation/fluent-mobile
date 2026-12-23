@@ -120,6 +120,31 @@ tags:
     expect(result.flows).toEqual(['record-stop-play-delete.yaml']);
   });
 
+  it('treats a book-page pin as the fixture chapter', () => {
+    const result = evaluateChapterPreflight({
+      chapterId: '42',
+      projectId: '6',
+      allowlist: '6',
+      denylist: '',
+      includeTags: [],
+      excludeTags: [],
+      flows: [
+        {
+          path: 'record-stop-play-delete.yaml',
+          yaml: `
+tags:
+  - record
+  - mutating
+---
+- runFlow:
+    file: ../../shared/nav/open-fixture-chapter.yaml
+`,
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+  });
+
   it('blocks a pinned mutating flow when the project is not allowlisted', () => {
     const mutating = `
 tags:
@@ -265,10 +290,50 @@ describe('checked-in npm Maestro lanes', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('blocks send-title-sheet when its project is not allowlisted', () => {
+    const yaml = `
+tags:
+  - drafting
+  - mutating
+  - fixture-blocked
+---
+- evalScript: \${output.sendProjectId = MAESTRO_FIXTURE_SEND_PROJECT_ID}
+- runFlow:
+    file: ../../shared/nav/open-fixture-chapter.yaml
+`;
+    const denied = evaluateChapterPreflight({
+      chapterId: '42',
+      projectId: '6',
+      allowlist: '6',
+      denylist: '',
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: { MAESTRO_FIXTURE_SEND_PROJECT_ID: '9' },
+      flows: [{ path: 'send-title-sheet.yaml', yaml }],
+    });
+    expect(denied.status).toBe('BLOCKED');
+    expect(denied.reason).toMatch(/send fixture project 9 is not on the allowlist/);
+    expect(denied.flows).toEqual(['send-title-sheet.yaml']);
+
+    const allowed = evaluateChapterPreflight({
+      chapterId: '42',
+      projectId: '6',
+      allowlist: '6',
+      denylist: '',
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: { MAESTRO_FIXTURE_SEND_PROJECT_ID: '6' },
+      flows: [{ path: 'send-title-sheet.yaml', yaml }],
+    });
+    expect(allowed.ok).toBe(true);
+  });
+
   it.each([
     '.maestro/flows/recording/record-stop-play-delete.yaml',
     '.maestro/flows/recording/recording-nav-guard.yaml',
     '.maestro/flows/sync/record-to-synced.yaml',
+    '.maestro/flows/drafting/send-title-sheet.yaml',
+    '.maestro/flows/ownership/ownership-auto-claim.yaml',
   ])('%s is tagged mutating and fixture-blocked', rel => {
     const tags = parseFlowTags(fs.readFileSync(path.join(root, rel), 'utf8'));
     expect(tags).toEqual(

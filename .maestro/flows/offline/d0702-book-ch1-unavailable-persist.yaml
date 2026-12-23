@@ -113,14 +113,14 @@ tags:
     commands:
       - scrollUntilVisible:
           element:
-            text: '^Couldn''t load downloadable resources for the selected chapters\. Check your connection and try again\.$'
+            text: '^Connect to the internet to upload and download\.$'
           direction: DOWN
           timeout: 45000
           optional: true
       - runFlow:
           when:
             visible:
-              text: '^Couldn''t load downloadable resources for the selected chapters\. Check your connection and try again\.$'
+              text: '^Connect to the internet to upload and download\.$'
           commands:
             - evalScript: ${output.d0702HydrationBranch = 'unavailable'}
       # Successful empty catalog (no resources section) — terminal, not a fail.
@@ -190,13 +190,25 @@ tags:
 - tapOn:
     text: '^Chapter 1$'
     waitToSettleTimeoutMs: 500
+- assertVisible:
+    text: '^Chapter 1$'
+    checked: false
+# The book summary sits above a full chapter grid.
+- scrollUntilVisible:
+    element:
+      text: ${D0702_BOOK_ZERO}
+    direction: UP
+    timeout: 15000
 - extendedWaitUntil:
     visible:
       text: ${D0702_BOOK_ZERO}
     timeout: 15000
-- assertVisible:
-    text: '^Chapter 1$'
-    checked: false
+# A full chapter grid pushes the accordion title above the fold.
+- scrollUntilVisible:
+    element:
+      text: '^Selected chapters \(0\)$'
+    direction: UP
+    timeout: 15000
 - assertVisible:
     text: '^Selected chapters \(0\)$'
 - scrollUntilVisible:

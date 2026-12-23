@@ -1,0 +1,44 @@
+# Open the fixture book by project-unit id, then require the project name
+# on the book page. Cards are home-book-{unitId}:{bookId}. They show the
+# book and the milestone, not the API project name.
+# Requires MAESTRO_FIXTURE_MILESTONE_ID and MAESTRO_FIXTURE_PROJECT_NAME.
+appId: com.eten.fluent
+---
+- evalScript: >-
+    ${output.fixtureMilestoneId = (typeof MAESTRO_FIXTURE_MILESTONE_ID === 'undefined' || MAESTRO_FIXTURE_MILESTONE_ID === null) ? '' : String(MAESTRO_FIXTURE_MILESTONE_ID).trim()}
+- evalScript: >-
+    ${output.fixtureProjectName = (typeof MAESTRO_FIXTURE_PROJECT_NAME === 'undefined' || MAESTRO_FIXTURE_PROJECT_NAME === null) ? '' : String(MAESTRO_FIXTURE_PROJECT_NAME).trim()}
+- assertTrue: ${/^[1-9][0-9]*$/.test(output.fixtureMilestoneId)}
+- assertTrue: ${output.fixtureProjectName.length > 0}
+- extendedWaitUntil:
+    visible:
+      id: 'home-books'
+    timeout: 60000
+- runFlow: ../ensure/ensure-no-modal.yaml
+- scrollUntilVisible:
+    element:
+      id: '^home-book-${output.fixtureMilestoneId}:.*'
+    direction: DOWN
+    timeout: 60000
+    visibilityPercentage: 50
+- tapOn:
+    id: '^home-book-${output.fixtureMilestoneId}:.*'
+- runFlow:
+    when:
+      visible:
+        id: 'passage-header'
+    commands:
+      - tapOn:
+          id: 'passage-title'
+      - extendedWaitUntil:
+          visible:
+            id: 'passage-title-sheet'
+          timeout: 15000
+      - tapOn:
+          id: 'passage-book'
+- extendedWaitUntil:
+    visible:
+      id: 'book-header'
+    timeout: 60000
+- assertVisible:
+    text: '.*${output.fixtureProjectName}.*'

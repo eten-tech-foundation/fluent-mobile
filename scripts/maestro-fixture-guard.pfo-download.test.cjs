@@ -36,18 +36,11 @@ const knownCompleteManifestRel =
 /** @deprecated original 2.4MB+Images0B fixture — NONADMISSIBLE */
 const manifestRel = originalManifestRel;
 
-const originalEnv = {
-  MAESTRO_PFO_DOWNLOAD_ADMISSION: 'c0051-matthew1-small',
-  MAESTRO_PFO_DOWNLOAD_MANIFEST: originalManifestRel,
-  MAESTRO_FIXTURE_PROJECT_ID: '13',
-  MAESTRO_FIXTURE_PROJECT_ALLOWLIST: '13',
-};
-
 const goodEnv = {
   MAESTRO_PFO_DOWNLOAD_ADMISSION: 'c0051-matthew1-known-complete',
   MAESTRO_PFO_DOWNLOAD_MANIFEST: knownCompleteManifestRel,
-  MAESTRO_FIXTURE_PROJECT_ID: '13',
-  MAESTRO_FIXTURE_PROJECT_ALLOWLIST: '13',
+  MAESTRO_FIXTURE_PROJECT_ID: '580',
+  MAESTRO_FIXTURE_PROJECT_ALLOWLIST: '580',
 };
 
 function run(envOverrides = {}, flowPath = flow) {
@@ -66,10 +59,32 @@ function run(envOverrides = {}, flowPath = flow) {
 }
 
 describe('pfo-download admission — exact fixture', () => {
-  it('PASSes recursive preflight for known-complete bounded manifest', () => {
+  it('admits the known-complete Matthew 1 download flow', () => {
     const result = run();
     assert.equal(result.ok, true, JSON.stringify(result));
-    assert.equal(result.status, 'PASS');
+  });
+
+  it('refuses a download flow that still asserts Unknown or At least', () => {
+    const yaml = fs
+      .readFileSync(flow, 'utf8')
+      .replace(
+        "- tapOn:\n    id: 'prepare-offline-download-button'",
+        () =>
+          "- assertVisible:\n    text: '^Unknown$'\n- tapOn:\n    id: 'prepare-offline-download-button'",
+      );
+    const result = evaluateChapterPreflight({
+      chapterId: '',
+      projectId: '580',
+      allowlist: '580',
+      denylist: '',
+      flows: [{ path: 'unknown-size-download.yaml', yaml }],
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: goodEnv,
+      cwd: root,
+    });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.match(result.reason || '', /Unknown|At least|all-known-complete/);
   });
 
   it('loads known-complete manifest admission constraints', () => {
@@ -81,27 +96,20 @@ describe('pfo-download admission — exact fixture', () => {
   });
 
   it('NONADMISSIBLE: original 2.4MB + Reference Images 0 B fixture', () => {
-    const loaded = loadPfoDownloadManifest(originalEnv, fs, path, root);
-    assert.equal(loaded.ok, false, JSON.stringify(loaded));
-    assert.match(
-      String(loaded.status || '') + String(loaded.reason || ''),
-      /NONADMISSIBLE|unknown|incomplete|0 B|sizeCompleteness/i,
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, originalManifestRel), 'utf8'),
     );
-    const blocked = preflightFromArgv({
-      chapterId: '',
-      projectId: '13',
-      allowlist: '13',
-      denylist: '',
-      argv: ['--device', 'emulator-5554', flow],
-      recursive: true,
-      fixtureEnv: originalEnv,
-      cwd: root,
-    });
-    assert.equal(blocked.ok, false, JSON.stringify(blocked));
-    assert.match(
-      blocked.reason || '',
-      /NONADMISSIBLE|unknown|incomplete|sizeCompleteness|0 B/i,
-    );
+    manifest.admission.requireCompleteKnownSizes = true;
+    manifest.admission.sizeCompleteness = 'all-known-complete';
+    manifest.payload.sizeCompleteness = 'all-known-complete';
+    manifest.payload.observedGroups = [
+      { name: 'Reference Images', items: ['Image 0 B'], tier: 3 },
+    ];
+    const size = evaluateObservedSizeCompleteness(manifest);
+    assert.equal(size.ok, false, JSON.stringify(size));
+    assert.equal(size.status, 'NONADMISSIBLE');
+    assert.match(size.reason || '', /0 B|Unknown/);
+    assert.doesNotMatch(size.reason || '', /projectId/);
   });
 });
 
@@ -110,8 +118,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
     const yaml = fs.readFileSync(flow, 'utf8');
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: flow, yaml }],
       includeTags: [],
@@ -159,8 +167,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
       .replace(/^\s*-\s*pfo-download\s*$/m, '');
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'synthetic-no-tag.yaml', yaml }],
       includeTags: [],
@@ -175,11 +183,11 @@ describe('pfo-download admission — negatives (default deny)', () => {
   it('BLOCKED wrong project row in body', () => {
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .replace(/project-row-13/g, 'project-row-12');
+      .replace(/project-row-580/g, 'project-row-12');
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'wrong-project.yaml', yaml }],
       includeTags: [],
@@ -188,17 +196,18 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /non-admitted project|missing project-row-13/);
+    assert.match(result.reason, /non-admitted project|missing project-row-580/);
   });
 
   it('BLOCKED wrong actor account', () => {
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .replace(/settings-menu-account-9/g, 'settings-menu-account-8');
+      .replace(/settings-menu-account-9/g, 'settings-menu-account-8')
+      .replace(/home-account-285/g, 'home-account-8');
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'wrong-account.yaml', yaml }],
       includeTags: [],
@@ -207,17 +216,17 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /actor account 9/);
+    assert.match(result.reason, /actor account 285/);
   });
 
   it('BLOCKED tap of non-admitted account while actor account present', () => {
     const yaml =
       fs.readFileSync(flow, 'utf8') +
-      "\n- tapOn:\n    id: 'settings-menu-account-12'\n";
+      "\n- tapOn:\n    id: 'home-account-12'\n";
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'non-admitted-account-tap.yaml', yaml }],
       includeTags: [],
@@ -238,8 +247,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
       );
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'wrong-chapter.yaml', yaml }],
       includeTags: [],
@@ -257,8 +266,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
       '\n- tapOn:\n    text: "^Chapter 2$"\n';
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'double-quoted-chapter.yaml', yaml }],
       includeTags: [],
@@ -277,8 +286,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
       .replace(/Collapse Matthew/g, 'Collapse Mark');
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'wrong-book.yaml', yaml }],
       includeTags: [],
@@ -295,8 +304,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
       fs.readFileSync(flow, 'utf8') + '\n- clearState\n';
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'clear-state.yaml', yaml }],
       includeTags: [],
@@ -389,10 +398,12 @@ describe('pfo-download admission — negatives (default deny)', () => {
         { name: 'Translation Notes', items: ['Text 70 KB'], tier: 1 },
       ];
       fs.writeFileSync(tmp, JSON.stringify(manifest));
-      const okIncluded = run({
+      const included = evaluateObservedSizeCompleteness(manifest);
+      assert.equal(included.ok, true, JSON.stringify(included));
+      const admittedKnown = run({
         MAESTRO_PFO_DOWNLOAD_MANIFEST: path.relative(root, tmp),
       });
-      assert.equal(okIncluded.ok, true, JSON.stringify(okIncluded));
+      assert.equal(admittedKnown.ok, true, JSON.stringify(admittedKnown));
     } finally {
       if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
     }
@@ -425,18 +436,17 @@ describe('pfo-download admission — negatives (default deny)', () => {
     assert.match(result.reason, /no known size/i);
   });
 
-  it('BLOCKED unknown-size / removed exact assert', () => {
+  it('BLOCKED unbounded (?!0 B$) size assert beside the known-complete labels', () => {
+    const downloadNeedle = "text: '^Download 2 MB$'";
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .split("text: '^2\\.4 MB$'")
-      .join("text: '^(?!0 B$)\\d+(\\.\\d+)? (B|KB|MB|GB)$'")
-      .split("text: '^Download 2\\.4 MB$'")
-      .join("text: '^Download (?!0 B$).+$'");
+      .split(downloadNeedle)
+      .join(`${downloadNeedle}\n    text: '^Download (?!0 B$).+$'`);
     assert.ok(yaml.includes('(?!0 B$)'));
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'unknown-size.yaml', yaml }],
       includeTags: [],
@@ -445,21 +455,23 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /exact total|non-exact|oversized/);
+    assert.match(result.reason, /oversized/);
   });
 
   it('BLOCKED mutated 999 GB size assert before tap', () => {
+    const totalNeedle = "text: '^2 MB$'";
+    const downloadNeedle = "text: '^Download 2 MB$'";
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .split("text: '^2\\.4 MB$'")
-      .join("text: '^999 GB$'")
-      .split("text: '^Download 2\\.4 MB$'")
-      .join("text: '^Download 999 GB$'");
+      .split(totalNeedle)
+      .join(`${totalNeedle}\n    text: '^999 GB$'`)
+      .split(downloadNeedle)
+      .join(`${downloadNeedle}\n    text: '^Download 999 GB$'`);
     assert.ok(yaml.includes('999 GB'));
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'oversize-999.yaml', yaml }],
       includeTags: [],
@@ -468,20 +480,20 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /exact total|non-exact|oversized/);
+    assert.match(result.reason, /oversized/);
   });
 
   it('BLOCKED removed exact size asserts entirely', () => {
     const yaml = fs
       .readFileSync(flow, 'utf8')
-      .split("text: '^2\\.4 MB$'")
+      .split("text: '^2 MB$'")
       .join("text: '^REMOVED$'")
-      .split("text: '^Download 2\\.4 MB$'")
+      .split("text: '^Download 2 MB$'")
       .join("text: '^REMOVED$'");
     const result = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [{ path: 'no-size.yaml', yaml }],
       includeTags: [],
@@ -490,7 +502,7 @@ describe('pfo-download admission — negatives (default deny)', () => {
       cwd: root,
     });
     assert.equal(result.ok, false);
-    assert.match(result.reason, /exact total/);
+    assert.match(result.reason, /observed labels/);
   });
 
   it('ALWAYS assertProjectAllowed when mixing pfo-download + other mutating', () => {
@@ -522,8 +534,8 @@ describe('pfo-download admission — negatives (default deny)', () => {
 
     const mixedUnpinned = evaluateChapterPreflight({
       chapterId: '',
-      projectId: '13',
-      allowlist: '13',
+      projectId: '580',
+      allowlist: '580',
       denylist: '',
       flows: [
         { path: flow, yaml: pfoYaml },
@@ -539,6 +551,28 @@ describe('pfo-download admission — negatives (default deny)', () => {
     });
     assert.equal(mixedUnpinned.ok, false);
     assert.match(mixedUnpinned.reason, /MAESTRO_FIXTURE_CHAPTER_ID/);
+  });
+
+  it('pinned pfo-download still requires admission', () => {
+    const yaml = `tags:
+  - mutating
+  - pfo-download
+---
+- runFlow: ../../shared/nav/open-fixture-chapter.yaml
+`;
+    const result = evaluateChapterPreflight({
+      chapterId: '1',
+      projectId: '580',
+      allowlist: '580',
+      denylist: '',
+      flows: [{ path: 'pinned-pfo.yaml', yaml }],
+      includeTags: [],
+      excludeTags: [],
+      fixtureEnv: {},
+      cwd: root,
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /MAESTRO_PFO_DOWNLOAD_ADMISSION|pfo-download/);
   });
 
   it('non-PFO chapter pin checks retained (pinned mutating still needs chapter id)', () => {

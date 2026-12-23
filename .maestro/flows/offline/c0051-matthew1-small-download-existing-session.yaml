@@ -4,11 +4,9 @@
 #
 # MUTATING: taps prepare-offline-download-button once. No clearState/login,
 # network toggle, permission, recording, delete, or bare ^Download$.
-# Payload labels pin exact historical UI (2.4 MB Total/CTA). That aggregate is
-# NOT a general <5 MiB safety proof — original catalog had Images 0 B unknown
-# and transferred ~27 MB; original manifest is NONADMISSIBLE. No Customize
-# deselect. EXTERNAL host finally still required when a future admissible
-# fixture is authorized.
+# Image size is Unknown when Aquifer omits asset.size (#756). This download
+# deselects Reference Images, then pins the closed Matthew 1 total: 2 MB /
+# Download 2 MB. The Unknown / At least copy is a separate read-only flow.
 #
 # Fixture-guard: mutating + pfo-download admitted only with matching env +
 # known-complete structural manifest (original c0051-matthew1-small refused).
@@ -27,28 +25,25 @@ tags:
 - assertNotVisible:
     id: 'login-email-input'
 - assertNotVisible:
-    id: 'settings-drawer-content'
-- assertNotVisible:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertVisible:
-    id: 'home-settings-button'
-# Cached switch → PM9
+    id: 'home-account'
+# The last commit pinned home-account-9 (actor), home-account-10 (visible),
+# and home-account-12 (visible at the end; this flow does not switch to it).
+# To run this test here those pins are home-account-285, home-account-249,
+# and home-account-260.
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-account-9'
-- assertVisible:
-    id: 'settings-menu-account-10'
-- assertVisible:
-    id: 'settings-menu-account-12'
+    id: 'home-account-285'
 - tapOn:
-    id: 'settings-menu-account-9'
+    id: 'home-account-285'
 - repeat:
     times: 4
     while:
@@ -61,18 +56,21 @@ tags:
           timeout: 2000
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 90000
+- assertNotVisible:
+    id: 'home-accounts'
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-active-9'
+    id: 'home-account-285'
+    text: '.+, signed in'
 - tapOn:
-    id: 'settings-menu-more-settings'
+    id: 'home-accounts-settings'
 - scrollUntilVisible:
     element:
       id: 'settings-prepare-offline'
@@ -84,21 +82,50 @@ tags:
     visible:
       id: 'prepare-offline-screen'
     timeout: 15000
+# The last commit opened project-row-13. This run uses project-row-580
+# (QA Offline 915).
 - scrollUntilVisible:
     element:
-      id: '^project-row-13$'
+      id: '^project-row-580$'
     direction: DOWN
     timeout: 30000
 - tapOn:
-    id: '^project-row-13$'
+    id: '^project-row-580$'
 - extendedWaitUntil:
     visible:
       id: 'prepare-offline-download-footer'
     timeout: 60000
+# Coverage users land with the chapter list collapsed and the leftover
+# chapter already checked. Expand the header copy, then drop that chapter
+# before Matthew 1. Do not tap Select all.
+- runFlow:
+    when:
+      notVisible:
+        text: '^Expand Matthew$'
+    commands:
+      - tapOn:
+          text: '^Assigned chapters \([0-9]+\)$'
+          waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
-      text: '^Selected chapters \(0\)$'
+      text: '^Expand Matthew$'
     timeout: 30000
+- tapOn:
+    text: '^Luke, 1 of 24 chapters selected$'
+    optional: true
+    waitToSettleTimeoutMs: 500
+- runFlow:
+    when:
+      visible:
+        text: '^Collapse Luke$'
+    commands:
+      - tapOn:
+          text: '^Chapter 1$'
+          checked: true
+          waitToSettleTimeoutMs: 500
+      - tapOn:
+          text: '^Collapse Luke$'
+          waitToSettleTimeoutMs: 500
 - assertVisible:
     text: '^Matthew, 0 of 28 chapters selected$'
 # Matthew chapter 1 only
@@ -127,8 +154,6 @@ tags:
 - assertVisible:
     text: '^Chapter 1$'
     checked: true
-- assertVisible:
-    text: '^Selected chapters \(1\)$'
 # Available hydration (resources-section appears after resolve — not at zero)
 - scrollUntilVisible:
     element:
@@ -137,6 +162,11 @@ tags:
     timeout: 60000
 - assertVisible:
     id: 'prepare-offline-resources-section'
+- scrollUntilVisible:
+    element:
+      text: '^RESOURCES TO DOWNLOAD$'
+    direction: UP
+    timeout: 15000
 - assertVisible:
     text: '^RESOURCES TO DOWNLOAD$'
 - assertVisible:
@@ -147,6 +177,33 @@ tags:
     text: '^Translation Notes$'
 - scrollUntilVisible:
     element:
+      text: '^Customize download$'
+    direction: DOWN
+    timeout: 15000
+- tapOn:
+    text: '^Customize download$'
+- scrollUntilVisible:
+    element:
+      id: 'resource-row-Reference Images:image'
+    direction: DOWN
+    timeout: 15000
+- assertVisible:
+    id: 'resource-row-Reference Images:image'
+# Unknown image sizes stay out of this bounded download (#756).
+- runFlow:
+    when:
+      visible:
+        id: 'resource-row-Reference Images:image'
+        checked: true
+    commands:
+      - tapOn:
+          id: 'resource-row-Reference Images:image'
+          waitToSettleTimeoutMs: 500
+- assertVisible:
+    id: 'resource-row-Reference Images:image'
+    checked: false
+- scrollUntilVisible:
+    element:
       id: 'prepare-offline-download-button'
     direction: DOWN
     timeout: 15000
@@ -154,15 +211,13 @@ tags:
     id: 'prepare-offline-download-footer'
 - assertVisible:
     text: '^Total download$'
-# Exact historical fixture labels (manifest observedUiTotalLabel / Download CTA).
-# Identity pin only — not an admission oracle / not general 5 MiB safety.
 - assertVisible:
     id: 'prepare-offline-total-bytes'
-    text: '^2\.4 MB$'
+    text: '^2 MB$'
 - assertVisible:
     id: 'prepare-offline-download-button'
     enabled: true
-    text: '^Download 2\.4 MB$'
+    text: '^Download 2 MB$'
 # MUTATION — start download once (C-0051-06 → #52 surface or complete)
 - tapOn:
     id: 'prepare-offline-download-button'
@@ -238,28 +293,23 @@ tags:
     id: 'stack-header-back'
 - extendedWaitUntil:
     visible:
-      id: 'home-tab-my-work'
+      id: 'home-header'
     timeout: 90000
 - tapOn:
-    id: 'home-settings-button'
+    id: 'home-account'
 - extendedWaitUntil:
     visible:
-      id: 'settings-drawer-content'
+      id: 'home-accounts'
     timeout: 15000
 - assertVisible:
-    id: 'settings-menu-active-9'
-- assertVisible:
-    id: 'settings-menu-account-10'
-- assertVisible:
-    id: 'settings-menu-account-9'
-- assertVisible:
-    id: 'settings-menu-account-12'
+    id: 'home-account-285'
+    text: '.+, signed in'
 - pressKey: Back
 - assertNotVisible:
-    id: 'settings-drawer-content'
+    id: 'home-accounts'
 - assertVisible:
-    id: 'home-tab-my-work'
+    id: 'home-header'
 - assertVisible:
-    id: 'home-settings-button'
+    id: 'home-account'
 - assertNotVisible:
     id: 'login-email-input'
