@@ -129,7 +129,6 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
     const text = fs.readFileSync(ordered, 'utf8');
     for (const id of [
       'prepare-offline-screen',
-      'prepare-offline-chapters-accordion',
       'prepare-offline-resources-section',
       'prepare-offline-download-footer',
       'prepare-offline-download-button',
@@ -241,13 +240,14 @@ describe('C-0051-06 Matthew1 small download static contract', () => {
   it('opens assigned chapter chrome and keeps the download on Matthew 1', () => {
     const text = fs.readFileSync(ordered, 'utf8');
     const commands = text.replace(/^#.*$/gm, '');
-    assert.ok(commands.includes("id: 'prepare-offline-chapters-accordion'"));
+    assert.ok(
+      commands.includes("text: '^Assigned chapters \\([0-9]+\\)$'"),
+    );
     assert.ok(commands.includes("text: '^Luke, 1 of 24 chapters selected$'"));
     assert.ok(commands.includes("text: '^Collapse Luke$'"));
     assert.ok(commands.includes("text: '^Expand Matthew$'"));
     assert.ok(commands.includes("text: '^Matthew, 1 of 28 chapters selected$'"));
     assert.ok(!commands.includes('Selected chapters'));
-    assert.ok(!/Assigned/i.test(commands));
     assert.ok(!/Expand Luke/.test(commands));
     assert.ok(!/Select all/i.test(commands));
   });
@@ -328,7 +328,9 @@ describe('C-0051-06 fixture-guard (authoring)', () => {
     assert.ok(commands.includes("text: '^Unknown$'"));
     assert.ok(commands.includes("text: '^At least \\d+"));
     assert.ok(commands.includes("text: '^Download at least \\d+"));
-    assert.ok(commands.includes("id: 'prepare-offline-chapters-accordion'"));
+    assert.ok(
+      commands.includes("text: '^Assigned chapters \\([0-9]+\\)$'"),
+    );
     assert.ok(commands.includes("text: '^Luke, 1 of 24 chapters selected$'"));
     assert.ok(commands.includes("text: '^Matthew, 1 of 28 chapters selected$'"));
     assert.ok(!commands.includes('Selected chapters'));

@@ -95,16 +95,16 @@ tags:
     visible:
       id: 'prepare-offline-download-footer'
     timeout: 60000
-# Coverage users land with the chapter list collapsed and the assigned
-# chapter already checked. Open the list by id so this download YAML never
-# names that chrome, then drop the leftover chapter before Matthew 1.
+# Coverage users land with the chapter list collapsed and the leftover
+# chapter already checked. Expand the header copy, then drop that chapter
+# before Matthew 1. Do not tap Select all.
 - runFlow:
     when:
       notVisible:
         text: '^Expand Matthew$'
     commands:
       - tapOn:
-          id: 'prepare-offline-chapters-accordion'
+          text: '^Assigned chapters \([0-9]+\)$'
           waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:

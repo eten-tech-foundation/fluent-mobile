@@ -79,13 +79,15 @@ tags:
       id: 'prepare-offline-download-footer'
     timeout: 60000
 # Coverage users land with the chapter list collapsed and Luke 1 checked.
+# Android does not expose the accordion testID on the accessibility button,
+# so expand by the collapsed header copy (same as pfo-download-button-persist).
 - runFlow:
     when:
       notVisible:
         text: '^Expand Matthew$'
     commands:
       - tapOn:
-          id: 'prepare-offline-chapters-accordion'
+          text: '^Assigned chapters \([0-9]+\)$'
           waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:

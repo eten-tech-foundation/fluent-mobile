@@ -503,7 +503,9 @@ function scanPfoDownloadFlowBody(yaml, manifestOrAdm, flowPath) {
       };
     }
   }
-  if (/Assigned|Select all chapters|Select-all/i.test(body)) {
+  // Expand-header copy ("Assigned chapters (n)") is allowed. Book-level
+  // Select all is still refused — that is the unbounded transfer.
+  if (/Select all chapters|Select-all/i.test(body)) {
     return {
       ok: false,
       status: 'BLOCKED',
