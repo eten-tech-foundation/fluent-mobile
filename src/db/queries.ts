@@ -1423,7 +1423,7 @@ function uploadablePendingWhere(userId: number | null): string {
       )
     )
     AND IFNULL(r.granularity, 'verse') IN ('verse', 'pericope')
-    AND r.sync_status NOT IN ('uploaded', 'conflicted')
+    AND r.sync_status NOT IN ('uploaded', 'conflicted', 'held')
     AND r.bible_text_id > 0
   `;
 }
@@ -1778,6 +1778,7 @@ export async function getBibleTexts(
   bibleId: number,
   bookId: number,
   chapterNumber: number,
+  onError?: () => void,
 ): Promise<DBTypes.VerseData[]> {
   const db = getDatabase();
   try {
@@ -1805,6 +1806,7 @@ export async function getBibleTexts(
     }));
   } catch (error) {
     log.error('Error fetching bible texts', { error });
+    onError?.();
     return [];
   }
 }
@@ -1877,6 +1879,7 @@ export async function getBibleTextId(
   bookId: number,
   chapterNumber: number,
   verseNumber: number,
+  onError?: () => void,
 ): Promise<number | null> {
   const db = getDatabase();
   try {
@@ -1890,6 +1893,7 @@ export async function getBibleTextId(
     return row?.id ?? null;
   } catch (error) {
     log.error('Error resolving bible_text id', { error });
+    onError?.();
     return null;
   }
 }
@@ -1978,12 +1982,15 @@ export async function getPericopesForChapter(
 /**
  * Selected take ranges for Bible-tab recorded/partial status (#408). An
  * unreadable answer is `[]`; `onError` tells a caller it was not a real one.
+ * `recordedByUserId` is omitted to use the stored active user; pass `null` to
+ * force unattributed rows (`IS NULL`), which is not the same as omitting it.
  */
 export async function getSelectedTakeCoverages(
   bibleId: number,
   bookId: number,
   projectUnitId?: number | null,
   onError?: () => void,
+  recordedByUserId?: number | null,
 ): Promise<
   {
     granularity: string;
@@ -1994,7 +2001,8 @@ export async function getSelectedTakeCoverages(
   }[]
 > {
   const db = getDatabase();
-  const userId = parseUserId();
+  const userId =
+    recordedByUserId !== undefined ? recordedByUserId : parseUserId();
   const unit = recordingUnitScope(projectUnitId);
   try {
     const result = await db.execute(

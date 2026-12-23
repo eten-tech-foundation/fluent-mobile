@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -140,13 +140,9 @@ export function TakeCard({
   // in from the screen, its wave 24 inside).
   const styles = useThemedStyles(t => ({
     over: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
       paddingHorizontal: t.spacing.lg + t.spacing.xl,
       paddingTop: t.spacing.lg,
+      paddingBottom: t.spacing.xxl + t.spacing.lg,
       gap: t.spacing.lg,
     },
     card: {
@@ -233,7 +229,8 @@ export function TakeCard({
 
   return (
     <View
-      style={styles.over}
+      style={[styles.over, !shown && StyleSheet.absoluteFill]}
+      testID="passage-take-layout"
       pointerEvents={shown ? 'box-none' : 'none'}
       importantForAccessibility={shown ? 'auto' : 'no-hide-descendants'}
     >
@@ -271,6 +268,7 @@ export function TakeCard({
       </Animated.View>
       <Animated.View
         style={[styles.row, contentStyle]}
+        testID="passage-take-row"
         pointerEvents={live ? 'auto' : 'none'}
         importantForAccessibility={live ? 'auto' : 'no-hide-descendants'}
       >
@@ -280,7 +278,8 @@ export function TakeCard({
           entering={FadeIn.duration(OFFICIAL_MS)}
           exiting={FadeOut.duration(EDGE_MS)}
           style={[styles.label, take.official && styles.onAccent]}
-          numberOfLines={1}
+          // Take names stay on one line; blocked reasons (e.g. 5-take cap) wrap.
+          numberOfLines={blockedReason ? undefined : 1}
           accessibilityLiveRegion={blockedReason ? 'polite' : 'none'}
         >
           {blockedReason ?? takeLabel}
