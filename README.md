@@ -231,7 +231,7 @@ The app should launch in your emulator once the build finishes and Metro is runn
 **Optional — EAS dev client:** To install a dev build from the cloud instead of compiling locally:
 
 ```bash
-npx eas build --profile development --platform android
+npx eas-cli build --profile development --platform android
 ```
 
 Requires an [Expo access token](https://expo.dev/settings/access-tokens) and access to EAS project `fluent-mobile`.

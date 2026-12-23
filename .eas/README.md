@@ -111,7 +111,7 @@ This repo has no script or CI check for the bundle. If you cannot verify both, *
 Nightly-equivalent local build:
 
 ```bash
-npx eas build --profile nightly --platform android
+npx eas-cli build --profile nightly --platform android
 ```
 
 ### Version numbers
