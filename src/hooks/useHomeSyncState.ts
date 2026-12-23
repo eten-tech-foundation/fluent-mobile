@@ -199,9 +199,14 @@ export function useHomeSyncState({
     });
 
     // Upload session `complete` fires after the stage-advance drain, so Home
-    // can refresh chapter lists without navigating away and back (#257).
+    // can refresh chapter lists without navigating away and back (#257). A
+    // session that landed work but could not finish (another account must sign
+    // in, or a retry is due) ends `idle` with `contentChanged` (#854).
     const unsubscribeUpload = onUploadSessionEvent(event => {
-      if (event.type === 'complete') {
+      if (
+        event.type === 'complete' ||
+        (event.type === 'idle' && event.contentChanged)
+      ) {
         setRefreshKey(key => key + 1);
       }
     });

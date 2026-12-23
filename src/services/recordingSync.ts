@@ -1,6 +1,9 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { getApiBaseUrl } from '../config/apiBaseUrl';
-import type { PendingUploadChapter } from '../db/queries';
+import {
+  getTakeIdsWaitingOnOtherAccounts,
+  type PendingUploadChapter,
+} from '../db/queries';
 import {
   clearRecordingDeletion,
   getPendingRecordingDeletions,
@@ -29,7 +32,10 @@ import type {
   PendingRecordingDeletion,
 } from '../types/db/types';
 import { logger } from '../utils/logger';
-import { ChapterUploadDeferredError } from '../utils/chapterDeferredError';
+import {
+  ChapterUploadDeferredError,
+  UploadWorkFailedError,
+} from '../utils/chapterDeferredError';
 import {
   isNetworkTransportError,
   UploadNetworkInterruptedError,
@@ -40,7 +46,11 @@ import { FluentAPI } from './api';
 import { isAuthError } from './authError';
 import { authToken } from './authToken';
 import { getCredentials, getCredentialsVersion } from './keychain';
-import { getActiveUserId, setReauthRequired } from './storage';
+import {
+  getActiveUserId,
+  isReauthRequired,
+  setReauthRequired,
+} from './storage';
 import {
   clearUploadReceipt,
   persistUploadReceipt,
@@ -94,13 +104,40 @@ export interface UploadResult {
    * Callers must treat this like `failed`: the pass is not complete.
    */
   deletionsFailed: number;
+  /**
+   * Set when this pass's membership check itself failed (the refresh or the
+   * held reconcile threw). The pass is not complete even when no take was
+   * left to defer (#855). An owner that merely could not be verified (signed
+   * out) does not set it: that owner's takes in this pass are already counted
+   * in `deferred`, so other accounts' chapters still complete (#854).
+   */
+  membershipUnconfirmed?: true;
+  /**
+   * Subsets of `failed` and `deferred` that belong to another account. They
+   * keep the pass incomplete but must not use the active account's retry
+   * budget (#854). Absent when zero.
+   */
+  failedForOtherAccounts?: number;
+  deferredForOtherAccounts?: number;
+  /**
+   * The other accounts among those whose take a retry may still upload (a 5xx,
+   * a membership check that failed). The rest wait for their account to sign
+   * in or resolve a refused take. Absent when empty.
+   */
+  retryOtherOwners?: number[];
+  /**
+   * Subset of `deferred`, any account's, waiting only for a different
+   * account's earlier stage advance on the chapter (#854). Absent when zero.
+   */
+  deferredForStageOrder?: number;
 }
 
 /** Terminal outcome of one queued take delete (#886). */
 export type TakeDeletionOutcome =
   | { kind: 'deleted'; versionToken: number | null }
   | { kind: 'already_absent' }
-  | { kind: 'failed'; message: string };
+  /** `refused`: the server's answer will not change on a retry. */
+  | { kind: 'failed'; message: string; refused: boolean };
 
 export type DeletePassResult = {
   attempted: number;
@@ -114,6 +151,16 @@ export type DeletePassResult = {
    * logged, instead of blocking the active user's `complete` forever.
    */
   failedForActiveUser: number;
+  /**
+   * Rows left queued because their account must sign in again (no stored
+   * session, or its token was rejected). Not failures, but the pass is not
+   * complete while any remain (#854).
+   */
+  deferred: number;
+  /** Subset of `deferred` owned by the active account. Absent when zero. */
+  deferredForActiveUser?: number;
+  /** Other accounts whose failed delete a retry may land. Absent when empty. */
+  retryOtherOwners?: number[];
 };
 
 export type RecordingSyncOptions = {
@@ -216,16 +263,58 @@ async function handleUploadAuthFailure(userId: string): Promise<void> {
   }
 }
 
-export type UploadTokenResolution = {
-  token: string;
-  userId: string | null;
-  /** `fallback`: the pass token, used when owner credentials are missing. */
-  source: 'owner' | 'fallback';
-};
+/** An auth failure for an account other than the active one (#854). */
+function isOtherAccountAuthFailure(
+  error: unknown,
+  tokenUserId: string | null,
+): boolean {
+  return (
+    isAuthError(error) &&
+    tokenUserId !== null &&
+    tokenUserId !== getActiveUserId()
+  );
+}
+
+/** `ownerId` when it is an account other than the active one, else null (#854). */
+function otherAccountId(ownerId: number | string | null): number | null {
+  return ownerId !== null && String(ownerId) !== getActiveUserId()
+    ? Number(ownerId)
+    : null;
+}
 
 /**
- * Prefer the capture-time owner's stored token so upload attribution stays
- * stable even if another account is active (#105). Falls back to the pass token.
+ * A refused request stays refused. A 5xx (503 included), a timeout (408), a
+ * version race (409) or a rate limit (429) may clear by itself.
+ */
+function isRefusedRequest(error: unknown): boolean {
+  return (
+    isApiError(error) &&
+    error.isTerminal &&
+    ![408, 409, 429].includes(error.status)
+  );
+}
+
+export type UploadTokenResolution =
+  | {
+      token: string;
+      userId: string | null;
+      /** `fallback`: the pass token, for legacy rows with no recorded owner. */
+      source: 'owner' | 'fallback';
+    }
+  | {
+      /** The owner has no stored session on this device (#854). */
+      token: null;
+      userId: string;
+      source: 'missing';
+    };
+
+/**
+ * The capture-time owner's stored token, so each take or delete uploads as
+ * the account that made it whichever account is active (#105, #854). Legacy
+ * rows with no recorded owner use the pass token. An owner with no stored
+ * session (signed out, or never stored) gets `missing`: the caller keeps that
+ * work pending, flagged for sign-in, and never borrows the active account's
+ * token (#854).
  */
 export async function resolveOwnerAuthToken(
   recordedByUserId: number | null,
@@ -240,21 +329,22 @@ export async function resolveOwnerAuthToken(
     };
   }
   const userId = String(recordedByUserId);
+  // Another account already flagged for sign-in: its stored token was
+  // rejected, so do not send it again; keep the work pending (#854).
+  if (userId !== getActiveUserId() && isReauthRequired(userId)) {
+    return { token: null, userId, source: 'missing' };
+  }
   const creds = await getCredentials(userId);
   if (creds?.token) {
     return { token: creds.token, userId, source: 'owner' };
   }
-  // Falls back to the active pass token when owner credentials are missing (#854).
-  log.warn('Owner credentials missing; using active pass token', {
+  log.warn('Owner credentials missing; leaving work pending for sign-in', {
     id: context.id,
     kind: context.kind,
     recordedByUserId,
   });
-  return {
-    token: fallbackToken,
-    userId: getActiveUserId() || null,
-    source: 'fallback',
-  };
+  setReauthRequired(userId);
+  return { token: null, userId, source: 'missing' };
 }
 
 export async function resolveUploadTokenForRecording(
@@ -287,7 +377,14 @@ function createPassOwnerTokens() {
       const key =
         owner !== null && Number.isFinite(owner) ? String(owner) : null;
       const cached = key === null ? undefined : tokens.get(key);
-      if (cached && cached.version === getCredentialsVersion()) {
+      // Setting the sign-in flag does not change the credentials version, so
+      // check it here too: another account's rejected token is never reused
+      // from the cache (#854).
+      if (
+        cached &&
+        cached.version === getCredentialsVersion() &&
+        !(key !== getActiveUserId() && isReauthRequired(key!))
+      ) {
         return cached.resolution;
       }
       const version = getCredentialsVersion();
@@ -512,6 +609,11 @@ async function uploadOneRecording(
     /** User id that owns the upload token (for auth failure handling). */
     tokenUserId: string | null;
     now: () => number;
+    /**
+     * The take is on the server and marked locally. Called before the abort
+     * check that follows, which can still end this take with an AbortError.
+     */
+    onLanded: () => void;
   },
 ): Promise<TakeUploadOutcome> {
   const { signal, delay, maxAttempts, token, tokenUserId } = options;
@@ -522,6 +624,9 @@ async function uploadOneRecording(
   // marker failed: finish locally instead of replaying the PUT (#886).
   const reconciled = await reconcileFromUploadReceipt(recording);
   if (reconciled) {
+    if (reconciled === 'uploaded' || reconciled === 'conflicted') {
+      options.onLanded();
+    }
     // Same post-marker abort check as the normal path.
     throwIfAborted(signal);
     if (reconciled !== 'deferred' && reconciled !== 'failed') {
@@ -545,7 +650,7 @@ async function uploadOneRecording(
       )) === false
     )
       return 'deferred';
-    return 'failed';
+    return 'rejected';
   }
 
   if (!Number.isFinite(recording.bibleTextId) || recording.bibleTextId <= 0) {
@@ -559,7 +664,7 @@ async function uploadOneRecording(
       )) === false
     )
       return 'deferred';
-    return 'failed';
+    return 'rejected';
   }
 
   const isPericope = recording.granularity === 'pericope';
@@ -603,7 +708,7 @@ async function uploadOneRecording(
         )) === false
       )
         return 'deferred';
-      return 'failed';
+      return 'rejected';
     }
     pericopeRange = { startChapter, startVerse, endChapter, endVerse };
   }
@@ -722,6 +827,7 @@ async function uploadOneRecording(
       recordedByUserId: recording.recordedByUserId,
       serverTakeId,
     });
+    options.onLanded();
     throwIfAborted(signal);
     return 'conflicted';
   };
@@ -770,6 +876,7 @@ async function uploadOneRecording(
       recordedByUserId: recording.recordedByUserId,
     });
     // Abort after a successful put still counts as uploaded (server has bytes).
+    options.onLanded();
     throwIfAborted(signal);
     return 'uploaded';
   };
@@ -806,7 +913,7 @@ async function uploadOneRecording(
       )) === false
     )
       return 'deferred';
-    return 'failed';
+    return 'rejected';
   };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -1028,7 +1135,7 @@ async function uploadOneRecording(
           )) === false
         )
           return 'deferred';
-        return 'failed';
+        return 'rejected';
       }
 
       const outcome = outcomeFromVerseAudioFailure(error);
@@ -1115,7 +1222,7 @@ async function uploadOneRecording(
           )) === false
         )
           return 'deferred';
-        return 'failed';
+        return isRefusedRequest(error) ? 'rejected' : 'failed';
       }
 
       log.warn('Recording upload retrying', {
@@ -1156,6 +1263,8 @@ type TakeUploadOutcome =
   | 'uploaded'
   | 'conflicted'
   | 'failed'
+  /** Failed in a way an automatic retry cannot fix (4xx, missing file). */
+  | 'rejected'
   /** Back on hold: the server still denied a take released from `held`. */
   | 'held';
 
@@ -1255,7 +1364,11 @@ async function deleteOneRecordingTake(
           attempt,
           message: lastMessage,
         });
-        return { kind: 'failed', message: lastMessage };
+        return {
+          kind: 'failed',
+          message: lastMessage,
+          refused: isRefusedRequest(error),
+        };
       }
 
       log.warn('Recording take delete retrying', {
@@ -1268,7 +1381,7 @@ async function deleteOneRecordingTake(
     }
   }
 
-  return { kind: 'failed', message: lastMessage };
+  return { kind: 'failed', message: lastMessage, refused: false };
 }
 
 /**
@@ -1291,6 +1404,7 @@ async function runDeletePass(
     deleted: 0,
     failed: 0,
     failedForActiveUser: 0,
+    deferred: 0,
   };
   if (pending.length === 0) {
     return result;
@@ -1302,31 +1416,54 @@ async function runDeletePass(
       : deletion.recordedByUserId === null;
 
   log.info('Starting recording delete pass', { count: pending.length });
+  const retryOtherOwners = new Set<number>();
 
   for (const deletion of pending) {
     throwIfAborted(options.signal);
-    const { token: deleteToken, userId: tokenUserId } =
-      await resolveOwnerAuthToken(deletion.recordedByUserId, token, {
-        id: deletion.id,
-        kind: 'delete',
+    const resolution = await resolveOwnerAuthToken(
+      deletion.recordedByUserId,
+      token,
+      { id: deletion.id, kind: 'delete' },
+    );
+    if (resolution.token === null) {
+      // Stays queued until its account signs in again (#854).
+      result.deferred += 1;
+      if (ownedByActiveUser(deletion)) {
+        result.deferredForActiveUser = (result.deferredForActiveUser ?? 0) + 1;
+      }
+      continue;
+    }
+    const { token: deleteToken, userId: tokenUserId } = resolution;
+    let outcome: TakeDeletionOutcome;
+    try {
+      outcome = await deleteOneRecordingTake(deletion, {
+        signal: options.signal,
+        delay: options.delay,
+        maxAttempts: options.maxAttempts,
+        token: deleteToken,
+        tokenUserId,
       });
-    const outcome = await deleteOneRecordingTake(deletion, {
-      signal: options.signal,
-      delay: options.delay,
-      maxAttempts: options.maxAttempts,
-      token: deleteToken,
-      tokenUserId,
-    });
+    } catch (error) {
+      // Another account's rejected session keeps its delete queued (#854).
+      if (!isOtherAccountAuthFailure(error, tokenUserId)) throw error;
+      result.deferred += 1;
+      continue;
+    }
     if (outcome.kind === 'failed') {
       result.failed += 1;
       if (ownedByActiveUser(deletion)) {
         result.failedForActiveUser += 1;
       }
+      const other = otherAccountId(deletion.recordedByUserId);
+      if (other !== null && !outcome.refused) retryOtherOwners.add(other);
     } else {
       result.deleted += 1;
     }
   }
 
+  if (retryOtherOwners.size > 0) {
+    result.retryOtherOwners = [...retryOtherOwners];
+  }
   if (result.failed > 0) {
     log.warn('Recording delete pass left rows pending', {
       failed: result.failed,
@@ -1376,7 +1513,13 @@ async function runUploadPass(
           delay,
           maxAttempts,
         })
-      : { attempted: 0, deleted: 0, failed: 0, failedForActiveUser: 0 };
+      : {
+          attempted: 0,
+          deleted: 0,
+          failed: 0,
+          failedForActiveUser: 0,
+          deferred: 0,
+        };
 
   // #855: before evaluating any pending take, establish fresh project
   // membership for the active account. Recordings whose owner lost
@@ -1428,6 +1571,25 @@ async function runUploadPass(
 
   const pending = await getPendingRecordings(options.chapter);
 
+  // #854: takes recorded after another account's still-queued stage advance on
+  // the same chapter wait for that advance, instead of reaching the server
+  // while the chapter is a stage behind (a non-retryable 404). They stay
+  // pending; the session uploads them once the advance lands.
+  let waitingOnOtherAccounts: ReadonlySet<string> = new Set();
+  let waitCheckFailed = false;
+  try {
+    waitingOnOtherAccounts = await getTakeIdsWaitingOnOtherAccounts(
+      pending.map(recording => recording.id),
+      membershipUserId,
+      [...verifiedOwners],
+    );
+  } catch (error) {
+    log.warn('Could not check takes waiting on other accounts; deferring', {
+      error,
+    });
+    waitCheckFailed = true;
+  }
+
   log.info('Starting recording upload pass', {
     count: pending.length,
     chapter: options.chapter ?? null,
@@ -1463,6 +1625,10 @@ async function runUploadPass(
   let conflicted = 0;
   let failed = 0;
   let deferred = 0;
+  let failedForOtherAccounts = 0;
+  let deferredForOtherAccounts = 0;
+  let deferredForStageOrder = 0;
+  const retryOtherOwners = new Set<number>();
   let heldAgain = 0;
   const reportTakeProgress = (): void => {
     options.onTakeProgress?.({
@@ -1485,36 +1651,93 @@ async function runUploadPass(
       // failed or deleted. It uploads automatically once membership is
       // restored on a later pass.
       const ownerId = recording.recordedByUserId ?? membershipUserId;
+      const ownerUnverified =
+        membershipUserId !== null &&
+        (ownerId === null || !verifiedOwners.has(ownerId));
       if (
         reconcileFailed ||
-        (membershipUserId !== null &&
-          (ownerId === null || !verifiedOwners.has(ownerId)))
+        waitCheckFailed ||
+        waitingOnOtherAccounts.has(recording.id) ||
+        ownerUnverified
       ) {
         deferred += 1;
+        // A failed local check says nothing about the owner: the active
+        // account's session retries it.
+        if (!reconcileFailed && !waitCheckFailed) {
+          const other = otherAccountId(ownerId);
+          const mustSignIn = other !== null && isReauthRequired(String(other));
+          if (other !== null && (mustSignIn || ownerUnverified)) {
+            deferredForOtherAccounts += 1;
+            // Its membership check failed for some other reason than its
+            // session, so checking again may confirm it.
+            if (!mustSignIn) retryOtherOwners.add(other);
+          } else if (!ownerUnverified) {
+            deferredForStageOrder += 1;
+          }
+        }
         uploadTokens.clear();
         continue;
       }
 
-      const { token: uploadToken, userId: tokenUserId } =
-        await uploadTokens.resolve(recording, token);
-      const result = await uploadOneRecording(recording, {
-        signal: options.signal,
-        delay,
-        maxAttempts,
-        token: uploadToken,
-        tokenUserId,
-        now,
-      });
+      const resolution = await uploadTokens.resolve(recording, token);
+      if (resolution.token === null) {
+        // Owner signed out on this device: pending until it signs in (#854).
+        deferred += 1;
+        if (resolution.userId !== getActiveUserId()) {
+          deferredForOtherAccounts += 1;
+        }
+        continue;
+      }
+      const { token: uploadToken, userId: tokenUserId } = resolution;
+      let result: Awaited<ReturnType<typeof uploadOneRecording>>;
+      const landing = { landed: false };
+      try {
+        result = await uploadOneRecording(recording, {
+          signal: options.signal,
+          delay,
+          maxAttempts,
+          token: uploadToken,
+          tokenUserId,
+          now,
+          onLanded: () => {
+            landing.landed = true;
+          },
+        });
+      } catch (error) {
+        // Interrupted just after this take landed: report it, so the session
+        // knows there is something for Home to re-read (#854).
+        if (landing.landed) {
+          uploaded += 1;
+          reportTakeProgress();
+        }
+        // Another account's rejected session leaves its take pending (flagged
+        // for sign-in by the upload) instead of ending the pass for everyone
+        // else (#854). The active account's own 401 still ends the pass.
+        if (!isOtherAccountAuthFailure(error, tokenUserId)) throw error;
+        deferred += 1;
+        deferredForOtherAccounts += 1;
+        uploadTokens.clear();
+        continue;
+      }
+      const other = otherAccountId(tokenUserId);
       if (result === 'uploaded') {
         uploaded += 1;
       } else if (result === 'conflicted') {
         conflicted += 1;
       } else if (result === 'deferred') {
         deferred += 1;
+        if (other !== null) {
+          deferredForOtherAccounts += 1;
+          retryOtherOwners.add(other);
+        }
       } else if (result === 'held') {
         heldAgain += 1;
       } else {
         failed += 1;
+        if (other !== null) {
+          failedForOtherAccounts += 1;
+          if (result === 'failed') retryOtherOwners.add(other);
+        }
       }
       if (result !== 'uploaded' && result !== 'conflicted') {
         uploadTokens.clear();
@@ -1545,17 +1768,25 @@ async function runUploadPass(
     const deletionsFailed = deletePass.failed;
     // `complete` means nothing is left for this pass. Terminal failures keep
     // rows pending, so finish with `idle`: the status store and notification
-    // reset, but no success signal is sent (Home only refreshes on `complete`).
-    emitPassEvent({
-      type:
-        failed > 0 ||
-        deferred > 0 ||
-        deletionsFailed > 0 ||
-        reconcileFailed ||
-        gateFailed
-          ? 'idle'
-          : 'complete',
-    });
+    // reset, but no success signal is sent. `contentChanged` still refreshes
+    // Home for the takes and deletes that landed (#854).
+    const passIncomplete =
+      failed > 0 ||
+      deferred > 0 ||
+      deletionsFailed > 0 ||
+      deletePass.deferred > 0 ||
+      reconcileFailed ||
+      gateFailed;
+    const contentChanged = uploaded + conflicted + deletePass.deleted > 0;
+    if (!passIncomplete) {
+      emitPassEvent({ type: 'complete' });
+    } else {
+      emitPassEvent(
+        contentChanged
+          ? { type: 'idle', contentChanged: true }
+          : { type: 'idle' },
+      );
+    }
     // A take held again is not a failure of this pass, so it only refreshes
     // the held list, as the reconcile does (#855).
     if (heldAgain > 0) {
@@ -1570,7 +1801,20 @@ async function runUploadPass(
       deletionsFailed,
       deletionsDone: deletePass.deleted,
     });
-    return { uploaded, conflicted, failed, deferred, deletionsFailed };
+    return {
+      uploaded,
+      conflicted,
+      failed,
+      deferred,
+      deletionsFailed,
+      ...(reconcileFailed ? { membershipUnconfirmed: true as const } : {}),
+      ...(failedForOtherAccounts > 0 ? { failedForOtherAccounts } : {}),
+      ...(deferredForOtherAccounts > 0 ? { deferredForOtherAccounts } : {}),
+      ...(retryOtherOwners.size > 0
+        ? { retryOtherOwners: [...retryOtherOwners] }
+        : {}),
+      ...(deferredForStageOrder > 0 ? { deferredForStageOrder } : {}),
+    };
   } catch (error) {
     if (isAbortError(error) || options.signal?.aborted) {
       emitPassEvent({ type: 'cancelled' });
@@ -1634,14 +1878,49 @@ export async function uploadChapterRecordings(
  * session by `drainPendingDeletions`, not per chapter — #886.)
  */
 function throwIfChapterPassIncomplete(result: UploadResult): void {
-  if (result.failed > 0) {
-    throw new Error(`Chapter upload failed for ${result.failed} recording(s)`);
+  // The active account's own work decides the error; other accounts to retry
+  // travel with whichever error is thrown, so neither can hide the other or
+  // use its retry budget (#854).
+  const failedForOthers = result.failedForOtherAccounts ?? 0;
+  const deferredForOthers = result.deferredForOtherAccounts ?? 0;
+  const deferredForOrder = result.deferredForStageOrder ?? 0;
+  const otherRetryOwners = result.retryOtherOwners ?? [];
+  const failed = result.failed - failedForOthers;
+  const deferred = result.deferred - deferredForOthers - deferredForOrder;
+  if (failed > 0) {
+    throw new UploadWorkFailedError(
+      `Chapter upload failed for ${failed} recording(s)`,
+      otherRetryOwners,
+      true,
+    );
   }
-  if (result.deferred > 0) {
+  if (deferred > 0 || result.membershipUnconfirmed) {
     // Not a hard failure: the orchestrator keeps going with other chapters
     // (another account's takes may still be eligible) and fails afterwards.
+    // An unconfirmed membership defers too, even with nothing left to defer
+    // in this chapter, so the session does not report `complete` (#855).
     throw new ChapterUploadDeferredError(
-      `Chapter upload deferred ${result.deferred} recording(s)`,
+      deferred > 0
+        ? `Chapter upload deferred ${deferred} recording(s)`
+        : 'Chapter upload deferred: project membership unconfirmed',
+      'retry',
+      otherRetryOwners,
+    );
+  }
+  if (deferredForOrder > 0) {
+    throw new ChapterUploadDeferredError(
+      `Chapter upload left ${deferredForOrder} recording(s) behind another account's stage advance`,
+      'stage_order',
+      otherRetryOwners,
+    );
+  }
+  if (failedForOthers + deferredForOthers > 0) {
+    throw new ChapterUploadDeferredError(
+      `Chapter upload left ${
+        failedForOthers + deferredForOthers
+      } recording(s) waiting on another account`,
+      'other_account',
+      otherRetryOwners,
     );
   }
 }
@@ -1672,7 +1951,16 @@ export function createChapterUploadWorker(
         throw new Error('No auth token available for take delete drain');
       }
       const result = await drainPendingRecordingDeletions(token, { signal });
-      return { failed: result.failedForActiveUser };
+      return {
+        failed: result.failedForActiveUser,
+        deferred: result.deferred,
+        ...(result.deferredForActiveUser
+          ? { deferredForActiveUser: result.deferredForActiveUser }
+          : {}),
+        ...(result.retryOtherOwners
+          ? { retryOtherOwners: result.retryOtherOwners }
+          : {}),
+      };
     },
   };
 }

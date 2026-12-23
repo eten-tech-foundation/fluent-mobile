@@ -59,9 +59,14 @@ import {
 import {
   reconcilePendingClaimsAfterAssignmentPull,
   syncPendingChapterClaims,
+  type ChapterClaimProgressListener,
   type SyncPendingChapterClaimsResult,
 } from './chapterClaimSync';
-import { syncPendingStageAdvances } from './stageAdvanceSync';
+import {
+  drainStageAdvancesForAccounts,
+  syncPendingStageAdvances,
+  type SyncPendingStageAdvancesResult,
+} from './stageAdvanceSync';
 import { getPendingStageAdvances } from '../db/stageAdvanceQueueRepository';
 import {
   getObserverProjectIds,
@@ -1055,10 +1060,14 @@ export async function syncMilestones(
  * `token` is the session of `userId`. The multi-account drain must pass each
  * account's own captured token — the claim endpoint assigns to the bearer
  * (#886). Omit only for the active session.
+ *
+ * `onProgress` hears every claim saved in any attempt; the returned counts
+ * cover only the last one.
  */
 export async function syncPendingChapterClaimsForUser(
   userId: number,
   token?: string,
+  onProgress?: ChapterClaimProgressListener,
 ) {
   // An empty queue needs no `/health` probe (#886). A failed read falls
   // through to the probe + drain, which is what ran before.
@@ -1106,7 +1115,11 @@ export async function syncPendingChapterClaimsForUser(
       'Pending chapter claim sync',
       KV_KEYS.SYNC_ERROR_CHAPTER_CLAIMS,
       async () => {
-        const result = await syncPendingChapterClaims(userId, token);
+        const result = await syncPendingChapterClaims(
+          userId,
+          token,
+          ...(onProgress ? [onProgress] : []),
+        );
         if (result.failed > 0) {
           throw Object.assign(
             new Error(
@@ -1134,10 +1147,8 @@ export async function syncPendingChapterClaimsForUser(
   }
 }
 
-export interface StageAdvanceDrainResult {
-  synced: number;
-  dropped: number;
-  failed: number;
+export interface StageAdvanceDrainResult
+  extends SyncPendingStageAdvancesResult {
   /**
    * Rows left untouched because the device was offline when the drain ran.
    * Not a failure, but not done either: a session that still has deferred
@@ -1165,7 +1176,7 @@ export async function syncPendingStageAdvancesForUser(
     });
   }
   if (pendingCount === 0) {
-    return { synced: 0, dropped: 0, failed: 0, deferred: 0 };
+    return { synced: 0, dropped: 0, failed: 0, deferred: 0, blocked: 0 };
   }
 
   const { isOnline } = await getConnectivitySnapshot({
@@ -1174,7 +1185,7 @@ export async function syncPendingStageAdvancesForUser(
   if (!isOnline) {
     const deferred = pendingCount ?? 1;
     log.info('Stage-advance drain deferred: offline', { userId, deferred });
-    return { synced: 0, dropped: 0, failed: 0, deferred };
+    return { synced: 0, dropped: 0, failed: 0, deferred, blocked: 0 };
   }
 
   try {
@@ -1188,7 +1199,66 @@ export async function syncPendingStageAdvancesForUser(
       userId,
       error: getErrorMessage(error),
     });
-    return { synced: 0, dropped: 0, failed: 1, deferred: 0 };
+    return { synced: 0, dropped: 0, failed: 1, deferred: 0, blocked: 0 };
+  }
+}
+
+/**
+ * Drain every account's queued stage advances in queue order, each with its
+ * own token (#854). `tokens` holds the accounts with a stored session; rows
+ * from any other account stay pending and hold later rows on their chapter.
+ * An account whose token is rejected is flagged for sign-in and skipped
+ * without stopping the others. `onLanded` reports progress that a later throw
+ * (the active account's 401) would drop from the result.
+ */
+export async function syncPendingStageAdvancesForAccounts(
+  tokens: ReadonlyMap<number, string>,
+  onLanded?: () => void,
+): Promise<StageAdvanceDrainResult> {
+  let pendingCount: number | null = null;
+  try {
+    pendingCount = (await getPendingStageAdvances()).length;
+  } catch (error) {
+    log.warn('Could not count pending stage advances', {
+      error: getErrorMessage(error),
+    });
+  }
+  if (pendingCount === 0) {
+    return { synced: 0, dropped: 0, failed: 0, deferred: 0, blocked: 0 };
+  }
+
+  const { isOnline } = await getConnectivitySnapshot({
+    maxAgeMs: SERVER_REACHABILITY_FRESH_MS,
+  });
+  if (!isOnline) {
+    const deferred = pendingCount ?? 1;
+    log.info('Stage-advance drain deferred: offline', { deferred });
+    return { synced: 0, dropped: 0, failed: 0, deferred, blocked: 0 };
+  }
+
+  try {
+    const result = await drainStageAdvancesForAccounts(
+      tokens,
+      userId => {
+        // Only another account's 401 is absorbed; the active account's still
+        // ends the session into its sign-in path, as before #854.
+        if (String(userId) === getActiveUserId()) return false;
+        void handleSyncAuthFailure(String(userId));
+        return true;
+      },
+      onLanded,
+    );
+    return { ...result, deferred: 0 };
+  } catch (error) {
+    if (isAuthError(error)) {
+      const activeUserId = getActiveUserId();
+      if (activeUserId) await handleSyncAuthFailure(activeUserId);
+      throw error;
+    }
+    log.warn('Stage-advance sync failed; leaving rows pending', {
+      error: getErrorMessage(error),
+    });
+    return { synced: 0, dropped: 0, failed: 1, deferred: 0, blocked: 0 };
   }
 }
 
@@ -1638,6 +1708,8 @@ async function syncRequiredStageAdvances(
   token?: string,
 ): Promise<void> {
   const result = await syncPendingStageAdvancesForUser(userId, token);
+  // `blocked` rows wait on another account's earlier stage change; the upload
+  // session sends them once it lands (#854). They are not missing coverage.
   if (result.failed > 0 || result.deferred > 0) {
     throw new Error(
       'Stage advances are still pending; sync coverage is incomplete',
@@ -3531,6 +3603,9 @@ export async function refreshChapterMetadataIfOnline(
       }
       // Only a clean pass arms the freshness window: soft-failed drains or an
       // incomplete refresh must stay retryable on the next focus (#886).
+      // `stageResult.blocked` rows wait on another account's earlier stage
+      // change on this device. The upload session sends them once that lands
+      // (#854), so they do not make this refresh incomplete.
       const drainsClean =
         claimsResult.failed === 0 &&
         (claimsResult.deferred ?? 0) === 0 &&

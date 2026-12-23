@@ -281,6 +281,23 @@ describe('useHomeSyncState', () => {
     expect(hook.result.current.refreshKey).toBe(before + 1);
   });
 
+  it('re-reads lists when a session ends idle after landing work, not on a plain idle (#854)', async () => {
+    const hook = await renderHook(() =>
+      useHomeSyncState({ postLoginSyncActive: false, userSwitchEpoch: 0 }),
+    );
+    const before = hook.result.current.refreshKey;
+
+    await act(async () => {
+      syncEvents.emitUploadSessionEvent({ type: 'idle' });
+    });
+    expect(hook.result.current.refreshKey).toBe(before);
+
+    await act(async () => {
+      syncEvents.emitUploadSessionEvent({ type: 'idle', contentChanged: true });
+    });
+    expect(hook.result.current.refreshKey).toBe(before + 1);
+  });
+
   it('drops the upload-session subscription when Home unmounts', async () => {
     let subscriptions = 0;
     const unsubscribe = jest.fn(() => {
