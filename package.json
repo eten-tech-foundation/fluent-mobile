@@ -55,7 +55,7 @@
     "@op-engineering/op-sqlite": "^15.2.11",
     "@react-native-community/netinfo": "^12.0.1",
     "@react-native-vector-icons/ionicons": "^13.1.5",
-    "@tanstack/react-query": "^5.106.1",
+    "@tanstack/react-query": "^5.108.9",
     "babel-preset-expo": "~58.0.0",
     "expo": "~58.1.4",
     "expo-asset": "~58.0.21",
