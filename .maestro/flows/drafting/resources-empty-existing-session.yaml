@@ -9,6 +9,7 @@
 #     Chapter assignment id for home-next-{id}:….
 # - MAESTRO_EXPECT_RESOURCES_EMPTY_KIND = device_inventory | none_for_verse
 # Fixture: QA Abuneri 915 Philemon 1 (assignment 53832, milestone 670).
+# fixture-blocked keeps default lanes from selecting this without that id.
 #
 # Forbidden: clearState, login/warm-session, airplane/network toggles,
 # Prepare for Offline download, section expansion that assumes content.
@@ -17,6 +18,7 @@ tags:
   - drafting
   - existing-session
   - read-only
+  - fixture-blocked
 ---
 - runScript: ../../shared/scripts/resources-empty-values.js
 - assertTrue: ${output.emptyFixture.length > 0 && Number(output.emptyFixture) > 0}
