@@ -137,7 +137,7 @@ function listenKeys(
   const playLabel = failed
     ? 'Retry loading source audio'
     : loading
-    ? 'Loading source audio'
+    ? 'Loading audio'
     : source.loadState === 'empty'
     ? 'No source audio'
     : source.isPlaying
