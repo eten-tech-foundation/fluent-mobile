@@ -63,11 +63,11 @@ jest.mock('./downloadStorage', () => ({
 
 const mockMarkDownloadItemCompleted = jest.fn().mockResolvedValue(undefined);
 const mockMarkDownloadItemFailed = jest.fn().mockResolvedValue(undefined);
-const mockMarkDownloadItemPaused = jest.fn().mockResolvedValue(undefined);
+const mockMarkDownloadItemPaused = jest.fn().mockResolvedValue(true);
 const mockMarkDownloadItemCancelled = jest.fn().mockResolvedValue(undefined);
 const mockMarkDownloadItemDownloading = jest.fn().mockResolvedValue(undefined);
 const mockUpdateDownloadItemProgress = jest.fn().mockResolvedValue(undefined);
-const mockClearDownloadItemResumeState = jest.fn().mockResolvedValue(undefined);
+const mockClearDownloadItemResumeState = jest.fn().mockResolvedValue(true);
 
 jest.mock('../db/downloadQueueRepository', () => ({
   clearDownloadItemResumeState: (...args: unknown[]) =>
@@ -178,6 +178,13 @@ describe('DownloadQueueWorker', () => {
   beforeEach(() => {
     resetFileSystemMock();
     jest.clearAllMocks();
+    mockMarkDownloadItemCompleted.mockReset().mockResolvedValue(undefined);
+    mockMarkDownloadItemFailed.mockReset().mockResolvedValue(undefined);
+    mockMarkDownloadItemPaused.mockReset().mockResolvedValue(true);
+    mockMarkDownloadItemCancelled.mockReset().mockResolvedValue(undefined);
+    mockMarkDownloadItemDownloading.mockReset().mockResolvedValue(undefined);
+    mockUpdateDownloadItemProgress.mockReset().mockResolvedValue(undefined);
+    mockClearDownloadItemResumeState.mockReset().mockResolvedValue(true);
     jest
       .mocked(filterDownloadItemsForActiveAccount)
       .mockImplementation((items: DownloadQueueItem[]) => items);
@@ -757,12 +764,13 @@ describe('DownloadQueueWorker', () => {
 
       expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
         'item-1',
-        expect.anything(),
+        undefined,
       );
       expect(mockClearDownloadItemResumeState).not.toHaveBeenCalled();
       expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
       expect(createSpy).toHaveBeenCalledTimes(1);
       expect(worker.getState()).toBe('idle');
+      expect(worker.hasInterruptedPause('item-1')).toBe(true);
     });
 
     it('does not resurrect a dropped item when dropItems() lands during a restart', async () => {
@@ -1656,6 +1664,10 @@ describe('DownloadQueueWorker', () => {
         const began = new Promise<void>(resolve => {
           beginWrite = resolve;
         });
+        let beginNextTransfer!: () => void;
+        const nextTransferStarted = new Promise<void>(resolve => {
+          beginNextTransfer = resolve;
+        });
         mockMarkDownloadItemCompleted.mockImplementationOnce(
           () =>
             new Promise<void>(resolve => {
@@ -1671,13 +1683,15 @@ describe('DownloadQueueWorker', () => {
         }));
         const runningA = worker.start([makeItem({ userId: 7 })]);
         await began;
-        await worker.suspendForAccountSwitch();
+
+        const suspendA = worker.suspendForAccountSwitch();
         original.mockImplementation(
           (_url, dest) =>
             ({
-              downloadAsync: jest
-                .fn()
-                .mockImplementation(() => new Promise(() => {})),
+              downloadAsync: jest.fn().mockImplementation(() => {
+                beginNextTransfer();
+                return new Promise(() => {});
+              }),
               pauseAsync: jest
                 .fn()
                 .mockResolvedValue({ ...pauseState, fileUri: dest }),
@@ -1685,10 +1699,14 @@ describe('DownloadQueueWorker', () => {
         );
         void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
         await flushMicrotasks();
-        expect(mockMarkDownloadItemDownloading).toHaveBeenLastCalledWith('b-1');
+        expect(mockMarkDownloadItemDownloading).not.toHaveBeenCalledWith('b-1');
 
         finishWrite();
+        await suspendA;
         await runningA;
+        await nextTransferStarted;
+        expect(mockMarkDownloadItemDownloading).toHaveBeenLastCalledWith('b-1');
+
         await worker.suspendForAccountSwitch();
         expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
           'b-1',
@@ -2252,7 +2270,7 @@ describe('DownloadQueueWorker', () => {
 
         await expect(worker.suspendForAccountSwitch()).resolves.toBeUndefined();
 
-        mockMarkDownloadItemPaused.mockResolvedValue(undefined);
+        mockMarkDownloadItemPaused.mockResolvedValue(true);
         expect(worker.getState()).toBe('idle');
         expect(worker.hasInterruptedPause('item-1')).toBe(true);
         // Barrier released: the next account can start.
@@ -2260,6 +2278,2851 @@ describe('DownloadQueueWorker', () => {
         await flushMicrotasks();
         await flushMicrotasks();
         expect(worker.getState()).toBe('downloading');
+      });
+
+      it('clears an interrupted pause token on restart so a rejected resume gets a fresh retry', async () => {
+        const dest = 'file:///documents/downloads/1/item-1.mp3';
+        const downloadAsync = jest
+          .fn()
+          .mockImplementationOnce(() => new Promise(() => {}))
+          .mockImplementationOnce(async () => {
+            await FileSystem.writeAsStringAsync(dest, 'mock-bytes');
+            return {
+              uri: dest,
+              status: 200,
+              headers: { 'content-length': '10' },
+            };
+          });
+        const resumeAsync = jest.fn().mockImplementation(async () => {
+          await FileSystem.writeAsStringAsync(dest, 'part' + 'mock-bytes');
+          return {
+            uri: dest,
+            status: 200,
+            headers: { 'content-length': '10' },
+          };
+        });
+        const createSpy = spyResumable({
+          downloadAsync,
+          resumeAsync,
+          pauseAsync: jest.fn().mockResolvedValue({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: { md5: true },
+            resumeData: '4',
+          }),
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+
+        const item = makeItem({
+          kind: 'audio',
+          resourceName: 'Draft Chapter',
+          bytesTotal: 10,
+          localFilePath: dest,
+          userId: 7,
+        });
+        void worker.start([item]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        mockMarkDownloadItemPaused
+          .mockRejectedValueOnce(new Error('db locked 1'))
+          .mockRejectedValueOnce(new Error('db locked 2'));
+        await worker.suspendForAccountSwitch();
+
+        expect(mockMarkDownloadItemPaused).toHaveBeenCalledTimes(2);
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+        // Partial bytes remain on disk while SQLite still shows downloading with no resumeData.
+        await FileSystem.writeAsStringAsync(dest, 'part');
+        await worker.start([{ ...item, status: 'downloading' }]);
+
+        expect(createSpy).toHaveBeenCalledTimes(3);
+        expect(createSpy.mock.calls[1]?.[4]).toBe('4');
+        expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+        expect(resumeAsync).toHaveBeenCalledTimes(1);
+        expect(downloadAsync).toHaveBeenCalledTimes(2);
+        expect(mockClearDownloadItemResumeState).toHaveBeenCalledWith('item-1');
+        expect(mockMarkDownloadItemFailed).not.toHaveBeenCalled();
+        expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+          'item-1',
+          dest,
+          10,
+        );
+        expect(worker.hasInterruptedPause('item-1')).toBe(false);
+      });
+
+      it('clears a stale interrupted pause token after a successful ordinary pause', async () => {
+        const dest = 'file:///documents/downloads/1/item-1.mp3';
+        const pauseAsync = jest
+          .fn()
+          .mockResolvedValueOnce({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData: 'stale-token',
+          })
+          .mockResolvedValueOnce({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData: 'fresh-pause-token',
+          });
+        const createSpy = spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync,
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        mockMarkDownloadItemPaused
+          .mockRejectedValueOnce(new Error('db locked 1'))
+          .mockRejectedValueOnce(new Error('db locked 2'));
+        await worker.suspendForAccountSwitch();
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+        void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        await worker.pause('user');
+        expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+          'item-1',
+          expect.stringContaining('fresh-pause-token'),
+        );
+        const persistedPauseResumeData = mockMarkDownloadItemPaused.mock.calls[
+          mockMarkDownloadItemPaused.mock.calls.length - 1
+        ]?.[1] as string;
+        expect(worker.hasInterruptedPause('item-1')).toBe(false);
+
+        await worker.suspendForAccountSwitch();
+        void worker.start([
+          makeItem({
+            status: 'paused',
+            resumeData: persistedPauseResumeData,
+            userId: 7,
+          }),
+        ]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(createSpy.mock.calls[2]?.[4]).toBe('fresh-pause-token');
+      });
+
+      it('does not let a superseded ordinary pause clear a newer interrupted pause token', async () => {
+        const dest = 'file:///documents/downloads/1/item-1.mp3';
+        let finishOrdinaryPauseWrite!: (updated: boolean) => void;
+        let ordinaryWriteStarted!: () => void;
+        const ordinaryWriteBegan = new Promise<void>(resolve => {
+          ordinaryWriteStarted = resolve;
+        });
+
+        spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync: jest.fn().mockResolvedValue({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData: 'switch-token',
+          }),
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        // Ordinary pause blocks on its SQLite write.
+        mockMarkDownloadItemPaused
+          .mockImplementationOnce(
+            () =>
+              new Promise<boolean>(resolve => {
+                finishOrdinaryPauseWrite = resolve;
+                ordinaryWriteStarted();
+              }),
+          )
+          .mockRejectedValueOnce(new Error('db locked 1'))
+          .mockRejectedValueOnce(new Error('db locked 2'));
+
+        const ordinaryPause = worker.pause('user');
+        await ordinaryWriteBegan;
+
+        // Account switch supersedes the ordinary pause and double-fails its own write.
+        await worker.suspendForAccountSwitch();
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+        // The superseded ordinary pause write now resolves true and must not clear the newer token.
+        finishOrdinaryPauseWrite(true);
+        await ordinaryPause;
+
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+      });
+
+      it('clears a stale interrupted pause token after an explicit cancel', async () => {
+        const dest = 'file:///documents/downloads/1/item-1.mp3';
+        const pauseAsync = jest
+          .fn()
+          .mockResolvedValueOnce({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData: 'stale-token',
+          })
+          .mockResolvedValueOnce({
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData: 'cancel-token',
+          });
+        const createSpy = spyResumable({
+          downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+          pauseAsync,
+        });
+        const worker = new DownloadQueueWorker(async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        }));
+
+        void worker.start([makeItem({ userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        mockMarkDownloadItemPaused
+          .mockRejectedValueOnce(new Error('db locked 1'))
+          .mockRejectedValueOnce(new Error('db locked 2'));
+        await worker.suspendForAccountSwitch();
+        expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+        void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        await expect(worker.cancel()).resolves.toBe(true);
+        expect(mockMarkDownloadItemCancelled).toHaveBeenLastCalledWith(
+          'item-1',
+          expect.stringContaining('cancel-token'),
+        );
+        const persistedCancelResumeData = mockMarkDownloadItemCancelled.mock
+          .calls[
+          mockMarkDownloadItemCancelled.mock.calls.length - 1
+        ]?.[1] as string;
+        expect(worker.hasInterruptedPause('item-1')).toBe(false);
+
+        void worker.start([
+          makeItem({
+            status: 'cancelled',
+            resumeData: persistedCancelResumeData,
+            userId: 7,
+          }),
+        ]);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(createSpy.mock.calls[2]?.[4]).toBe('cancel-token');
+      });
+
+      describe('interrupted pause token lifecycle guards', () => {
+        const dest = 'file:///documents/downloads/1/item-1.mp3';
+        const defaultResolver = async () => ({
+          url: 'https://example.com/x.mp3',
+          ext: 'mp3',
+        });
+
+        function createDeferred<T = void>() {
+          let resolve!: (value: T) => void;
+          let reject!: (error: unknown) => void;
+          const promise = new Promise<T>((res, rej) => {
+            resolve = res;
+            reject = rej;
+          });
+          return { promise, resolve, reject };
+        }
+
+        function pauseSnapshot(resumeData: string) {
+          return {
+            url: 'https://example.com/x.mp3',
+            fileUri: dest,
+            options: {},
+            resumeData,
+          };
+        }
+
+        async function seedInterruptedPause(
+          worker: DownloadQueueWorker,
+          item: DownloadQueueItem = makeItem({ userId: 7 }),
+        ) {
+          void worker.start([item]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+          mockMarkDownloadItemPaused
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'));
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause(item.id)).toBe(true);
+        }
+
+        it('clears a stale interrupted pause token after a successful transport-loss pause', async () => {
+          let allowTransport = true;
+          const resumeTransfer = createDeferred<unknown>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockReturnValue(resumeTransfer.promise),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('stale-token'))
+              .mockResolvedValueOnce(pauseSnapshot('transport-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          await seedInterruptedPause(worker);
+
+          const restarted = worker.start([
+            makeItem({ status: 'downloading', userId: 7 }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          allowTransport = false;
+          resumeTransfer.reject(new Error('network lost'));
+          await restarted;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('transport');
+          expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('transport-token'),
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('persists the retained interrupted pause token on transport-loss pauseAsync fallback and keeps it if the DB write fails', async () => {
+          let allowTransport = true;
+          const resumeTransfer = createDeferred<unknown>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockReturnValue(resumeTransfer.promise),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('stale-token'))
+              .mockRejectedValueOnce(new Error('native pause unavailable')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          await seedInterruptedPause(worker);
+          // Simulate DB failure on the transport-loss fallback write: token stays retained.
+          mockMarkDownloadItemPaused.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+
+          const restarted = worker.start([
+            makeItem({ status: 'downloading', userId: 7 }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          allowTransport = false;
+          resumeTransfer.reject(new Error('network lost'));
+          await restarted;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('transport');
+          expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('stale-token'),
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+        });
+
+        it('clears the interrupted pause token on transport-loss pauseAsync fallback when savedPauseState is persisted', async () => {
+          let allowTransport = true;
+          const resumeTransfer = createDeferred<unknown>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockReturnValue(resumeTransfer.promise),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('stale-token'))
+              .mockResolvedValueOnce(pauseSnapshot('saved-before-loss'))
+              .mockRejectedValueOnce(new Error('No download object available')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          await seedInterruptedPause(worker);
+
+          const restarted = worker.start([
+            makeItem({ status: 'downloading', userId: 7 }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          // A failed ordinary pause persists savedPauseState on active without clearing interruptedPauses.
+          mockMarkDownloadItemPaused.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+          await worker.pause('user');
+          expect(worker.getState()).toBe('downloading');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          allowTransport = false;
+          resumeTransfer.reject(new Error('network lost'));
+          await restarted;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('transport');
+          expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('saved-before-loss'),
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('does not let a superseded transport-loss pause clear a newer interrupted pause token', async () => {
+          let allowTransport = true;
+          const transfer = createDeferred<unknown>();
+          const transportWriteStarted = createDeferred<void>();
+          const finishTransportWrite = createDeferred<boolean>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(transfer.promise),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValue(pauseSnapshot('switch-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          const started = worker.start([makeItem({ userId: 7 })]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          mockMarkDownloadItemPaused
+            .mockImplementationOnce(() => {
+              transportWriteStarted.resolve();
+              return finishTransportWrite.promise;
+            })
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'));
+
+          allowTransport = false;
+          transfer.reject(new Error('network lost'));
+          await transportWriteStarted.promise;
+
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          finishTransportWrite.resolve(true);
+          await started;
+
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+        });
+
+        it('clears a stale interrupted pause token when a rejected download fails terminally', async () => {
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockImplementation(async () => {
+              await FileSystem.writeAsStringAsync(dest, 'not-found');
+              return ok(dest, 404);
+            }),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValue(pauseSnapshot('stale-token')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+          const item = makeItem({
+            kind: 'audio',
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+
+          expect(mockMarkDownloadItemFailed).toHaveBeenCalledWith('item-1');
+          expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('does not let a superseded terminal failure clear a newer interrupted pause token', async () => {
+          const failWriteStarted = createDeferred<void>();
+          const finishFailWrite = createDeferred<void>();
+          spyResumable({
+            downloadAsync: jest.fn().mockImplementation(async () => {
+              await FileSystem.writeAsStringAsync(dest, 'not-found');
+              return ok(dest, 404);
+            }),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValue(pauseSnapshot('switch-token')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+            failWriteStarted.resolve();
+            return finishFailWrite.promise;
+          });
+          mockMarkDownloadItemPaused
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'));
+
+          const started = worker.start([
+            makeItem({ kind: 'audio', localFilePath: dest, userId: 7 }),
+          ]);
+          await failWriteStarted.promise;
+
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          finishFailWrite.resolve();
+          await started;
+
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+        });
+
+        it('does not let a superseded cancel clear a newer interrupted pause token', async () => {
+          const cancelWriteStarted = createDeferred<void>();
+          const finishCancelWrite = createDeferred<void>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValue(pauseSnapshot('switch-token')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          void worker.start([makeItem({ userId: 7 })]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          mockMarkDownloadItemCancelled.mockImplementationOnce(() => {
+            cancelWriteStarted.resolve();
+            return finishCancelWrite.promise;
+          });
+          mockMarkDownloadItemPaused
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'));
+
+          const cancelling = worker.cancel();
+          await cancelWriteStarted.promise;
+
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          finishCancelWrite.resolve();
+          await expect(cancelling).resolves.toBe(false);
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+        });
+
+        it('persists the only usable retained token when already-paused cancel has no savedPauseState', async () => {
+          let allowTransport = true;
+          const resumeTransfer = createDeferred<unknown>();
+          const createSpy = spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest
+              .fn()
+              .mockReturnValueOnce(resumeTransfer.promise)
+              .mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('usable-token'))
+              .mockRejectedValueOnce(new Error('native pause unavailable')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          await seedInterruptedPause(worker);
+          mockMarkDownloadItemPaused.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+
+          const restarted = worker.start([
+            makeItem({ status: 'downloading', userId: 7 }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          allowTransport = false;
+          resumeTransfer.reject(new Error('network lost'));
+          await restarted;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          await expect(worker.cancel()).resolves.toBe(true);
+          expect(mockMarkDownloadItemCancelled).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('usable-token'),
+          );
+          const persistedCancelResumeData = mockMarkDownloadItemCancelled.mock
+            .calls[
+            mockMarkDownloadItemCancelled.mock.calls.length - 1
+          ]?.[1] as string;
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+
+          allowTransport = true;
+          void worker.start([
+            makeItem({
+              status: 'cancelled',
+              resumeData: persistedCancelResumeData,
+              userId: 7,
+            }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          expect(createSpy.mock.calls[2]?.[4]).toBe('usable-token');
+        });
+
+        it('prefers savedPauseState over a stale retained token on already-paused cancel', async () => {
+          let allowTransport = true;
+          const resumeTransfer = createDeferred<unknown>();
+          const createSpy = spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest
+              .fn()
+              .mockReturnValueOnce(resumeTransfer.promise)
+              .mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('stale-token'))
+              .mockResolvedValueOnce(pauseSnapshot('fresh-snapshot'))
+              .mockRejectedValueOnce(new Error('native pause unavailable')),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+
+          await seedInterruptedPause(worker);
+          const restarted = worker.start([
+            makeItem({ status: 'downloading', userId: 7 }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          // Ordinary pause captures savedPauseState on active, but its DB write fails.
+          mockMarkDownloadItemPaused.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+          await worker.pause('user');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Transport loss enters paused state while its DB write also fails, leaving interruptedPauses set.
+          allowTransport = false;
+          mockMarkDownloadItemPaused.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+          resumeTransfer.reject(new Error('network lost'));
+          await restarted;
+          expect(worker.getState()).toBe('paused');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          await expect(worker.cancel()).resolves.toBe(true);
+          expect(mockMarkDownloadItemCancelled).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('fresh-snapshot'),
+          );
+          const persistedCancelResumeData = mockMarkDownloadItemCancelled.mock
+            .calls[
+            mockMarkDownloadItemCancelled.mock.calls.length - 1
+          ]?.[1] as string;
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+
+          allowTransport = true;
+          void worker.start([
+            makeItem({
+              status: 'cancelled',
+              resumeData: persistedCancelResumeData,
+              userId: 7,
+            }),
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          expect(createSpy.mock.calls[2]?.[4]).toBe('fresh-snapshot');
+        });
+
+        it('keeps a clean restart eligible after clearDownloadItemResumeState fails without restoring the rejected token', async () => {
+          let allowTransport = true;
+          const resolver = jest.fn(defaultResolver);
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+          const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+            allowTransport = false;
+            await FileSystem.writeAsStringAsync(dest, '0123456789');
+            return ok(dest, 200);
+          });
+          const createSpy = spyResumable({
+            downloadAsync,
+            resumeAsync,
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            resolver,
+            async () => allowTransport,
+          );
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+
+          // Transport blocked the clean retry before it became active.
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('transport');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Account switch discards the in-memory queue while SQLite still shows downloading.
+          await worker.suspendForAccountSwitch();
+          expect(worker.getState()).toBe('idle');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Owner returns on eligible connectivity; auto-resume reloads the downloading row
+          // (even with stale SQLite resumeData) and must perform a fresh download without the rejected token.
+          allowTransport = true;
+          await worker.start([
+            {
+              ...item,
+              status: 'downloading',
+              resumeData: JSON.stringify(pauseSnapshot('rejected-token')),
+            },
+          ]);
+
+          expect(mockClearDownloadItemResumeState).toHaveBeenCalledTimes(2);
+          expect(resolver).toHaveBeenLastCalledWith(
+            expect.objectContaining({ id: 'item-1', resumeData: undefined }),
+            expect.objectContaining({ forceRefresh: true }),
+          );
+          expect(createSpy).toHaveBeenCalledTimes(3);
+          expect(createSpy.mock.calls[1]?.[4]).toBe('rejected-token');
+          expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+          expect(resumeAsync).toHaveBeenCalledTimes(1);
+          expect(downloadAsync).toHaveBeenCalledTimes(2);
+          expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+            'item-1',
+            dest,
+            10,
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('does not let a superseded clean-restart reset clear the marker after an account switch', async () => {
+          let allowTransport = true;
+          const resolver = jest.fn(defaultResolver);
+          const resetStarted = createDeferred<void>();
+          const finishReset = createDeferred<boolean>();
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValue(new Promise(() => {}));
+          const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+            allowTransport = false;
+            await FileSystem.writeAsStringAsync(dest, '0123456789');
+            return ok(dest, 200);
+          });
+          spyResumable({
+            downloadAsync,
+            resumeAsync,
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            resolver,
+            async () => allowTransport,
+          );
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState
+            .mockRejectedValueOnce(new Error('db locked'))
+            .mockImplementationOnce(() => {
+              resetStarted.resolve();
+              return finishReset.promise;
+            });
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          allowTransport = true;
+          resolver.mockClear();
+          const restarted = worker.start([{ ...item, status: 'downloading' }]);
+          await resetStarted.promise;
+
+          await worker.suspendForAccountSwitch();
+          finishReset.resolve(true);
+          await restarted;
+
+          expect(resolver).not.toHaveBeenCalled();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+          expect(worker.getState()).toBe('idle');
+        });
+
+        it('requests includeCancelled on clean-restart reset and keeps pendingCleanRestarts when 0 rows update', async () => {
+          let allowTransport = true;
+          const resolver = jest.fn(defaultResolver);
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockRejectedValueOnce(new Error('transient network error'))
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+          const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+            allowTransport = false;
+            await FileSystem.writeAsStringAsync(dest, '0123456789');
+            return ok(dest, 200);
+          });
+          const createSpy = spyResumable({
+            downloadAsync,
+            resumeAsync,
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            resolver,
+            async () => allowTransport,
+          );
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState
+            .mockRejectedValueOnce(new Error('db locked'))
+            .mockResolvedValueOnce(false)
+            .mockResolvedValueOnce(true);
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+          await worker.suspendForAccountSwitch();
+
+          // First restart sees 0 rows updated in SQLite and fails transfer: marker must stay set.
+          allowTransport = true;
+          await worker.start([
+            {
+              ...item,
+              status: 'cancelled',
+              resumeData: JSON.stringify(pauseSnapshot('rejected-token')),
+            },
+          ]);
+          expect(mockClearDownloadItemResumeState).toHaveBeenNthCalledWith(
+            2,
+            'item-1',
+            { includeCancelled: true },
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Second restart updates the row and completes cleanly without the rejected token.
+          await worker.start([
+            {
+              ...item,
+              status: 'cancelled',
+              resumeData: JSON.stringify(pauseSnapshot('rejected-token')),
+            },
+          ]);
+          expect(mockClearDownloadItemResumeState).toHaveBeenNthCalledWith(
+            3,
+            'item-1',
+            { includeCancelled: true },
+          );
+          expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+          expect(createSpy.mock.calls[3]?.[4]).toBeUndefined();
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('does not let a concurrent pause() persist a rejected native token or clear pendingCleanRestarts', async () => {
+          const pauseDeferred =
+            createDeferred<ReturnType<typeof pauseSnapshot>>();
+          const resumeDeferred = createDeferred<ReturnType<typeof ok>>();
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+          const createSpy = spyResumable({
+            downloadAsync,
+            resumeAsync: jest.fn().mockReturnValueOnce(resumeDeferred.promise),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+              .mockReturnValueOnce(pauseDeferred.promise),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState.mockRejectedValueOnce(
+            new Error('db locked'),
+          );
+
+          const running = worker.start([{ ...item, status: 'downloading' }]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          // Start pause() while resumeAsync() is in flight.
+          mockMarkDownloadItemPaused.mockClear();
+          const pausing = worker.pause('user');
+
+          // Rejected 200 response resolves before pauseAsync() settles.
+          await FileSystem.writeAsStringAsync(dest, '0123456789');
+          resumeDeferred.resolve(ok(dest, 200));
+          await running;
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Native pauseAsync() resolves late with a snapshot of the rejected transfer.
+          pauseDeferred.resolve(pauseSnapshot('rejected-late-token'));
+          await pausing;
+
+          expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+          expect(worker.getState()).toBe('paused');
+
+          // Subsequent resume performs a clean download without any rejected token.
+          await worker.resume();
+          expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+          expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+            'item-1',
+            dest,
+            10,
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('clears a stale interruptedPauses entry when processNext clean-restart reset succeeds', async () => {
+          let allowTransport = true;
+          const resolver = jest
+            .fn()
+            .mockImplementationOnce(defaultResolver)
+            .mockImplementationOnce(defaultResolver)
+            .mockImplementationOnce(defaultResolver)
+            .mockRejectedValueOnce(new Error('resolver failed after reset'));
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValue(new Promise(() => {}));
+          const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+            allowTransport = false;
+            await FileSystem.writeAsStringAsync(dest, '0123456789');
+            return ok(dest, 200);
+          });
+          spyResumable({
+            downloadAsync,
+            resumeAsync,
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+              .mockResolvedValueOnce(undefined),
+          });
+          const worker = new DownloadQueueWorker(
+            resolver,
+            async () => allowTransport,
+          );
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'))
+            .mockResolvedValueOnce(true);
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+          await worker.suspendForAccountSwitch();
+
+          // Second start fails clearDownloadItemResumeState in processNext, enters active download,
+          // then account switch fails both pause writes with undefined resumeData -> both sets populated.
+          allowTransport = true;
+          void worker.start([{ ...item, status: 'downloading' }]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+          mockMarkDownloadItemPaused
+            .mockRejectedValueOnce(new Error('db locked 3'))
+            .mockRejectedValueOnce(new Error('db locked 4'));
+          await worker.suspendForAccountSwitch();
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Third start succeeds at clearDownloadItemResumeState, then fails during resolver.
+          // Both pendingCleanRestarts and interruptedPauses must be cleared.
+          await worker.start([{ ...item, status: 'downloading' }]);
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('persists retained interruptedPauses token when active cancel pauseAsync rejects or returns undefined', async () => {
+          for (const pauseOutcome of ['reject', 'undefined'] as const) {
+            mockMarkDownloadItemCancelled.mockClear();
+            const pauseAsync = jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('retained-active-token'));
+            if (pauseOutcome === 'reject') {
+              pauseAsync.mockRejectedValueOnce(
+                new Error('native pause failed'),
+              );
+            } else {
+              pauseAsync.mockResolvedValueOnce(undefined);
+            }
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync,
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            await seedInterruptedPause(worker);
+            void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(worker.getState()).toBe('downloading');
+            await expect(worker.cancel()).resolves.toBe(true);
+            expect(mockMarkDownloadItemCancelled).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('retained-active-token'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+        });
+
+        it('clears pendingCleanRestarts on completion, dropItems, and fresh-snapshot pause/cancel/switch while keeping it when no snapshot is captured', async () => {
+          const makeDraftItem = () =>
+            makeItem({
+              kind: 'audio',
+              resourceName: 'Draft Chapter',
+              bytesTotal: 10,
+              localFilePath: dest,
+              userId: 7,
+            });
+
+          async function seedPendingCleanRestartWithFailedProcessNextReset(
+            worker: DownloadQueueWorker,
+            item: DownloadQueueItem,
+            setTransport: (allowed: boolean) => void,
+          ) {
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('restartOrFail reset failed'))
+              .mockRejectedValueOnce(new Error('processNext reset failed'));
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+            setTransport(true);
+          }
+
+          // (a) Completion clears pendingCleanRestarts even after processNext reset rejected.
+          {
+            let allowTransport = true;
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockReturnValueOnce(new Promise(() => {}))
+                .mockImplementationOnce(async () => {
+                  await FileSystem.writeAsStringAsync(dest, '0123456789');
+                  return ok(dest, 200);
+                }),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedPendingCleanRestartWithFailedProcessNextReset(
+              worker,
+              item,
+              v => {
+                allowTransport = v;
+              },
+            );
+            await worker.start([{ ...item, status: 'downloading' }]);
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (b) dropItems clears pendingCleanRestarts.
+          {
+            let allowTransport = true;
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState.mockRejectedValueOnce(
+              new Error('restartOrFail reset failed'),
+            );
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+            await worker.dropItems(['item-1']);
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (c) pause() with undefined snapshot keeps pendingCleanRestarts; cancel() with fresh snapshot clears it.
+          {
+            let allowTransport = true;
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockResolvedValueOnce(undefined)
+                .mockResolvedValueOnce(pauseSnapshot('fresh-cancel-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedPendingCleanRestartWithFailedProcessNextReset(
+              worker,
+              item,
+              v => {
+                allowTransport = v;
+              },
+            );
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            await worker.pause('user');
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            // Switch without a snapshot keeps pendingCleanRestarts.
+            await worker.suspendForAccountSwitch();
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            // Restart with another failed reset, then cancel with a fresh snapshot clears it.
+            mockClearDownloadItemResumeState.mockRejectedValueOnce(
+              new Error('processNext reset failed again'),
+            );
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            await expect(worker.cancel()).resolves.toBe(true);
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+        });
+
+        it('keeps forceRefresh when pause() lands while clearDownloadItemResumeState is in flight', async () => {
+          let allowTransport = true;
+          const resolver = jest.fn(defaultResolver);
+          const resetStarted = createDeferred<void>();
+          const finishReset = createDeferred<boolean>();
+          const downloadAsync = jest
+            .fn()
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+          const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+            allowTransport = false;
+            await FileSystem.writeAsStringAsync(dest, '0123456789');
+            return ok(dest, 200);
+          });
+          spyResumable({
+            downloadAsync,
+            resumeAsync,
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+          });
+          const worker = new DownloadQueueWorker(
+            resolver,
+            async () => allowTransport,
+          );
+          const item = makeItem({
+            kind: 'audio',
+            resourceName: 'Draft Chapter',
+            bytesTotal: 10,
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+          await FileSystem.writeAsStringAsync(dest, 'part');
+          mockClearDownloadItemResumeState
+            .mockRejectedValueOnce(new Error('db locked'))
+            .mockImplementationOnce(() => {
+              resetStarted.resolve();
+              return finishReset.promise;
+            })
+            .mockResolvedValueOnce(true);
+
+          await worker.start([{ ...item, status: 'downloading' }]);
+          await worker.suspendForAccountSwitch();
+
+          allowTransport = true;
+          resolver.mockClear();
+          const restarted = worker.start([{ ...item, status: 'downloading' }]);
+          await resetStarted.promise;
+
+          await worker.pause('user');
+          finishReset.resolve(true);
+          await restarted;
+
+          expect(resolver).not.toHaveBeenCalled();
+          expect(worker.getState()).toBe('paused');
+
+          await worker.resume();
+          expect(resolver).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'item-1', resumeData: undefined }),
+            expect.objectContaining({ forceRefresh: true }),
+          );
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+        });
+
+        it('preserves the only valid retained interruptedPauses token across pause, transport loss, and account switch when no new native snapshot is captured', async () => {
+          // (a) pause('user') with undefined pauseAsync snapshot persists retained token.
+          {
+            const createSpy = spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('only-valid-pause'))
+                .mockResolvedValueOnce(undefined),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            await seedInterruptedPause(worker);
+            void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            await worker.pause('user');
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('only-valid-pause'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+            expect(createSpy.mock.calls[1]?.[4]).toBe('only-valid-pause');
+          }
+
+          // (b) pauseAfterTransportLoss with undefined pauseAsync snapshot persists retained token.
+          {
+            let allowTransport = true;
+            const resumeTransfer = createDeferred<unknown>();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockReturnValue(resumeTransfer.promise),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('only-valid-transport'))
+                .mockResolvedValueOnce(undefined),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+
+            await seedInterruptedPause(worker);
+            const run = worker.start([
+              makeItem({ status: 'downloading', userId: 7 }),
+            ]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            allowTransport = false;
+            resumeTransfer.reject(new Error('network lost'));
+            await run;
+
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('only-valid-transport'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (c) transport loss pauseAsync reject + failed DB write followed by switch preserves token even on double switch DB failure.
+          {
+            let allowTransport = true;
+            const resumeTransfer = createDeferred<unknown>();
+            const createSpy = spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest
+                .fn()
+                .mockReturnValueOnce(resumeTransfer.promise)
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('only-valid-switch'))
+                .mockRejectedValueOnce(new Error('native pause failed')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+
+            await seedInterruptedPause(worker);
+            mockMarkDownloadItemPaused
+              .mockRejectedValueOnce(new Error('transport db fail'))
+              .mockRejectedValueOnce(new Error('switch db fail 1'))
+              .mockRejectedValueOnce(new Error('switch db fail 2'));
+
+            const run = worker.start([
+              makeItem({ status: 'downloading', userId: 7 }),
+            ]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            allowTransport = false;
+            resumeTransfer.reject(new Error('network lost'));
+            await run;
+
+            await worker.suspendForAccountSwitch();
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('only-valid-switch'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            // Next start still resumes with the retained token (not overwritten with undefined).
+            allowTransport = true;
+            void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(
+              createSpy.mock.calls[createSpy.mock.calls.length - 1]?.[4],
+            ).toBe('only-valid-switch');
+          }
+
+          // (d) suspendForAccountSwitch while downloading when pauseAsync rejects or resolves undefined preserves retained token.
+          for (const outcome of ['reject', 'undefined'] as const) {
+            const pauseAsync = jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot(`switch-${outcome}-token`));
+            if (outcome === 'reject') {
+              pauseAsync.mockRejectedValueOnce(new Error('native pause error'));
+            } else {
+              pauseAsync.mockResolvedValueOnce(undefined);
+            }
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync,
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            await seedInterruptedPause(worker);
+            void worker.start([makeItem({ status: 'downloading', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            await worker.suspendForAccountSwitch();
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining(`switch-${outcome}-token`),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+        });
+
+        it('prevents late cancelled or dropped pauses from persisting on switch and preserves pendingCleanRestarts on zero-row pause writes', async () => {
+          const makeDraftItem = () =>
+            makeItem({
+              kind: 'audio',
+              resourceName: 'Draft Chapter',
+              bytesTotal: 10,
+              localFilePath: dest,
+              userId: 7,
+            });
+
+          // (a) pause() awaiting pauseAsync -> cancel() -> suspendForAccountSwitch() -> late pauseAsync resolves:
+          // must not call markDownloadItemPaused or clear pendingCleanRestarts.
+          {
+            let allowTransport = true;
+            const latePause = createDeferred<
+              ReturnType<typeof pauseSnapshot> | undefined
+            >();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockReturnValueOnce(latePause.promise)
+                .mockResolvedValueOnce(undefined),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('restartOrFail reset failed'))
+              .mockRejectedValueOnce(new Error('processNext reset failed'));
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+
+            allowTransport = true;
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            mockMarkDownloadItemPaused.mockClear();
+            const pausing = worker.pause('user');
+            await expect(worker.cancel()).resolves.toBe(true);
+            await worker.suspendForAccountSwitch();
+
+            latePause.resolve(pauseSnapshot('late-cancelled-token'));
+            await pausing;
+
+            expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+          }
+
+          // (b) pause() awaiting pauseAsync -> dropItems() -> suspendForAccountSwitch() -> late pauseAsync resolves:
+          // must not call markDownloadItemPaused or resurrect interruptedPauses.
+          {
+            const latePause = createDeferred<
+              ReturnType<typeof pauseSnapshot> | undefined
+            >();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockReturnValueOnce(latePause.promise)
+                .mockResolvedValueOnce(undefined),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            void worker.start([makeItem({ userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            mockMarkDownloadItemPaused.mockClear();
+            const pausing = worker.pause('user');
+            await worker.dropItems(['item-1']);
+            await worker.suspendForAccountSwitch();
+
+            latePause.resolve(pauseSnapshot('late-dropped-token'));
+            await pausing;
+
+            expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (c) Zero-row markDownloadItemPaused (returns false) does not clear pendingCleanRestarts.
+          {
+            let allowTransport = true;
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockResolvedValueOnce(pauseSnapshot('zero-row-pause-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('restartOrFail reset failed'))
+              .mockRejectedValueOnce(new Error('processNext reset failed'));
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+
+            allowTransport = true;
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            mockMarkDownloadItemPaused.mockResolvedValueOnce(false);
+            await worker.pause('user');
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            mockMarkDownloadItemPaused.mockResolvedValueOnce(false);
+            await worker.suspendForAccountSwitch();
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+          }
+        });
+
+        it('disqualifies rejected tokens before restartOrFail async cleanup so switch or cancel forces a clean restart with forceRefresh', async () => {
+          const makeDraftItem = () =>
+            makeItem({
+              kind: 'audio',
+              resourceName: 'Draft Chapter',
+              bytesTotal: 10,
+              localFilePath: dest,
+              userId: 7,
+            });
+
+          // (a) Account switch during FileSystem.deleteAsync in restartOrFail.
+          {
+            const deleteStarted = createDeferred<void>();
+            const releaseDelete = createDeferred<void>();
+            const deleteSpy = jest
+              .spyOn(FileSystem, 'deleteAsync')
+              .mockImplementationOnce(async () => {
+                deleteStarted.resolve();
+                await releaseDelete.promise;
+              });
+            const resolver = jest.fn(defaultResolver);
+            const downloadAsync = jest
+              .fn()
+              .mockReturnValueOnce(new Promise(() => {}))
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              });
+            const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+            const pauseAsync = jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+              .mockResolvedValueOnce(pauseSnapshot('must-not-be-captured'));
+            const createSpy = spyResumable({
+              downloadAsync,
+              resumeAsync,
+              pauseAsync,
+            });
+            const worker = new DownloadQueueWorker(resolver);
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+
+            const run = worker.start([{ ...item, status: 'downloading' }]);
+            await deleteStarted.promise;
+
+            mockMarkDownloadItemPaused.mockClear();
+            await worker.suspendForAccountSwitch();
+            releaseDelete.resolve();
+            await run;
+            deleteSpy.mockRestore();
+
+            expect(pauseAsync).toHaveBeenCalledTimes(1);
+            expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+              'item-1',
+              undefined,
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            resolver.mockClear();
+            await worker.start([
+              {
+                ...item,
+                status: 'paused',
+                resumeData: JSON.stringify(pauseSnapshot('rejected-token')),
+              },
+            ]);
+            expect(resolver).toHaveBeenCalledWith(
+              expect.objectContaining({ id: 'item-1', resumeData: undefined }),
+              expect.objectContaining({ forceRefresh: true }),
+            );
+            expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+            expect(resumeAsync).toHaveBeenCalledTimes(1);
+            expect(downloadAsync).toHaveBeenCalledTimes(2);
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (b) cancel() during clearDownloadItemResumeState in restartOrFail.
+          {
+            const resetStarted = createDeferred<void>();
+            const releaseReset = createDeferred<boolean>();
+            const resolver = jest.fn(defaultResolver);
+            const downloadAsync = jest
+              .fn()
+              .mockReturnValueOnce(new Promise(() => {}))
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              });
+            const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+            const pauseAsync = jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+              .mockResolvedValueOnce(pauseSnapshot('must-not-be-captured'));
+            const createSpy = spyResumable({
+              downloadAsync,
+              resumeAsync,
+              pauseAsync,
+            });
+            const worker = new DownloadQueueWorker(resolver);
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockImplementationOnce(() => {
+                resetStarted.resolve();
+                return releaseReset.promise;
+              })
+              .mockResolvedValueOnce(true);
+
+            const run = worker.start([{ ...item, status: 'downloading' }]);
+            await resetStarted.promise;
+
+            mockMarkDownloadItemCancelled.mockClear();
+            await expect(worker.cancel()).resolves.toBe(true);
+            releaseReset.resolve(false);
+            await run;
+
+            expect(pauseAsync).toHaveBeenCalledTimes(1);
+            expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
+              'item-1',
+              undefined,
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+            resolver.mockClear();
+            await worker.start([
+              {
+                ...item,
+                status: 'cancelled',
+                resumeData: JSON.stringify(pauseSnapshot('rejected-token')),
+              },
+            ]);
+            expect(mockClearDownloadItemResumeState).toHaveBeenLastCalledWith(
+              'item-1',
+              { includeCancelled: true },
+            );
+            expect(resolver).toHaveBeenCalledWith(
+              expect.objectContaining({ id: 'item-1', resumeData: undefined }),
+              expect.objectContaining({ forceRefresh: true }),
+            );
+            expect(createSpy.mock.calls[2]?.[4]).toBeUndefined();
+            expect(resumeAsync).toHaveBeenCalledTimes(1);
+            expect(downloadAsync).toHaveBeenCalledTimes(2);
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+        });
+
+        it('preserves forceRefresh when pause+resume races clearDownloadItemResumeState or when resolver is interrupted across account switches', async () => {
+          const makeDraftItem = () =>
+            makeItem({
+              kind: 'audio',
+              resourceName: 'Draft Chapter',
+              bytesTotal: 10,
+              localFilePath: dest,
+              userId: 7,
+            });
+
+          // (a) pause() + resume() while clearDownloadItemResumeState is in flight:
+          // never invokes resolver with an aborted signal and preserves forceRefresh: true.
+          {
+            let allowTransport = true;
+            const resetStarted = createDeferred<void>();
+            const finishReset = createDeferred<boolean>();
+            const observedSignals: boolean[] = [];
+            const resolver = jest.fn(
+              async (
+                _item: DownloadQueueItem,
+                options?: { signal?: AbortSignal; forceRefresh?: boolean },
+              ) => {
+                observedSignals.push(Boolean(options?.signal?.aborted));
+                if (options?.signal?.aborted) {
+                  throw new Error('AbortError');
+                }
+                return defaultResolver();
+              },
+            );
+            const downloadAsync = jest
+              .fn()
+              .mockReturnValueOnce(new Promise(() => {}))
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              });
+            const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+              allowTransport = false;
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+            spyResumable({
+              downloadAsync,
+              resumeAsync,
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              resolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('db locked'))
+              .mockImplementationOnce(() => {
+                resetStarted.resolve();
+                return finishReset.promise;
+              });
+
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+
+            allowTransport = true;
+            resolver.mockClear();
+            observedSignals.length = 0;
+
+            const restarted = worker.start([
+              { ...item, status: 'downloading' },
+            ]);
+            await resetStarted.promise;
+
+            await worker.pause('user');
+            await worker.resume();
+            finishReset.resolve(true);
+            await restarted;
+
+            expect(observedSignals).toEqual([false]);
+            expect(resolver).toHaveBeenCalledTimes(1);
+            expect(resolver).toHaveBeenCalledWith(
+              expect.objectContaining({ id: 'item-1', resumeData: undefined }),
+              expect.objectContaining({ forceRefresh: true }),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (b) Account switch interrupting resolver after clearDownloadItemResumeState succeeded
+          // preserves forceRefresh: true on owner return while keeping hasInterruptedPause false.
+          {
+            let allowTransport = true;
+            const resolveStarted = createDeferred<void>();
+            const finishFirstResolve = createDeferred<{
+              url: string;
+              ext: string;
+            }>();
+            const resolver = jest
+              .fn()
+              .mockImplementationOnce(defaultResolver)
+              .mockImplementationOnce(defaultResolver)
+              .mockImplementationOnce(() => {
+                resolveStarted.resolve();
+                return finishFirstResolve.promise;
+              })
+              .mockImplementationOnce(defaultResolver);
+            const downloadAsync = jest
+              .fn()
+              .mockReturnValueOnce(new Promise(() => {}))
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              });
+            const resumeAsync = jest.fn().mockImplementationOnce(async () => {
+              allowTransport = false;
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            });
+            spyResumable({
+              downloadAsync,
+              resumeAsync,
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token')),
+            });
+            const worker = new DownloadQueueWorker(
+              resolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('db locked'))
+              .mockResolvedValueOnce(true);
+
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+
+            allowTransport = true;
+            const interruptedStart = worker.start([
+              { ...item, status: 'downloading' },
+            ]);
+            await resolveStarted.promise;
+            // SQLite clean-restart reset already succeeded before resolver was interrupted.
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+
+            await worker.suspendForAccountSwitch();
+            finishFirstResolve.reject(new Error('AbortError'));
+            await interruptedStart;
+
+            // Owner returns after switch: resolver still receives forceRefresh: true.
+            await worker.start([{ ...item, status: 'queued' }]);
+            expect(resolver).toHaveBeenLastCalledWith(
+              expect.objectContaining({ id: 'item-1' }),
+              expect.objectContaining({ forceRefresh: true }),
+            );
+            expect(
+              resolver.mock.calls[resolver.mock.calls.length - 1]?.[0]
+                ?.resumeData,
+            ).toBeUndefined();
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+        });
+
+        it('clears pendingCleanRestarts on fresh-snapshot pause, transport-loss pause, and account switch', async () => {
+          const makeDraftItem = () =>
+            makeItem({
+              kind: 'audio',
+              resourceName: 'Draft Chapter',
+              bytesTotal: 10,
+              localFilePath: dest,
+              userId: 7,
+            });
+
+          async function seedPendingCleanRestartWithFailedProcessNextReset(
+            worker: DownloadQueueWorker,
+            item: DownloadQueueItem,
+            setTransport: (allowed: boolean) => void,
+          ) {
+            await seedInterruptedPause(worker, item);
+            await FileSystem.writeAsStringAsync(dest, 'part');
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('restartOrFail reset failed'))
+              .mockRejectedValueOnce(new Error('processNext reset failed'));
+            await worker.start([{ ...item, status: 'downloading' }]);
+            await worker.suspendForAccountSwitch();
+            setTransport(true);
+          }
+
+          // (a) Fresh-snapshot pause('user') clears pendingCleanRestarts.
+          {
+            let allowTransport = true;
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockResolvedValueOnce(pauseSnapshot('fresh-user-pause')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedPendingCleanRestartWithFailedProcessNextReset(
+              worker,
+              item,
+              v => {
+                allowTransport = v;
+              },
+            );
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+            await worker.pause('user');
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('fresh-user-pause'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (b) Fresh-snapshot pauseAfterTransportLoss clears pendingCleanRestarts.
+          {
+            let allowTransport = true;
+            const secondDownload = createDeferred<unknown>();
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockReturnValueOnce(new Promise(() => {}))
+                .mockReturnValueOnce(secondDownload.promise),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                allowTransport = false;
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockResolvedValueOnce(pauseSnapshot('fresh-transport-pause')),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedPendingCleanRestartWithFailedProcessNextReset(
+              worker,
+              item,
+              v => {
+                allowTransport = v;
+              },
+            );
+            const run = worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+            allowTransport = false;
+            secondDownload.reject(new Error('network lost'));
+            await run;
+
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('fresh-transport-pause'),
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (c) Fresh-snapshot suspendForAccountSwitch clears pendingCleanRestarts on direct persist,
+          // retry persist, and double-DB-failure (where interruptedPauses retains the fresh snapshot).
+          for (const dbFailures of [0, 1, 2] as const) {
+            let allowTransport = true;
+            const createSpy = spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest
+                .fn()
+                .mockImplementationOnce(async () => {
+                  allowTransport = false;
+                  await FileSystem.writeAsStringAsync(dest, '0123456789');
+                  return ok(dest, 200);
+                })
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('rejected-token'))
+                .mockResolvedValueOnce(
+                  pauseSnapshot(`fresh-switch-${dbFailures}`),
+                ),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeDraftItem();
+            await seedPendingCleanRestartWithFailedProcessNextReset(
+              worker,
+              item,
+              v => {
+                allowTransport = v;
+              },
+            );
+            void worker.start([{ ...item, status: 'downloading' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            for (let i = 0; i < dbFailures; i++) {
+              mockMarkDownloadItemPaused.mockRejectedValueOnce(
+                new Error(`db fail ${i + 1}`),
+              );
+            }
+
+            await worker.suspendForAccountSwitch();
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining(`fresh-switch-${dbFailures}`),
+            );
+            if (dbFailures < 2) {
+              expect(worker.hasInterruptedPause('item-1')).toBe(false);
+            } else {
+              // Retained in interruptedPauses (not pendingCleanRestarts): next start resumes with fresh snapshot.
+              expect(worker.hasInterruptedPause('item-1')).toBe(true);
+              void worker.start([{ ...item, status: 'downloading' }]);
+              await flushMicrotasks();
+              await flushMicrotasks();
+              expect(
+                createSpy.mock.calls[createSpy.mock.calls.length - 1]?.[4],
+              ).toBe(`fresh-switch-${dbFailures}`);
+            }
+          }
+        });
+
+        it('returns to idle when pause() races handleItemComplete on the last queued item so future starts are not wedged', async () => {
+          for (const pauseOutcome of ['resolve', 'reject'] as const) {
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockClear();
+
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+            const pauseSettled = createDeferred<unknown>();
+
+            const nextDest = 'file:///documents/downloads/1/item-next.mp3';
+            const downloadAsync = jest
+              .fn()
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              })
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(nextDest, '0123456789');
+                return ok(nextDest, 200);
+              });
+            spyResumable({
+              downloadAsync,
+              pauseAsync: jest.fn().mockReturnValue(pauseSettled.promise),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([makeItem({ userId: 7 })]);
+            await completedWriteStarted.promise;
+
+            const pausing = worker.pause('user');
+            if (pauseOutcome === 'resolve') {
+              pauseSettled.resolve(pauseSnapshot('late-pause-token'));
+            } else {
+              pauseSettled.reject(new Error('No download object available'));
+            }
+            await pausing;
+
+            finishCompletedWrite.resolve();
+            await run;
+
+            expect(worker.getState()).toBe('idle');
+            expect(worker.getPauseReason()).toBeNull();
+            expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+
+            await worker.start([makeItem({ id: 'item-next', userId: 7 })]);
+            expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+              'item-next',
+              nextDest,
+              10,
+            );
+            expect(worker.getState()).toBe('idle');
+          }
+        });
+
+        it('keeps remaining queued items paused when pause() races handleItemComplete', async () => {
+          const completedWriteStarted = createDeferred<void>();
+          const finishCompletedWrite = createDeferred<void>();
+          const dest2 = 'file:///documents/downloads/1/item-2.mp3';
+
+          const downloadAsync = jest
+            .fn()
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            })
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest2, '0123456789');
+              return ok(dest2, 200);
+            });
+          spyResumable({
+            downloadAsync,
+            pauseAsync: jest
+              .fn()
+              .mockRejectedValue(new Error('No download object available')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+            completedWriteStarted.resolve();
+            return finishCompletedWrite.promise;
+          });
+
+          const run = worker.start([
+            makeItem({ id: 'item-1', userId: 7 }),
+            makeItem({ id: 'item-2', userId: 7 }),
+          ]);
+          await completedWriteStarted.promise;
+
+          await worker.pause('user');
+          finishCompletedWrite.resolve();
+          await run;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('user');
+          expect(downloadAsync).toHaveBeenCalledTimes(1);
+
+          await worker.resume();
+          expect(downloadAsync).toHaveBeenCalledTimes(2);
+          expect(mockMarkDownloadItemCompleted).toHaveBeenLastCalledWith(
+            'item-2',
+            dest2,
+            10,
+          );
+          expect(worker.getState()).toBe('idle');
+        });
+
+        it('returns to idle when pause() races terminal restartOrFail on the last queued item', async () => {
+          const failWriteStarted = createDeferred<void>();
+          const finishFailWrite = createDeferred<void>();
+          const nextDest = 'file:///documents/downloads/1/item-next.mp3';
+
+          const downloadAsync = jest
+            .fn()
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, 'not-found');
+              return ok(dest, 404);
+            })
+            .mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(nextDest, '0123456789');
+              return ok(nextDest, 200);
+            });
+          spyResumable({
+            downloadAsync,
+            pauseAsync: jest
+              .fn()
+              .mockRejectedValue(new Error('No download object available')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+            failWriteStarted.resolve();
+            return finishFailWrite.promise;
+          });
+
+          const run = worker.start([makeItem({ kind: 'audio', userId: 7 })]);
+          await failWriteStarted.promise;
+
+          await worker.pause('user');
+          finishFailWrite.resolve();
+          await run;
+
+          expect(mockMarkDownloadItemFailed).toHaveBeenCalledWith('item-1');
+          expect(worker.getState()).toBe('idle');
+          expect(worker.getPauseReason()).toBeNull();
+
+          await worker.start([makeItem({ id: 'item-next', userId: 7 })]);
+          expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+            'item-next',
+            nextDest,
+            10,
+          );
+          expect(worker.getState()).toBe('idle');
+        });
+
+        it('holds the suspendForAccountSwitch() barrier through markDownloadItemCompleted so a successor attempt cannot inherit stale interruptedPauses', async () => {
+          const completedWriteStarted = createDeferred<void>();
+          const finishCompletedWrite = createDeferred<void>();
+
+          const createSpy = spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return okResumed(dest, 0, 10);
+            }),
+            pauseAsync: jest
+              .fn()
+              .mockResolvedValueOnce(pauseSnapshot('stale-completed-token')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+          const item = makeItem({
+            kind: 'audio',
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          await seedInterruptedPause(worker, item);
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          mockMarkDownloadItemPaused.mockClear();
+          mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+            completedWriteStarted.resolve();
+            return finishCompletedWrite.promise;
+          });
+
+          const run = worker.start([{ ...item, status: 'downloading' }]);
+          await completedWriteStarted.promise;
+          const callsBeforeAttempt2 = createSpy.mock.calls.length;
+
+          const suspend = worker.suspendForAccountSwitch();
+          // Re-enqueueing the same id while completion is still in flight must
+          // wait behind the suspension barrier instead of inheriting v1's token.
+          void worker.start([
+            {
+              ...item,
+              sourceUrl: 'https://example.com/v2.mp3',
+              status: 'queued',
+              resumeData: undefined,
+            },
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+          expect(createSpy.mock.calls.length).toBe(callsBeforeAttempt2);
+
+          finishCompletedWrite.resolve();
+          await suspend;
+          await run;
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+          expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          expect(createSpy.mock.calls.length).toBe(callsBeforeAttempt2 + 1);
+          expect(
+            createSpy.mock.calls[createSpy.mock.calls.length - 1]?.[4],
+          ).toBeUndefined();
+        });
+
+        it('never lets a late markDownloadItemCompleted resolution from an earlier attempt clear a newer attempt interruptedPauses token', async () => {
+          const attempt1CompletedStarted = createDeferred<void>();
+          const finishAttempt1Completed = createDeferred<void>();
+
+          const createSpy = spyResumable({
+            downloadAsync: jest
+              .fn()
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              })
+              .mockReturnValue(new Promise(() => {})),
+            resumeAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockRejectedValueOnce(new Error('No download object available'))
+              .mockResolvedValueOnce(pauseSnapshot('attempt-2-token')),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+          const item = makeItem({
+            kind: 'audio',
+            localFilePath: dest,
+            userId: 7,
+          });
+
+          mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+            attempt1CompletedStarted.resolve();
+            return finishAttempt1Completed.promise;
+          });
+
+          const attempt1Run = worker.start([item]);
+          await attempt1CompletedStarted.promise;
+
+          // Cancel finishes while attempt 1 is still awaiting markDownloadItemCompleted.
+          await expect(worker.cancel()).resolves.toBe(true);
+          expect(worker.getState()).toBe('idle');
+
+          // A newer attempt starts for the same item and is suspended with a retained token.
+          void worker.start([
+            {
+              ...item,
+              sourceUrl: 'https://example.com/v2.mp3',
+              status: 'queued',
+            },
+          ]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          mockMarkDownloadItemPaused
+            .mockRejectedValueOnce(new Error('db locked 1'))
+            .mockRejectedValueOnce(new Error('db locked 2'));
+          await worker.suspendForAccountSwitch();
+          expect(worker.getState()).toBe('idle');
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          // Attempt 1's completion now resolves after attempt 2 already owns item-1's retained token.
+          finishAttempt1Completed.resolve();
+          await attempt1Run;
+
+          expect(worker.hasInterruptedPause('item-1')).toBe(true);
+
+          void worker.start([{ ...item, status: 'downloading' }]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+          expect(
+            createSpy.mock.calls[createSpy.mock.calls.length - 1]?.[4],
+          ).toBe('attempt-2-token');
+        });
+
+        it('falls back to persistSuspendedPause and retains recovery when markDownloadItemCompleted rejects during suspendForAccountSwitch()', async () => {
+          // (a) Completion write rejects, fallback pause write succeeds.
+          {
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+
+            spyResumable({
+              downloadAsync: jest.fn().mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([
+              makeItem({ kind: 'audio', localFilePath: dest, userId: 7 }),
+            ]);
+            await completedWriteStarted.promise;
+
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.reject(new Error('sqlite busy'));
+            await expect(suspend).resolves.toBeUndefined();
+            await run;
+
+            expect(worker.getState()).toBe('idle');
+            expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+              'item-1',
+              undefined,
+            );
+            expect(worker.hasInterruptedPause('item-1')).toBe(false);
+          }
+
+          // (b) Completion write rejects and fallback pause fails twice -> retains recovery.
+          {
+            resetFileSystemMock();
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+
+            const createSpy = spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              resumeAsync: jest.fn().mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return okResumed(dest, 0, 10);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockResolvedValueOnce(pauseSnapshot('retained-recovery-tok')),
+            });
+            createSpy.mockClear();
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const item = makeItem({
+              kind: 'audio',
+              localFilePath: dest,
+              userId: 7,
+            });
+
+            await seedInterruptedPause(worker, item);
+
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([{ ...item, status: 'downloading' }]);
+            await completedWriteStarted.promise;
+
+            mockMarkDownloadItemPaused
+              .mockRejectedValueOnce(new Error('pause fail 1'))
+              .mockRejectedValueOnce(new Error('pause fail 2'));
+
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.reject(new Error('sqlite busy'));
+            await expect(suspend).resolves.toBeUndefined();
+            await run;
+
+            expect(worker.getState()).toBe('idle');
+            expect(worker.hasInterruptedPause('item-1')).toBe(true);
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('retained-recovery-tok'),
+            );
+          }
+        });
+
+        it('does not clear this.active or break cancel() when markDownloadItemCompleted resolves while cancel() is awaiting pauseAsync', async () => {
+          const completedWriteStarted = createDeferred<void>();
+          const finishCompletedWrite = createDeferred<void>();
+          const pauseStarted = createDeferred<void>();
+          const finishPause = createDeferred<unknown>();
+
+          spyResumable({
+            downloadAsync: jest.fn().mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(dest, '0123456789');
+              return ok(dest, 200);
+            }),
+            pauseAsync: jest.fn().mockImplementationOnce(() => {
+              pauseStarted.resolve();
+              return finishPause.promise;
+            }),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+            completedWriteStarted.resolve();
+            return finishCompletedWrite.promise;
+          });
+
+          const run = worker.start([makeItem({ userId: 7 })]);
+          await completedWriteStarted.promise;
+
+          const cancelling = worker.cancel();
+          await pauseStarted.promise;
+
+          // Completion resolves while cancel() is still awaiting pauseAsync().
+          finishCompletedWrite.resolve();
+          await run;
+
+          finishPause.reject(new Error('No download object available'));
+          await expect(cancelling).resolves.toBe(true);
+          expect(worker.getState()).toBe('idle');
+        });
+
+        it('does not clear or advance a successor slot when an older markDownloadItemCompleted resolves after dropItems()', async () => {
+          const completedWriteStarted = createDeferred<void>();
+          const finishCompletedWrite = createDeferred<void>();
+          const item2DownloadStarted = createDeferred<void>();
+
+          const createSpy = spyResumable({
+            downloadAsync: jest
+              .fn()
+              .mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              })
+              .mockImplementationOnce(() => {
+                item2DownloadStarted.resolve();
+                return new Promise(() => {});
+              })
+              .mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockRejectedValueOnce(new Error('No download object available')),
+          });
+          createSpy.mockClear();
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+            completedWriteStarted.resolve();
+            return finishCompletedWrite.promise;
+          });
+
+          const run = worker.start([
+            makeItem({ id: 'item-1', userId: 7 }),
+            makeItem({ id: 'item-2', userId: 7 }),
+            makeItem({ id: 'item-3', userId: 7 }),
+          ]);
+          await completedWriteStarted.promise;
+
+          await worker.dropItems(['item-1']);
+          await item2DownloadStarted.promise;
+
+          expect(worker.getState()).toBe('downloading');
+          expect(createSpy).toHaveBeenCalledTimes(2);
+
+          // Late completion for dropped item-1 must not advance item-3 or idle the worker.
+          finishCompletedWrite.resolve();
+          await run;
+          await flushMicrotasks();
+
+          expect(worker.getState()).toBe('downloading');
+          expect(createSpy).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not clear or advance a same-generation restart when an older markDownloadItemCompleted or empty-write markDownloadItemFailed resolves', async () => {
+          // (a) Active download completion resolving during a same-generation restart.
+          {
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+            const item2DownloadStarted = createDeferred<void>();
+
+            const createSpy = spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockImplementationOnce(async () => {
+                  await FileSystem.writeAsStringAsync(dest, '0123456789');
+                  return ok(dest, 200);
+                })
+                .mockImplementationOnce(() => {
+                  item2DownloadStarted.resolve();
+                  return new Promise(() => {});
+                })
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockRejectedValueOnce(
+                  new Error('No download object available'),
+                ),
+            });
+            createSpy.mockClear();
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run1 = worker.start([makeItem({ id: 'item-1', userId: 7 })]);
+            await completedWriteStarted.promise;
+
+            await expect(worker.cancel()).resolves.toBe(true);
+            void worker.start([
+              makeItem({ id: 'item-2', userId: 7 }),
+              makeItem({ id: 'item-3', userId: 7 }),
+            ]);
+            await item2DownloadStarted.promise;
+            expect(createSpy).toHaveBeenCalledTimes(2);
+
+            finishCompletedWrite.resolve();
+            await run1;
+            await flushMicrotasks();
+
+            expect(worker.getState()).toBe('downloading');
+            expect(createSpy).toHaveBeenCalledTimes(2);
+          }
+
+          // (b) Empty inline write failure resolving during a same-generation restart.
+          {
+            resetFileSystemMock();
+            const failWriteStarted = createDeferred<void>();
+            const finishFailWrite = createDeferred<void>();
+            const item2DownloadStarted = createDeferred<void>();
+
+            const createSpy = spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockImplementationOnce(() => {
+                  item2DownloadStarted.resolve();
+                  return new Promise(() => {});
+                })
+                .mockReturnValue(new Promise(() => {})),
+            });
+            createSpy.mockClear();
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+              failWriteStarted.resolve();
+              return finishFailWrite.promise;
+            });
+
+            const run1 = worker.start([
+              makeItem({
+                id: 'text-empty',
+                kind: 'text',
+                serializedContent: '',
+                userId: 7,
+              }),
+            ]);
+            await failWriteStarted.promise;
+
+            await expect(worker.cancel()).resolves.toBe(true);
+            void worker.start([
+              makeItem({ id: 'item-2', userId: 7 }),
+              makeItem({ id: 'item-3', userId: 7 }),
+            ]);
+            await item2DownloadStarted.promise;
+            expect(createSpy).toHaveBeenCalledTimes(1);
+
+            finishFailWrite.resolve();
+            await run1;
+            await flushMicrotasks();
+
+            expect(worker.getState()).toBe('downloading');
+            expect(createSpy).toHaveBeenCalledTimes(1);
+          }
+        });
+
+        it('excludes a completing item from userPausedItemIds on pause + suspendForAccountSwitch() while preserving queued items, unless completion fails', async () => {
+          // (a) Completion succeeds -> item-1 not marked user-paused, item-2 is.
+          {
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+
+            spyResumable({
+              downloadAsync: jest.fn().mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockRejectedValue(new Error('No download object available')),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([
+              makeItem({ id: 'item-1', userId: 7 }),
+              makeItem({ id: 'item-2', userId: 7 }),
+            ]);
+            await completedWriteStarted.promise;
+
+            await worker.pause('user');
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.resolve();
+            await suspend;
+            await run;
+
+            expect(worker.isUserPausedItem('item-1')).toBe(false);
+            expect(worker.isUserPausedItem('item-2')).toBe(true);
+          }
+
+          // (b) Completion rejects -> fallback pause preserves user-paused identity on item-1 too.
+          {
+            resetFileSystemMock();
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+
+            spyResumable({
+              downloadAsync: jest.fn().mockImplementationOnce(async () => {
+                await FileSystem.writeAsStringAsync(dest, '0123456789');
+                return ok(dest, 200);
+              }),
+              pauseAsync: jest
+                .fn()
+                .mockRejectedValue(new Error('No download object available')),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([
+              makeItem({ id: 'item-1', userId: 7 }),
+              makeItem({ id: 'item-2', userId: 7 }),
+            ]);
+            await completedWriteStarted.promise;
+
+            await worker.pause('user');
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.reject(new Error('sqlite busy'));
+            await suspend;
+            await run;
+
+            expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+              'item-1',
+              undefined,
+            );
+            expect(worker.isUserPausedItem('item-1')).toBe(true);
+            expect(worker.isUserPausedItem('item-2')).toBe(true);
+          }
+        });
+
+        it('awaits inline text markDownloadItemCompleted during suspendForAccountSwitch() without pausing on success and falls back to pause on DB failure', async () => {
+          // (a) Inline text completion succeeds during pause + suspendForAccountSwitch().
+          {
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([
+              makeItem({
+                id: 'text-1',
+                kind: 'text',
+                serializedContent: '{"ok":true}',
+                userId: 7,
+              }),
+              makeItem({ id: 'item-2', userId: 7 }),
+            ]);
+            await completedWriteStarted.promise;
+
+            await worker.pause('user');
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.resolve();
+            await suspend;
+            await run;
+
+            expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+            expect(worker.isUserPausedItem('text-1')).toBe(false);
+            expect(worker.isUserPausedItem('item-2')).toBe(true);
+            expect(worker.getState()).toBe('idle');
+          }
+
+          // (b) Inline text completion rejects during suspendForAccountSwitch() -> falls back to pause.
+          {
+            resetFileSystemMock();
+            const completedWriteStarted = createDeferred<void>();
+            const finishCompletedWrite = createDeferred<void>();
+            const worker = new DownloadQueueWorker(defaultResolver);
+
+            mockMarkDownloadItemPaused.mockClear();
+            mockMarkDownloadItemCompleted.mockImplementationOnce(() => {
+              completedWriteStarted.resolve();
+              return finishCompletedWrite.promise;
+            });
+
+            const run = worker.start([
+              makeItem({
+                id: 'text-1',
+                kind: 'text',
+                serializedContent: '{"ok":true}',
+                userId: 7,
+              }),
+            ]);
+            await completedWriteStarted.promise;
+
+            await worker.pause('user');
+            const suspend = worker.suspendForAccountSwitch();
+            finishCompletedWrite.reject(new Error('sqlite busy'));
+            await expect(suspend).resolves.toBeUndefined();
+            await run;
+
+            expect(mockMarkDownloadItemPaused).toHaveBeenCalledWith(
+              'text-1',
+              undefined,
+            );
+            expect(worker.isUserPausedItem('text-1')).toBe(true);
+            expect(worker.getState()).toBe('idle');
+          }
+        });
+
+        it('returns to idle when pause() races empty-inline-write markDownloadItemFailed on the last queued item', async () => {
+          const failWriteStarted = createDeferred<void>();
+          const finishFailWrite = createDeferred<void>();
+          const nextDest = 'file:///documents/downloads/1/item-next.mp3';
+
+          spyResumable({
+            downloadAsync: jest.fn().mockImplementationOnce(async () => {
+              await FileSystem.writeAsStringAsync(nextDest, '0123456789');
+              return ok(nextDest, 200);
+            }),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+
+          mockMarkDownloadItemFailed.mockClear();
+          mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+            failWriteStarted.resolve();
+            return finishFailWrite.promise;
+          });
+
+          const run = worker.start([
+            makeItem({
+              id: 'text-empty',
+              kind: 'text',
+              serializedContent: '',
+              userId: 7,
+            }),
+          ]);
+          await failWriteStarted.promise;
+
+          await worker.pause('user');
+          finishFailWrite.resolve();
+          await run;
+
+          expect(mockMarkDownloadItemFailed).toHaveBeenCalledWith('text-empty');
+          expect(worker.getState()).toBe('idle');
+          expect(worker.getPauseReason()).toBeNull();
+
+          await worker.start([makeItem({ id: 'item-next', userId: 7 })]);
+          expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+            'item-next',
+            nextDest,
+            10,
+          );
+          expect(worker.getState()).toBe('idle');
+        });
       });
 
       it('remembers a user pause across the switch so auto-resume can skip it', async () => {

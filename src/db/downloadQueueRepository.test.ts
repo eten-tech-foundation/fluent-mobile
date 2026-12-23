@@ -173,11 +173,15 @@ async function mockExecute(
       string,
       string,
     ];
+    const guardsActiveStatuses = normalized.includes(
+      "status IN ('queued', 'downloading', 'paused')",
+    );
     let rowsAffected = 0;
     rows = rows.map(r => {
       if (
         r.id === id &&
-        (r.status === 'queued' ||
+        (!guardsActiveStatuses ||
+          r.status === 'queued' ||
           r.status === 'downloading' ||
           r.status === 'paused')
       ) {
@@ -270,6 +274,41 @@ async function mockExecute(
       if (r.id === id) {
         rowsAffected += 1;
         return { ...r, status: 'failed', updated_at: updatedAt };
+      }
+      return r;
+    });
+    return { rows: [], rowsAffected };
+  }
+
+  if (
+    normalized.startsWith(
+      "UPDATE download_queue SET status = 'queued', progress = 0, resume_data = NULL",
+    )
+  ) {
+    const [updatedAt, id] = params as [string, string];
+    const guardsCancelled =
+      normalized.includes("status NOT IN ('cancelled', 'completed')") ||
+      normalized.includes("status != 'cancelled'") ||
+      normalized.includes("status <> 'cancelled'");
+    const guardsCompleted =
+      normalized.includes("status NOT IN ('cancelled', 'completed')") ||
+      normalized.includes("status != 'completed'") ||
+      normalized.includes("status <> 'completed'");
+    let rowsAffected = 0;
+    rows = rows.map(r => {
+      if (
+        r.id === id &&
+        (!guardsCompleted || r.status !== 'completed') &&
+        (!guardsCancelled || r.status !== 'cancelled')
+      ) {
+        rowsAffected += 1;
+        return {
+          ...r,
+          status: 'queued',
+          progress: 0,
+          resume_data: null,
+          updated_at: updatedAt,
+        };
       }
       return r;
     });
@@ -463,6 +502,7 @@ import type {
 } from '../types/prepareOffline/types';
 import { getDownloadedResourceSections } from '../services/resourcesInventory';
 import {
+  clearDownloadItemResumeState,
   deleteDownloadItem,
   enqueueDownloadItems,
   getDownloadedResourcesInventory,
@@ -1450,6 +1490,150 @@ describe('downloadQueueRepository', () => {
     const row = __getDownloadQueueRows().find(r => r.id === id);
     expect(row?.status).toBe('queued');
     expect(row?.resume_data).toBe('{"resumeData":"partial"}');
+  });
+
+  it('clearDownloadItemResumeState skips cancelled rows by default and resets them when includeCancelled is true', async () => {
+    const [cancelledId, completedId] = await enqueueDownloadItems([
+      {
+        id: 'clean-reset-cancelled',
+        projectId: 1,
+        userId: TEST_USER_ID,
+        tier: 1,
+        kind: 'audio',
+        resourceName: 'Draft Chapter',
+        label: 'Draft audio',
+      },
+      {
+        id: 'clean-reset-completed',
+        projectId: 1,
+        userId: TEST_USER_ID,
+        tier: 1,
+        kind: 'audio',
+        resourceName: 'Draft Chapter',
+        label: 'Draft audio 2',
+      },
+    ]);
+    await markDownloadItemDownloading(cancelledId);
+    await updateDownloadItemProgress(cancelledId, 0.5);
+    await markDownloadItemCancelled(cancelledId, '{"resumeData":"stale"}');
+    await markDownloadItemCompleted(completedId, 'file:///docs/done.mp3', 10);
+
+    await expect(clearDownloadItemResumeState(cancelledId)).resolves.toBe(
+      false,
+    );
+    expect(
+      __getDownloadQueueRows().find(r => r.id === cancelledId),
+    ).toMatchObject({
+      status: 'cancelled',
+      progress: 0.5,
+      resume_data: '{"resumeData":"stale"}',
+    });
+
+    await expect(
+      clearDownloadItemResumeState(cancelledId, { includeCancelled: true }),
+    ).resolves.toBe(true);
+    expect(
+      __getDownloadQueueRows().find(r => r.id === cancelledId),
+    ).toMatchObject({
+      status: 'queued',
+      progress: 0,
+      resume_data: null,
+    });
+
+    await expect(clearDownloadItemResumeState(completedId)).resolves.toBe(
+      false,
+    );
+    expect(
+      __getDownloadQueueRows().find(r => r.id === completedId)?.status,
+    ).toBe('completed');
+
+    await expect(
+      clearDownloadItemResumeState(completedId, { includeCancelled: true }),
+    ).resolves.toBe(false);
+    expect(
+      __getDownloadQueueRows().find(r => r.id === completedId)?.status,
+    ).toBe('completed');
+  });
+
+  it('markDownloadItemPaused reports true only when an active row is updated and returns false for cancelled, failed, and completed rows', async () => {
+    const [activeId, cancelledId, failedId, completedId] =
+      await enqueueDownloadItems([
+        {
+          id: 'pause-active',
+          projectId: 1,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Draft Chapter',
+          label: 'Active',
+        },
+        {
+          id: 'pause-cancelled',
+          projectId: 1,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Draft Chapter',
+          label: 'Cancelled',
+        },
+        {
+          id: 'pause-failed',
+          projectId: 1,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Draft Chapter',
+          label: 'Failed',
+        },
+        {
+          id: 'pause-completed',
+          projectId: 1,
+          userId: TEST_USER_ID,
+          tier: 1,
+          kind: 'audio',
+          resourceName: 'Draft Chapter',
+          label: 'Completed',
+        },
+      ]);
+
+    await markDownloadItemDownloading(activeId);
+    await markDownloadItemCancelled(cancelledId, '{"resumeData":"stale"}');
+    await markDownloadItemFailed(failedId);
+    await markDownloadItemCompleted(completedId, 'file:///docs/done.mp3', 10);
+
+    await expect(
+      markDownloadItemPaused(activeId, '{"resumeData":"fresh"}'),
+    ).resolves.toBe(true);
+    expect(__getDownloadQueueRows().find(r => r.id === activeId)).toMatchObject(
+      {
+        status: 'paused',
+        resume_data: '{"resumeData":"fresh"}',
+      },
+    );
+
+    await expect(
+      markDownloadItemPaused(cancelledId, '{"resumeData":"late"}'),
+    ).resolves.toBe(false);
+    expect(
+      __getDownloadQueueRows().find(r => r.id === cancelledId),
+    ).toMatchObject({
+      status: 'cancelled',
+      resume_data: '{"resumeData":"stale"}',
+    });
+
+    await expect(
+      markDownloadItemPaused(failedId, '{"resumeData":"late"}'),
+    ).resolves.toBe(false);
+    expect(__getDownloadQueueRows().find(r => r.id === failedId)?.status).toBe(
+      'failed',
+    );
+
+    await expect(
+      markDownloadItemPaused(completedId, '{"resumeData":"late"}'),
+    ).resolves.toBe(false);
+    expect(
+      __getDownloadQueueRows().find(r => r.id === completedId)?.status,
+    ).toBe('completed');
   });
 
   it('maps Reference Images as kind image and surfaces imagesMaps after complete (#417)', async () => {
