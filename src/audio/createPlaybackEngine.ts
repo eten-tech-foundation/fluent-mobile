@@ -1,4 +1,8 @@
-import type { PlayerApi, PlayerStatus } from './playbackTypes';
+import type {
+  PlaybackPauseOptions,
+  PlayerApi,
+  PlayerStatus,
+} from './playbackTypes';
 
 /** Minimal player surface matching expo-audio AudioPlayer methods we use. */
 export type EnginePlayer = {
@@ -61,6 +65,8 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
    * across a newer load must not seek/play/setStatus after the replacement.
    */
   let loadGeneration = 0;
+  /** Number of in-flight `play` / `resume` calls that could still start audio. */
+  let inFlightPlays = 0;
 
   function setStatus(next: PlayerStatus): void {
     status = next;
@@ -156,74 +162,97 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
     load,
     async play(uri: string) {
       // Leave prior status until load succeeds so UI does not show "playing" at 0:00.
-      // Capture the generation `load` will claim; `stop` (or a newer load) bumps
-      // `loadGeneration` and must abort before late play / status emissions.
+      // Capture the generation `load` will claim; `stop` / `pause` (or a newer load)
+      // bumps `loadGeneration` and must abort before late play / status emissions.
       const expectedGeneration = loadGeneration + 1;
-      await load(uri);
-      if (loadGeneration !== expectedGeneration) return;
-      player.play();
-      // Some containers (e.g. raw ADTS) report duration 0 until playback starts.
-      await delayMs(100);
-      if (loadGeneration !== expectedGeneration) return;
-      const durationMs = Math.max(0, Math.round(player.duration * 1000));
-      if (!player.playing && durationMs <= 0) {
-        throw new Error(
-          'Take has no playable audio (duration 0:00). Re-record this verse.',
-        );
+      inFlightPlays += 1;
+      try {
+        await load(uri);
+        if (loadGeneration !== expectedGeneration) return;
+        player.play();
+        // Some containers (e.g. raw ADTS) report duration 0 until playback starts.
+        await delayMs(100);
+        if (loadGeneration !== expectedGeneration) return;
+        const durationMs = Math.max(0, Math.round(player.duration * 1000));
+        if (!player.playing && durationMs <= 0) {
+          throw new Error(
+            'Take has no playable audio (duration 0:00). Re-record this verse.',
+          );
+        }
+        if (loadGeneration !== expectedGeneration) return;
+        setStatus('playing');
+        emitPosition();
+      } finally {
+        inFlightPlays -= 1;
       }
-      if (loadGeneration !== expectedGeneration) return;
-      setStatus('playing');
-      emitPosition();
     },
     async resume(positionMs?: number, uri?: string) {
       const resumeGeneration = loadGeneration;
-      await ensureMode();
-      await loadQueue;
-      if (loadGeneration !== resumeGeneration) return;
-      let operationGeneration = resumeGeneration;
-      if (uri !== undefined && loadedUri !== uri) {
-        const expectedGeneration = loadGeneration + 1;
-        await load(uri);
-        if (loadGeneration !== expectedGeneration) return;
-        operationGeneration = expectedGeneration;
-      }
-      if (!player.isLoaded) {
-        if (uri === undefined) {
-          throw new Error('Nothing is loaded to resume. Re-select the take.');
+      inFlightPlays += 1;
+      try {
+        await ensureMode();
+        await loadQueue;
+        if (loadGeneration !== resumeGeneration) return;
+        let operationGeneration = resumeGeneration;
+        if (uri !== undefined && loadedUri !== uri) {
+          const expectedGeneration = loadGeneration + 1;
+          await load(uri);
+          if (loadGeneration !== expectedGeneration) return;
+          operationGeneration = expectedGeneration;
         }
-        const expectedGeneration = loadGeneration + 1;
-        await load(uri);
-        if (loadGeneration !== expectedGeneration) return;
-        operationGeneration = expectedGeneration;
-      }
-      if (loadGeneration !== operationGeneration) return;
-      if (positionMs !== undefined) {
-        await player.seekTo(positionMs / 1000);
+        if (!player.isLoaded) {
+          if (uri === undefined) {
+            throw new Error('Nothing is loaded to resume. Re-select the take.');
+          }
+          const expectedGeneration = loadGeneration + 1;
+          await load(uri);
+          if (loadGeneration !== expectedGeneration) return;
+          operationGeneration = expectedGeneration;
+        }
         if (loadGeneration !== operationGeneration) return;
-      }
-      player.play();
-      if (positionMs !== undefined) {
-        const target = positionMs / 1000;
-        // The native player can drop the pre-play seek; check twice and restore it.
-        for (let i = 0; i < 2; i++) {
-          await delayMs(80);
+        if (positionMs !== undefined) {
+          await player.seekTo(positionMs / 1000);
           if (loadGeneration !== operationGeneration) return;
-          if (Math.abs(player.currentTime - target) > 0.05) {
-            await player.seekTo(target);
+        }
+        player.play();
+        if (positionMs !== undefined) {
+          const target = positionMs / 1000;
+          // The native player can drop the pre-play seek; check twice and restore it.
+          for (let i = 0; i < 2; i++) {
+            await delayMs(80);
+            if (loadGeneration !== operationGeneration) return;
+            if (Math.abs(player.currentTime - target) > 0.05) {
+              await player.seekTo(target);
+              if (loadGeneration !== operationGeneration) return;
+            }
           }
         }
+        if (loadGeneration !== operationGeneration) return;
+        setStatus('playing');
+        emitPosition();
+      } finally {
+        inFlightPlays -= 1;
       }
-      if (loadGeneration !== operationGeneration) return;
-      setStatus('playing');
-      emitPosition();
     },
-    async pause() {
-      if (status !== 'playing') {
+    async pause(options?: PlaybackPauseOptions) {
+      const cancelPending = options?.cancelPending === true;
+      // Ordinary pause: only when already playing (prior contract).
+      // cancelPending: also fence in-flight play/resume for Passage route release.
+      if (
+        status !== 'playing' &&
+        !(cancelPending && (inFlightPlays > 0 || player.playing))
+      ) {
         return;
       }
+      if (cancelPending) {
+        ++loadGeneration;
+      }
+      const wasPlaying = status === 'playing' || player.playing;
       player.pause();
-      setStatus('paused');
-      emitPosition();
+      if (wasPlaying) {
+        setStatus('paused');
+        emitPosition();
+      }
     },
     async seek(ms: number) {
       const seconds = Math.max(0, ms) / 1000;

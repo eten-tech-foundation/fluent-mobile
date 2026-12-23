@@ -636,4 +636,220 @@ describe('createPlaybackEngine', () => {
     expect(statuses).not.toContain('playing');
     expect(engine.getStatus()).toBe('idle');
   });
+
+  it('pause during play load prevents player.play and late playing status without seeking to 0', async () => {
+    const player = makeFakePlayer({ unloadPolls: 3, durationSec: 3 });
+    const statuses: string[] = [];
+    const delayReleases: Array<() => void> = [];
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: () =>
+        new Promise<void>(resolve => {
+          delayReleases.push(resolve);
+        }),
+    });
+
+    const playing = engine.play('file:///take.m4a');
+
+    await new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const tick = () => {
+        if (player.calls.includes('replace') && delayReleases.length > 0) {
+          resolve();
+          return;
+        }
+        if (Date.now() - started > 2000) {
+          reject(new Error('play load never entered waitUntilLoaded'));
+          return;
+        }
+        setImmediate(tick);
+      };
+      tick();
+    });
+
+    await engine.pause({ cancelPending: true });
+    while (delayReleases.length > 0) {
+      const release = delayReleases.shift()!;
+      release();
+      await new Promise<void>(r => setImmediate(r));
+    }
+    await playing;
+
+    expect(player.calls).not.toContain('play');
+    expect(player.calls).not.toContain('seek:0');
+    expect(statuses).not.toContain('playing');
+    expect(engine.getStatus()).toBe('idle');
+
+    // Explicit Play on return starts normally.
+    const replay = engine.play('file:///take.m4a');
+    await new Promise<void>(r => setImmediate(r));
+    while (delayReleases.length > 0) {
+      const release = delayReleases.shift()!;
+      release();
+      await new Promise<void>(r => setImmediate(r));
+    }
+    await replay;
+    expect(engine.getStatus()).toBe('playing');
+  });
+
+  it('pause during post-play settle silences audio and keeps position', async () => {
+    const player = makeFakePlayer({ durationSec: 3 });
+    const statuses: string[] = [];
+    const delayReleases: Array<() => void> = [];
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: () =>
+        new Promise<void>(resolve => {
+          delayReleases.push(resolve);
+        }),
+    });
+
+    const playing = engine.play('file:///take.m4a');
+
+    await new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const tick = () => {
+        if (delayReleases.length > 0 && player.calls.includes('play')) {
+          resolve();
+          return;
+        }
+        if (Date.now() - started > 2000) {
+          reject(new Error('play never reached post-play delay'));
+          return;
+        }
+        setImmediate(tick);
+      };
+      tick();
+    });
+
+    await engine.pause({ cancelPending: true });
+    while (delayReleases.length > 0) {
+      const release = delayReleases.shift()!;
+      release();
+      await new Promise<void>(r => setImmediate(r));
+    }
+    await playing;
+
+    expect(player.calls).toContain('pause');
+    expect(player.calls).not.toContain('seek:0');
+    expect(statuses).not.toContain('playing');
+    expect(engine.getStatus()).toBe('paused');
+  });
+
+  it('pause cancels an in-flight resume before late playing status and preserves position', async () => {
+    const player = makeFakePlayer({ durationSec: 3 });
+    const statuses: string[] = [];
+    const delayReleases: Array<() => void> = [];
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: () =>
+        new Promise<void>(resolve => {
+          delayReleases.push(resolve);
+        }),
+    });
+
+    await engine.load('file:///take.m4a');
+    const resuming = engine.resume(500);
+
+    await new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const tick = () => {
+        if (delayReleases.length > 0 && player.calls.includes('play')) {
+          resolve();
+          return;
+        }
+        if (Date.now() - started > 2000) {
+          reject(new Error('resume never reached post-play delay'));
+          return;
+        }
+        setImmediate(tick);
+      };
+      tick();
+    });
+
+    await engine.pause({ cancelPending: true });
+    while (delayReleases.length > 0) {
+      const release = delayReleases.shift()!;
+      release();
+      await new Promise<void>(r => setImmediate(r));
+    }
+    await resuming;
+
+    expect(player.calls).not.toContain('seek:0');
+    expect(statuses).not.toContain('playing');
+    expect(engine.getStatus()).toBe('paused');
+    expect(engine.positionMs).toBe(500);
+  });
+
+  it('ordinary pause does not cancel an in-flight play load', async () => {
+    const player = makeFakePlayer({ unloadPolls: 3, durationSec: 3 });
+    const statuses: string[] = [];
+    const delayReleases: Array<() => void> = [];
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: () =>
+        new Promise<void>(resolve => {
+          delayReleases.push(resolve);
+        }),
+    });
+
+    const playing = engine.play('file:///take.m4a');
+
+    await new Promise<void>((resolve, reject) => {
+      const started = Date.now();
+      const tick = () => {
+        if (player.calls.includes('replace') && delayReleases.length > 0) {
+          resolve();
+          return;
+        }
+        if (Date.now() - started > 2000) {
+          reject(new Error('play load never entered waitUntilLoaded'));
+          return;
+        }
+        setImmediate(tick);
+      };
+      tick();
+    });
+
+    await engine.pause();
+    while (delayReleases.length > 0) {
+      const release = delayReleases.shift()!;
+      release();
+      await new Promise<void>(r => setImmediate(r));
+    }
+    await playing;
+
+    expect(statuses).toContain('playing');
+    expect(engine.getStatus()).toBe('playing');
+  });
+
+  it('pause is a no-op when already idle or paused with nothing in flight', async () => {
+    const player = makeFakePlayer({ durationSec: 3 });
+    const statuses: string[] = [];
+    const engine = createPlaybackEngine({
+      player,
+      onStatusChange: s => statuses.push(s),
+      delayMs: async () => undefined,
+    });
+
+    await engine.pause();
+    expect(player.calls).toEqual([]);
+    expect(statuses).toEqual([]);
+
+    await engine.play('file:///take.m4a');
+    await player.seekTo(1.2);
+    await engine.pause();
+    player.calls.length = 0;
+    statuses.length = 0;
+
+    await engine.pause();
+    expect(player.calls).toEqual([]);
+    expect(statuses).toEqual([]);
+    expect(engine.getStatus()).toBe('paused');
+    expect(engine.positionMs).toBe(1200);
+  });
 });
