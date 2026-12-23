@@ -5,12 +5,14 @@ import {
 import { ApiError } from '../types/api/errors';
 import {
   blobKeyFromVerseAudioResponse,
+  filterChapterVerseAudioListItems,
   outcomeFromVerseAudioFailure,
   outcomeFromVerseAudioSuccess,
   parseVerseAudioResponse,
   takeIdFromVerseAudioResponse,
   versionTokenFromVerseAudioBody,
 } from './verseAudioContract';
+import { resolveActiveTakeDownload } from './draftAudioActiveTake';
 
 const validTake = {
   id: 10,
@@ -250,5 +252,185 @@ describe('verseAudioContract', () => {
     expect(versionTokenFromVerseAudioBody({ versionToken: 'x' })).toEqual({
       versionToken: null,
     });
+  });
+
+  it('parses nullable top-level downloadUrl without dropping takes (#784)', () => {
+    const parsed = parseVerseAudioResponse({
+      ...validResponse,
+      activeTakeId: null,
+      downloadUrl: null,
+    });
+    expect(parsed.downloadUrl).toBeNull();
+    expect(parsed.takes).toHaveLength(1);
+    expect(parsed.takes[0]?.downloadUrl).toBe('https://example.test/take');
+  });
+
+  it('omits coverage when only a subset of coverage keys is present (upload-safe)', () => {
+    const parsed = parseVerseAudioResponse({
+      ...validResponse,
+      granularity: 'verse',
+      takes: [validTake],
+    });
+    expect(parsed.granularity).toBeUndefined();
+    expect(parsed.takes[0]?.granularity).toBeUndefined();
+  });
+
+  it('rejects a full coverage set with invalid granularity or non-positive/fractional bounds', () => {
+    expect(() =>
+      parseVerseAudioResponse({
+        ...validResponse,
+        granularity: 'chapter',
+        startChapter: 1,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+      }),
+    ).toThrow(/invalid granularity/);
+    expect(() =>
+      parseVerseAudioResponse({
+        ...validResponse,
+        granularity: 'verse',
+        startChapter: 1.5,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+      }),
+    ).toThrow(/invalid startChapter/);
+    expect(() =>
+      parseVerseAudioResponse({
+        ...validResponse,
+        granularity: 'verse',
+        startChapter: 1,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+        takes: [
+          {
+            ...validTake,
+            granularity: 'verse',
+            startChapter: 1,
+            startVerse: 2.25,
+            endChapter: 1,
+            endVerse: 2,
+          },
+        ],
+      }),
+    ).toThrow(/take invalid startVerse/);
+    expect(() =>
+      parseVerseAudioResponse({
+        ...validResponse,
+        granularity: 'verse',
+        startChapter: 0,
+        startVerse: 1,
+        endChapter: 1,
+        endVerse: 1,
+      }),
+    ).toThrow(/invalid startChapter/);
+  });
+
+  it('parses all-null coverage bounds as unavailable and passes resolveActiveTakeDownload', () => {
+    const parsed = parseVerseAudioResponse({
+      ...validResponse,
+      granularity: 'verse',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+      takes: [
+        {
+          ...validTake,
+          granularity: 'verse',
+          startChapter: null,
+          startVerse: null,
+          endChapter: null,
+          endVerse: null,
+        },
+      ],
+    });
+    expect(parsed).toMatchObject({
+      granularity: 'verse',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    });
+    const resolved = resolveActiveTakeDownload(parsed);
+    expect(resolved.coverage).toEqual({
+      granularity: 'verse',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+    });
+  });
+
+  it('falls back to matched active take startChapter when recording coverage is absent or null', () => {
+    const omittedTopLevel = parseVerseAudioResponse({
+      ...validResponse,
+      id: 101,
+      granularity: 'pericope',
+      takes: [
+        {
+          ...validTake,
+          id: 10,
+          granularity: 'pericope',
+          startChapter: 1,
+          startVerse: 3,
+          endChapter: 2,
+          endVerse: 4,
+        },
+      ],
+    });
+    const nullTopLevel = parseVerseAudioResponse({
+      ...validResponse,
+      id: 102,
+      granularity: 'pericope',
+      startChapter: null,
+      startVerse: null,
+      endChapter: null,
+      endVerse: null,
+      takes: [
+        {
+          ...validTake,
+          id: 10,
+          granularity: 'pericope',
+          startChapter: 1,
+          startVerse: 3,
+          endChapter: 2,
+          endVerse: 4,
+        },
+      ],
+    });
+    // Inactive take has startChapter: 1, but matched active take has no coverage.
+    const inactiveOnly = parseVerseAudioResponse({
+      ...validResponse,
+      id: 103,
+      activeTakeId: 10,
+      takes: [
+        { ...validTake, id: 10 },
+        {
+          ...validTake,
+          id: 11,
+          granularity: 'pericope',
+          startChapter: 1,
+          startVerse: 1,
+          endChapter: 2,
+          endVerse: 3,
+        },
+      ],
+    });
+
+    expect(
+      filterChapterVerseAudioListItems(
+        [omittedTopLevel, nullTopLevel, inactiveOnly],
+        2,
+      ).map(item => item.id),
+    ).toEqual([103]);
+    expect(
+      filterChapterVerseAudioListItems(
+        [omittedTopLevel, omittedTopLevel, nullTopLevel],
+        1,
+      ).map(item => item.id),
+    ).toEqual([101, 102]);
   });
 });

@@ -24,6 +24,12 @@ import {
   resolveActiveTakeDownload,
 } from './draftAudioActiveTake';
 import {
+  canEnrichDraftAudioCoverage,
+  isCompatibleDraftAudioCoverage,
+  needsDraftAudioCoverageEnrichment,
+} from './draftAudioCoverage';
+import { filterChapterVerseAudioListItems } from './verseAudioContract';
+import {
   DRAFT_DOWNLOAD_RESOURCE_NAME,
   draftAudioResourceId,
   draftScriptureResourceId,
@@ -32,8 +38,10 @@ import {
   isDraftChapterResourceId,
 } from './draftDownloadIds';
 import {
+  enrichConfirmedDraftDownloadManifest,
   readDraftDownloadManifest,
   runDraftDownloadPublication,
+  settleDraftDownloadValidation,
   writeDraftDownloadManifest,
   type DraftDownloadManifest,
   type DraftManifestIdentity,
@@ -284,23 +292,56 @@ function validationRetryDelayMs(failures: number): number {
   );
 }
 
+function needsConfirmedCoverageEnrichment(
+  manifest: DraftDownloadManifest,
+): boolean {
+  return (
+    manifest.audioValidation === 'confirmed' &&
+    !manifest.coverageEnrichmentChecked &&
+    manifest.units.some(unit =>
+      needsDraftAudioCoverageEnrichment(unit.coverage),
+    )
+  );
+}
+
+async function allLocalAudioFilesExist(
+  units: DraftDownloadManifest['units'],
+  items: DownloadQueueItem[],
+): Promise<boolean> {
+  const byResource = new Map(
+    items.map(item => [item.resourceId ?? item.id, item]),
+  );
+  for (const unit of units) {
+    const row = byResource.get(unit.resourceId);
+    if (
+      row?.status !== 'completed' ||
+      !row.localFilePath ||
+      !(await fileExists(row.localFilePath))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * One uncached listing per new completed bundle, never one listing per file.
  * Starts in the background: readers never wait on the network, and a pending
  * snapshot stays playable until the listing settles it as confirmed or stale.
+ * Older confirmed pre-coverage manifests also get one bounded metadata-only
+ * enrichment pass without re-downloading audio.
  */
 function revalidateCompletedDraft(
   manifest: DraftDownloadManifest | null,
   items: DownloadQueueItem[],
 ): void {
+  if (!manifest || manifest.purged) return;
   // Missing `audioValidation` is an older snapshot: check it once, same as pending.
-  if (
-    !manifest ||
-    manifest.purged ||
-    (manifest.audioValidation !== 'pending' &&
-      manifest.audioValidation !== undefined)
-  )
-    return;
+  const isPendingValidation =
+    manifest.audioValidation === 'pending' ||
+    manifest.audioValidation === undefined;
+  const isConfirmedEnrichment = needsConfirmedCoverageEnrichment(manifest);
+  if (!isPendingValidation && !isConfirmedEnrichment) return;
   if (deriveStatus(items, manifest, manifest.role) !== 'ready') return;
   const key = sessionKeyOf(manifest);
   if (validationFlights.has(key)) return;
@@ -312,6 +353,11 @@ function revalidateCompletedDraft(
   const captured = manifest;
   const flight = (async () => {
     validationAttemptedAt.set(key, Date.now());
+    if (isConfirmedEnrichment) {
+      if (!(await allLocalAudioFilesExist(captured.units, items))) {
+        return;
+      }
+    }
     const transport = await getTransferTransportSnapshot();
     if (
       transportAllowsTransfer(
@@ -333,27 +379,60 @@ function revalidateCompletedDraft(
       );
       if (!isActiveRequestAccount(captured.userId)) return;
       let matches = false;
+      let nextUnits = captured.units;
       try {
-        const fresh = list.items.map(resolveActiveTakeDownload);
-        matches =
-          fresh.length === captured.units.length &&
-          captured.units.every(unit =>
-            fresh.some(
+        const fresh = filterChapterVerseAudioListItems(
+          list.items,
+          captured.chapterNumber,
+        ).map(resolveActiveTakeDownload);
+        if (fresh.length === captured.units.length) {
+          const matchedUnits: DraftDownloadManifest['units'] = [];
+          let allMatched = true;
+          for (const unit of captured.units) {
+            const matched = fresh.find(
               item =>
                 item.bibleTextId === unit.bibleTextId &&
                 item.take.id === unit.activeTakeId &&
                 item.take.contentHash === unit.contentHash &&
-                item.conflictStatus === unit.conflictStatus,
-            ),
-          );
+                item.conflictStatus === unit.conflictStatus &&
+                isCompatibleDraftAudioCoverage(unit.coverage, item.coverage),
+            );
+            if (!matched) {
+              allMatched = false;
+              break;
+            }
+            matchedUnits.push(
+              canEnrichDraftAudioCoverage(unit.coverage, matched.coverage)
+                ? { ...unit, coverage: matched.coverage }
+                : unit,
+            );
+          }
+          if (allMatched) {
+            matches = true;
+            nextUnits = matchedUnits;
+          }
+        }
       } catch {
         // A newly unresolved active take is a changed chapter, not readiness.
       }
-      const written = await writeDraftDownloadManifest(
-        {
-          ...captured,
-          audioValidation: matches ? 'confirmed' : 'stale',
-        },
+      if (isConfirmedEnrichment) {
+        if (!(await allLocalAudioFilesExist(captured.units, items))) {
+          return;
+        }
+        const written = await enrichConfirmedDraftDownloadManifest(
+          captured,
+          matches ? nextUnits : null,
+          { shouldWrite: () => isActiveRequestAccount(captured.userId) },
+        );
+        validationFailures.delete(key);
+        if (written) emitDownloadQueueChanged();
+        return;
+      }
+      const written = await settleDraftDownloadValidation(
+        captured,
+        matches
+          ? { status: 'confirmed', units: nextUnits }
+          : { status: 'stale' },
         { shouldWrite: () => isActiveRequestAccount(captured.userId) },
       );
       validationFailures.delete(key);
@@ -934,9 +1013,14 @@ export async function startDraftDownload(
       };
     }
 
+    const listItems = filterChapterVerseAudioListItems(
+      list.items,
+      request.chapterNumber,
+    );
+
     const resolvedAudio: ReturnType<typeof resolveActiveTakeDownload>[] = [];
     const unresolved: number[] = [];
-    for (const item of list.items) {
+    for (const item of listItems) {
       try {
         resolvedAudio.push(resolveActiveTakeDownload(item));
       } catch (error) {
@@ -992,6 +1076,7 @@ export async function startDraftDownload(
         audio.take.id,
         audio.take.contentHash,
       ),
+      coverage: audio.coverage,
     }));
 
     return await runDraftDownloadPublication(
@@ -1235,6 +1320,7 @@ export async function getDraftChapterLocalBundle(
       conflictStatus,
       activeTakeId: meta.activeTakeId,
       contentHash: meta.contentHash,
+      coverage: meta.coverage ?? null,
       localPlaybackUri,
       draftText: verse?.content ?? null,
     });
