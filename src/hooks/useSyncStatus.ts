@@ -4,7 +4,10 @@ import { useConnectivity } from './useConnectivity';
 import { useLocalSyncHealth } from './useLocalSyncHealth';
 import { usePendingUploads } from './usePendingUploads';
 import { useReauthRequired } from './useReauthRequired';
-import { onSyncComplete } from '../services/syncEvents';
+import {
+  onMetadataSyncStatusChanged,
+  onSyncComplete,
+} from '../services/syncEvents';
 import { hasPersistedMetadataSyncErrors } from '../utils/metadataSyncErrors';
 import { deriveSyncStatus, type SyncStatus } from '../utils/syncStatusState';
 import { isEffectivelyOnlineForTransfer } from '../utils/transportPolicy';
@@ -47,8 +50,8 @@ export function useSyncStatus({
   const { needsDownloadSync, missingTextChapters } =
     useLocalSyncHealth(refreshKey);
   const { reauthRequired } = useReauthRequired();
-  // Effect below is the single reader for persisted metadata errors (mount +
-  // refreshKey). Avoid lazy useState init so we do not double-read on mount.
+  // Persisted metadata errors are read in the effects below, not in a lazy
+  // useState init, so mount does not read them twice.
   const [hasMetadataSyncError, setHasMetadataSyncError] = useState(false);
 
   useEffect(() => {
@@ -56,9 +59,15 @@ export function useSyncStatus({
   }, [refreshKey]);
 
   useEffect(() => {
-    return onSyncComplete(() => {
+    const resample = () => {
       setHasMetadataSyncError(hasPersistedMetadataSyncErrors());
-    });
+    };
+    const offComplete = onSyncComplete(resample);
+    const offMetadata = onMetadataSyncStatusChanged(resample);
+    return () => {
+      offComplete();
+      offMetadata();
+    };
   }, []);
 
   // Metadata sync_error_* / active-user reauth only — do not fold into

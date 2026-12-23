@@ -3,6 +3,7 @@ type SyncStartListener = (isFull: boolean) => void;
 type AuthReauthRequiredListener = (userId: string) => void;
 
 const completeListeners: SyncListener[] = [];
+const metadataStatusListeners: SyncListener[] = [];
 const startListeners: SyncStartListener[] = [];
 const authReauthRequiredListeners: AuthReauthRequiredListener[] = [];
 const authReauthResolvedListeners: AuthReauthRequiredListener[] = [];
@@ -28,6 +29,22 @@ export function isSyncActive(): boolean {
 export function emitSyncComplete(): void {
   syncActive = false;
   completeListeners.forEach(fn => fn());
+}
+
+/**
+ * Persisted metadata `sync_error_*` may have changed without a sync
+ * completing. Listeners reread local state only; no network or upload work.
+ */
+export function onMetadataSyncStatusChanged(fn: SyncListener): () => void {
+  metadataStatusListeners.push(fn);
+  return () => {
+    const idx = metadataStatusListeners.indexOf(fn);
+    if (idx > -1) metadataStatusListeners.splice(idx, 1);
+  };
+}
+
+export function emitMetadataSyncStatusChanged(): void {
+  metadataStatusListeners.forEach(fn => fn());
 }
 
 export function onSyncStart(fn: SyncStartListener): () => void {

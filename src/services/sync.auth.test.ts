@@ -1846,7 +1846,7 @@ describe('refreshChapterMetadataIfOnline', () => {
         }
       });
 
-      it('a Home pull that fails leaves the stamp so the next focus still checks', async () => {
+      it('a failed Home pull does not touch the stamp', async () => {
         (FluentAPI.getUserProjects as jest.Mock).mockRejectedValue(
           new ApiError(502, 'upstream'),
         );
@@ -1874,6 +1874,104 @@ describe('refreshChapterMetadataIfOnline', () => {
           (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
             data: [],
           });
+        }
+      });
+
+      it('a failed online Home pull asks Home to reread metadata status', async () => {
+        (FluentAPI.getUserProjects as jest.Mock).mockRejectedValue(
+          new ApiError(502, 'upstream'),
+        );
+        const statusSpy = jest.spyOn(
+          syncEvents,
+          'emitMetadataSyncStatusChanged',
+        );
+        const completeSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(setSyncError).toHaveBeenCalledWith(
+            'sync_error_projects',
+            expect.any(String),
+          );
+          expect(statusSpy).toHaveBeenCalledTimes(1);
+          expect(
+            Math.max(...(setSyncError as jest.Mock).mock.invocationCallOrder),
+          ).toBeLessThan(statusSpy.mock.invocationCallOrder[0]);
+          expect(completeSpy).not.toHaveBeenCalled();
+        } finally {
+          statusSpy.mockRestore();
+          completeSpy.mockRestore();
+          (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+            data: [],
+          });
+        }
+      });
+
+      it('a recovering Home pull asks Home to reread metadata status', async () => {
+        const statusSpy = jest.spyOn(
+          syncEvents,
+          'emitMetadataSyncStatusChanged',
+        );
+        const completeSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          (FluentAPI.getUserProjects as jest.Mock).mockRejectedValue(
+            new ApiError(502, 'upstream'),
+          );
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+          (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+            data: [],
+          });
+          (clearSyncError as jest.Mock).mockClear();
+          statusSpy.mockClear();
+
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(clearSyncError).toHaveBeenCalledWith('sync_error_projects');
+          expect(FluentAPI.getChapterAssignments).toHaveBeenCalledTimes(1);
+          expect(statusSpy).toHaveBeenCalledTimes(1);
+          expect(
+            Math.max(...(clearSyncError as jest.Mock).mock.invocationCallOrder),
+          ).toBeLessThan(statusSpy.mock.invocationCallOrder[0]);
+          expect(completeSpy).not.toHaveBeenCalled();
+        } finally {
+          statusSpy.mockRestore();
+          completeSpy.mockRestore();
+          (FluentAPI.getUserProjects as jest.Mock).mockResolvedValue({
+            data: [],
+          });
+        }
+      });
+
+      it('an offline Home pull asks Home to reread local status without the server', async () => {
+        mockGetConnectivitySnapshot.mockResolvedValueOnce({
+          isOnline: false,
+          isWifi: false,
+          isCellular: false,
+          connectionType: 'none',
+        });
+        const statusSpy = jest.spyOn(
+          syncEvents,
+          'emitMetadataSyncStatusChanged',
+        );
+        const completeSpy = jest
+          .spyOn(syncEvents, 'emitSyncComplete')
+          .mockImplementation(() => {});
+        try {
+          await refreshChapterMetadataIfOnline(2, 'home-pull');
+
+          expect(FluentAPI.getUserProjects).not.toHaveBeenCalled();
+          expect(FluentAPI.getChapterAssignments).not.toHaveBeenCalled();
+          expect(setSyncError).not.toHaveBeenCalled();
+          expect(clearSyncError).not.toHaveBeenCalled();
+          expect(statusSpy).toHaveBeenCalledTimes(1);
+          expect(completeSpy).not.toHaveBeenCalled();
+        } finally {
+          statusSpy.mockRestore();
+          completeSpy.mockRestore();
         }
       });
     });

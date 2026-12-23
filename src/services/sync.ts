@@ -121,6 +121,7 @@ import {
   emitSyncComplete,
   emitSyncStart,
   emitAuthReauthRequired,
+  emitMetadataSyncStatusChanged,
 } from './syncEvents';
 import {
   BIBLE_TEXT_PHASE,
@@ -3608,12 +3609,14 @@ export async function refreshChapterMetadataIfOnline(
       markStartup('metadata_refresh_complete', {
         reachedServer: notifyComplete,
       });
-      // Home useSyncStatus resamples metadata sync_error_* on this event;
+      // Home useSyncStatus resamples metadata sync_error_* on these events;
       // refresh clears (or sets) those keys without bumping refreshKey.
       // A pass that never reached the server (quiet catalogue, offline, user
       // switched) changed nothing, so it must not look like a sync.
-      // A Home pull must not wake take uploads.
-      if (notifyComplete && !homePull) emitSyncComplete();
+      // A Home pull only asks for that reread: syncComplete would wake take
+      // uploads.
+      if (homePull) emitMetadataSyncStatusChanged();
+      else if (notifyComplete) emitSyncComplete();
     }
   })();
 
