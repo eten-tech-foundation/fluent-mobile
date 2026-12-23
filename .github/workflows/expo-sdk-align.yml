@@ -15,6 +15,11 @@ on:
     # Monday 13:00 UTC — weekly leaves at most ~7 days of patch staleness.
     - cron: '0 13 * * 1'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and verify the candidate only (no app token, no PR)'
+        type: boolean
+        default: false
 
 # No workflow-level paths: filter (docs/ci.md required-check guardrail).
 
@@ -46,54 +51,83 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Record current expo range
+      - name: Record current Expo and RN ranges
         id: before
         run: |
           set -euo pipefail
           echo "expo=$(node -p "require('./package.json').dependencies.expo")" >> "$GITHUB_OUTPUT"
+          echo "react_native=$(node -p "require('./package.json').dependencies['react-native']")" >> "$GITHUB_OUTPUT"
 
       - name: Check for upstream drift (online)
         id: check
-        continue-on-error: true
-        run: npx expo install --check
+        # Fails the job on CLI errors, invalid output, or an Expo/RN line change.
+        run: node .github/scripts/expo-sdk-align-check.cjs
 
       - name: No drift — nothing to align
-        if: steps.check.outcome == 'success'
+        if: steps.check.outputs.drift == 'false'
         run: echo "Dependencies already match the online Expo SDK map. Exiting without a PR."
 
+      - name: Pre-stage RN Jest preset and TS config
+        # `expo install --fix` installs production and dev packages separately.
+        # jest-expo peers on the preset, so it must match RN before npm resolves.
+        if: steps.check.outputs.react_native != ''
+        env:
+          RN_VERSION: ${{ steps.check.outputs.react_native }}
+        run: |
+          set -euo pipefail
+          npm install --save-dev --save-exact \
+            "@react-native/jest-preset@${RN_VERSION}" \
+            "@react-native/typescript-config@${RN_VERSION}"
+
       - name: Align with expo install --fix (online)
-        if: steps.check.outcome != 'success'
+        if: steps.check.outputs.drift == 'true'
         run: |
           set -euo pipefail
           # If this fails (e.g. versions endpoint advertises an unpublished
           # package — expo/expo#48612), fail the job loudly and open no PR.
-          npx expo install --fix
+          npx --no-install expo install --fix
 
-      - name: Abort if Expo SDK major/minor would change
-        if: steps.check.outcome != 'success'
+      - name: Abort if Expo or RN major/minor would change
+        if: steps.check.outputs.drift == 'true'
         env:
-          BEFORE: ${{ steps.before.outputs.expo }}
+          BEFORE_EXPO: ${{ steps.before.outputs.expo }}
+          BEFORE_RN: ${{ steps.before.outputs.react_native }}
         run: |
           set -euo pipefail
-          AFTER=$(node -p "require('./package.json').dependencies.expo")
           strip() { echo "$1" | sed -E 's/^[^0-9]*([0-9]+\.[0-9]+).*/\1/'; }
-          BEFORE_MM=$(strip "$BEFORE")
-          AFTER_MM=$(strip "$AFTER")
-          echo "expo before=$BEFORE ($BEFORE_MM) after=$AFTER ($AFTER_MM)"
-          if [ "$BEFORE_MM" != "$AFTER_MM" ]; then
-            echo "::error::expo install --fix would move Expo SDK line from ${BEFORE_MM} to ${AFTER_MM}. SDK upgrades are a human ticket — aborting without a PR."
-            exit 1
-          fi
+          guard() {
+            local name="$1" before="$2" after before_mm after_mm
+            after=$(node -p "require('./package.json').dependencies['${name}']")
+            before_mm=$(strip "$before")
+            after_mm=$(strip "$after")
+            echo "${name} before=$before ($before_mm) after=$after ($after_mm)"
+            if [ "$before_mm" != "$after_mm" ]; then
+              echo "::error::expo install --fix would move ${name} from ${before_mm} to ${after_mm}. Line upgrades are a human ticket. Aborting without a PR."
+              exit 1
+            fi
+          }
+          guard expo "$BEFORE_EXPO"
+          guard react-native "$BEFORE_RN"
+
+      - name: Require RN companion pins to match final RN
+        # Expo CLI can re-resolve the SDK map after updating Expo, so the final
+        # RN patch may differ from the pre-staged pins.
+        if: steps.check.outputs.drift == 'true'
+        run: node .github/scripts/expo-sdk-align-check.cjs --companions
 
       - name: Run full online expo-doctor
-        if: steps.check.outcome != 'success'
+        if: steps.check.outputs.drift == 'true'
         env:
           EXPO_PUBLIC_API_BASE_URL: http://localhost:9999
         run: npm run doctor
 
+      - name: Show candidate (dry run)
+        if: steps.check.outputs.drift == 'true' && inputs.dry_run
+        run: git diff -- package.json && git diff --stat
+
       - name: Create GitHub App token
         id: app-token
-        if: steps.check.outcome != 'success'
+        if: steps.check.outputs.drift == 'true' && !inputs.dry_run
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -105,7 +139,7 @@ jobs:
 
       - name: Resolve PR authoring token
         id: token
-        if: steps.check.outcome != 'success'
+        if: steps.check.outputs.drift == 'true' && !inputs.dry_run
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           PAT: ${{ secrets.EXPO_SDK_ALIGN_TOKEN }}
@@ -123,7 +157,7 @@ jobs:
           fi
 
       - name: Create or update alignment PR
-        if: steps.check.outcome != 'success'
+        if: steps.check.outputs.drift == 'true' && !inputs.dry_run
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ steps.token.outputs.token }}
@@ -168,7 +202,7 @@ jobs:
 
             #### Technical changes
 
-            - `package.json` / `package-lock.json` — `npx expo install --fix` for current SDK 58 expected patches
+            - `package.json` / `package-lock.json`: `npx expo install --fix` for current SDK 58 expected patches (RN Jest preset and TS config follow any RN patch)
 
             #### Testing
 
