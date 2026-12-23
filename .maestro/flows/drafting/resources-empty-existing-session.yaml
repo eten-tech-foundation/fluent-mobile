@@ -12,7 +12,7 @@
 #
 # Forbidden: clearState, login/warm-session, airplane/network toggles,
 # Prepare for Offline download, section expansion that assumes content.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - drafting
   - existing-session

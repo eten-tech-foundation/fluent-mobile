@@ -30,7 +30,7 @@ function journeyNesting(helper) {
   fs.writeFileSync(
     file,
     [
-      'appId: com.eten.fluent',
+      'appId: org.etentechfoundation.fluent',
       'tags:',
       '  - ordered-readonly',
       '---',

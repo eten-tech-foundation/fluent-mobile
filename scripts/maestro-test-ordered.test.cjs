@@ -62,8 +62,8 @@ beforeEach(() => {
   );
   a = path.join(dir, 'a flow.yaml');
   b = path.join(dir, 'b.yaml');
-  fs.writeFileSync(a, 'appId: com.eten.fluent\n---\n- assertTrue: true\n');
-  fs.writeFileSync(b, 'appId: com.eten.fluent\n---\n- assertTrue: false\n');
+  fs.writeFileSync(a, 'appId: org.etentechfoundation.fluent\n---\n- assertTrue: true\n');
+  fs.writeFileSync(b, 'appId: org.etentechfoundation.fluent\n---\n- assertTrue: false\n');
   list = path.join(dir, 'ordered.txt');
   fs.writeFileSync(
     list,
@@ -102,7 +102,7 @@ it('launches one ordered parent, preserving relative paths with spaces and CLI o
   ]);
   expect(rows[0].argv).toContain('MARKER=literal value');
   expect(rows[0].journey).toBe(
-    `appId: com.eten.fluent\nname: Ordered Fluent journey\n---\n- runFlow: ${JSON.stringify(
+    `appId: org.etentechfoundation.fluent\nname: Ordered Fluent journey\n---\n- runFlow: ${JSON.stringify(
       b,
     )}\n- runFlow: ${JSON.stringify(a)}\n`,
   );
@@ -121,7 +121,7 @@ it('preserves existing positional multiple-flow forwarding as one CLI invocation
 it('preflights every listed flow before ADB, including an unsafe second child', () => {
   fs.writeFileSync(
     a,
-    'appId: com.eten.fluent\ntags: [mutating]\n---\n- assertTrue: true\n',
+    'appId: org.etentechfoundation.fluent\ntags: [mutating]\n---\n- assertTrue: true\n',
   );
   const result = invoke();
   expect(result.status).toBe(2);
@@ -166,11 +166,11 @@ it('preserves CLI failure status and removes the temporary parent on failure', (
 it('blocks a nested mutating dependency even when its parent has no mutating tag', () => {
   fs.writeFileSync(
     b,
-    `appId: com.eten.fluent\n---\n- runFlow: ${JSON.stringify(a)}\n`,
+    `appId: org.etentechfoundation.fluent\n---\n- runFlow: ${JSON.stringify(a)}\n`,
   );
   fs.writeFileSync(
     a,
-    'appId: com.eten.fluent\ntags: [mutating]\n---\n- assertTrue: true\n',
+    'appId: org.etentechfoundation.fluent\ntags: [mutating]\n---\n- assertTrue: true\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   const result = invoke();
@@ -186,7 +186,7 @@ it.each([
 ])(
   'blocks unresolved/cyclic dependencies and nested fixture overrides: %j',
   command => {
-    fs.writeFileSync(b, `appId: com.eten.fluent\n---\n${command}\n`);
+    fs.writeFileSync(b, `appId: org.etentechfoundation.fluent\n---\n${command}\n`);
     fs.writeFileSync(list, 'b.yaml\n');
     expect(invoke().status).toBe(2);
     expectNoDevice();
@@ -196,7 +196,7 @@ it('accepts a static nested fragment with unchanged fixture parameters in one in
   env.MAESTRO_FIXTURE_PROJECT_ID = '12';
   fs.writeFileSync(
     b,
-    'appId: com.eten.fluent\n---\n- runFlow:\n    file: a flow.yaml\n    env:\n      MAESTRO_FIXTURE_PROJECT_ID: ${MAESTRO_FIXTURE_PROJECT_ID}\n',
+    'appId: org.etentechfoundation.fluent\n---\n- runFlow:\n    file: a flow.yaml\n    env:\n      MAESTRO_FIXTURE_PROJECT_ID: ${MAESTRO_FIXTURE_PROJECT_ID}\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(0);
@@ -206,7 +206,7 @@ it('accepts a static nested fragment with unchanged fixture parameters in one in
 it('blocks a missing script dependency before ADB', () => {
   fs.writeFileSync(
     b,
-    'appId: com.eten.fluent\ntags: [ordered-readonly]\n---\n- runScript: missing.js\n',
+    'appId: org.etentechfoundation.fluent\ntags: [ordered-readonly]\n---\n- runScript: missing.js\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(2);
@@ -219,7 +219,7 @@ it('validates static script existence without executing untrusted script content
   );
   fs.writeFileSync(
     b,
-    'appId: com.eten.fluent\ntags: [ordered-readonly]\n---\n- runScript: untrusted.js\n',
+    'appId: org.etentechfoundation.fluent\ntags: [ordered-readonly]\n---\n- runScript: untrusted.js\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(0);
@@ -233,7 +233,7 @@ it.each([
 ])('rejects a changed nested context alias %s', key => {
   fs.writeFileSync(
     b,
-    `appId: com.eten.fluent\n---\n- runFlow:\n    file: a flow.yaml\n    env:\n      ${key}: 99\n`,
+    `appId: org.etentechfoundation.fluent\n---\n- runFlow:\n    file: a flow.yaml\n    env:\n      ${key}: 99\n`,
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(2);
@@ -247,7 +247,7 @@ it.each([
   '- tapOn: arbitrary-action',
   '- tapOn: record-start-button',
 ])('fails closed on unclassified action or dependency syntax: %j', command => {
-  fs.writeFileSync(b, `appId: com.eten.fluent\n---\n${command}\n`);
+  fs.writeFileSync(b, `appId: org.etentechfoundation.fluent\n---\n${command}\n`);
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(2);
   expectNoDevice();
@@ -255,7 +255,7 @@ it.each([
 it('accepts explicitly reviewed readonly navigation without treating it as fixture mutation', () => {
   fs.writeFileSync(
     b,
-    'appId: com.eten.fluent\ntags: [ordered-readonly]\n---\n- tapOn: home-settings-button\n',
+    'appId: org.etentechfoundation.fluent\ntags: [ordered-readonly]\n---\n- tapOn: home-settings-button\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(0);
@@ -266,7 +266,7 @@ it.each([
   '- runFlow:\n    file: a flow.yaml\n    env:\n      "MAESTRO_B_PROJECT_ID": 99',
   '- runFlow:\n    file: a flow.yaml\n    env: { MAESTRO_B_PROJECT_ID: 99 }',
 ])('rejects quoted/inline fixture parameter bypasses: %j', command => {
-  fs.writeFileSync(b, `appId: com.eten.fluent\n---\n${command}\n`);
+  fs.writeFileSync(b, `appId: org.etentechfoundation.fluent\n---\n${command}\n`);
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(2);
   expectNoDevice();
@@ -275,7 +275,7 @@ it.each([
 it('allows readonly absence guards for login/capture without admitting their actions', () => {
   fs.writeFileSync(
     b,
-    'appId: com.eten.fluent\n---\n- assertNotVisible:\n    id: login-email-input\n- assertNotVisible:\n    id: record-stop-button\n',
+    'appId: org.etentechfoundation.fluent\n---\n- assertNotVisible:\n    id: login-email-input\n- assertNotVisible:\n    id: record-stop-button\n',
   );
   fs.writeFileSync(list, 'b.yaml\n');
   expect(invoke().status).toBe(0);

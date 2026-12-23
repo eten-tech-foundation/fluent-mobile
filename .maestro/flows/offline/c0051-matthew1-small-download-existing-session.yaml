@@ -14,7 +14,7 @@
 # known-complete structural manifest (original c0051-matthew1-small refused).
 # Default deny retained for other unpinned mutating flows. Do not retag
 # ordered-readonly.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session

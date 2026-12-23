@@ -1,5 +1,5 @@
 # Source audio dock chrome on drafting (when dock present).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - drafting

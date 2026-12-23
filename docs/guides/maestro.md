@@ -138,6 +138,8 @@ npm run maestro:eas -- -F suite=nightly
 - Optional aliases: `MAESTRO_TRANSLATOR_*`, `MAESTRO_PM_*` (resolved onto EMAIL(_2))
 - Ownership fixtures (#574 / #607): `MAESTRO_PM_*` must be a **Project Manager** on the disposable fixture project; `MAESTRO_EMAIL_2` must be a second **Project Translator** (do not alias it to the PM); plus `MAESTRO_FIXTURE_*` labels including conflict + open Peer Check (see below)
 
+**App ID:** every flow, helper and script targets `org.etentechfoundation.fluent`, matching `android.package` in `app.config.ts` (checked by `scripts/android-package-identity.test.cjs`). APKs built with the old `com.eten.fluent` ID will not launch from these flows. The old app can stay installed, but both register the same deep-link schemes and the flows' `openLink` steps do not name a package, so Android may show an app chooser and block a flow. Run those flows on a clean device or emulator without the old app. For manual links, pass the new ID to `adb shell am start`. The new app starts with empty local state, so existing-session flows need a fresh sign-in first. Details: [package identity](../../.eas/README.md#android-package-identity).
+
 ```bash
 npm run maestro:install
 npm run maestro:doctor
@@ -220,7 +222,7 @@ Set `MAESTRO_LAUNCH_MODE=embedded` in `.env.maestro` to make it the local defaul
 | `bash scripts/maestro-test-qa.sh …` | **QA** | Only QA-lane wrapper (sets `MAESTRO_ENV_LANE=qa` + `.env.maestro.qa`, runs the env guard pin) |
 | `maestro:install` / `maestro:doctor` | either | CLI pin + health |
 | `maestro:metro` / `maestro:android:up` | Dev | Local Debug + Metro deep-link loop |
-| `maestro:android:e2e-up` | either | Install embedded e2e/nightly APK (no Metro); check which API the APK baked |
+| `maestro:android:e2e-up` | either | Install embedded e2e/nightly APK (no Metro); check which API the APK baked. Refuses an APK whose package is not the current app ID. Needs `aapt2` on `PATH` or in SDK build-tools (`ANDROID_HOME` / `ANDROID_SDK_ROOT`) |
 | `maestro:test` | Dev | Default workspace (excludes accounts / offline / permissions / ownership / fixture-blocked) |
 | `maestro:test:harness` | Dev | Cold launch (metro deep-link; clears state) |
 | `maestro:test:harness:embedded` / `:smokes:embedded` | Dev | Same with `MAESTRO_LAUNCH_MODE=embedded` |

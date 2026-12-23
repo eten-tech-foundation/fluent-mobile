@@ -3,7 +3,7 @@
 # MAESTRO_PREPARED_PHASE_OK=1 attests the operator verified the prepared Home
 # state (signed in, no active work) before running. Any other value fails.
 # No Sync Now/retry/preferences/accounts/network/auth/recording/download actions.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags: [edges, existing-session, read-only, prepared-phase, fixture-blocked]
 ---
 - assertTrue: ${typeof MAESTRO_PREPARED_PHASE_OK !== 'undefined' && MAESTRO_PREPARED_PHASE_OK === '1'}

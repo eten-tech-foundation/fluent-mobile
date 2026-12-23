@@ -1,5 +1,5 @@
 # Online first-recording auto-claim on disposable CLAIM fixture (#607 / #574).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ownership
   - ownership-claim

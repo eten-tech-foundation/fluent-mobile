@@ -1,6 +1,6 @@
 # Account B (member-without-assignments): Milestones populated, My Work empty.
 # Uses MAESTRO_EMAIL_2 / MAESTRO_PASSWORD_2. Not tagged `smoke` (needs second pair).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - accounts
   - empty-assignments

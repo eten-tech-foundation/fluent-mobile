@@ -19,7 +19,7 @@
 # Forbidden: clearState, login, permission/network toggle, Download tap, record/
 # playback/delete, blind sleep timeouts, Maestro-hook-only restore.
 # In-flow restore12 is happy-path only — EXTERNAL finally (host) still required.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session

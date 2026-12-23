@@ -1,5 +1,5 @@
 # Drafting tabs: Bible / Resources / Record render.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - drafting

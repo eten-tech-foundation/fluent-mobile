@@ -1,7 +1,7 @@
 # Read-only: Home drawer -> Terms of Use -> header back -> Home.
 # Requires an existing logged-in session on an unblocked Home. Uses the
 # terms-of-use-scroll-back header control; never accepts agreements or changes accounts.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - existing-session

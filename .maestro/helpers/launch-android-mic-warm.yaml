@@ -1,5 +1,5 @@
 # Regrant mic and notifications without wiping the signed-in session.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - launchApp:
     clearState: false

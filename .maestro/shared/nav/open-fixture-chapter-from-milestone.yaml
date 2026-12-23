@@ -2,7 +2,7 @@
 # Requires MAESTRO_FIXTURE_MILESTONE_ID + MAESTRO_FIXTURE_CHAPTER_ID (positive ints).
 # scripts/maestro-fixture-guard.cjs owns the project allowlist/denylist and
 # exact chapter pin checks; this helper does not verify fixture linkage.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ordered-readonly
 ---

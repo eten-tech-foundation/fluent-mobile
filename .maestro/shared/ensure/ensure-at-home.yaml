@@ -1,5 +1,5 @@
 # Land on Home tabs from whatever surface the app is on.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: ensure-no-modal.yaml
 - runFlow: ../nav/goto-home.yaml

@@ -54,7 +54,7 @@ const config: ExpoConfig = {
     policy: 'appVersion',
   },
   android: {
-    package: 'com.eten.fluent',
+    package: 'org.etentechfoundation.fluent',
     versionCode: 1,
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',

@@ -4,7 +4,7 @@
 # sign-in that saved the verifier and left the token on the device.
 # Requires scripts/maestro-adb-network.sh offline before this flow (shell wrapper).
 # Tagged offline — excluded from default smoke runs.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - edges

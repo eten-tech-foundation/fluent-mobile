@@ -26,14 +26,14 @@ describe('sanitizeUploadErrorForDisplay', () => {
 
   it('does not treat local File not found as a 404 auth-mask', () => {
     const sanitized = sanitizeUploadErrorForDisplay(
-      'File not found: /data/user/0/com.eten.fluent/files/recordings/rec_abc.m4a',
+      'File not found: /data/user/0/org.etentechfoundation.fluent/files/recordings/rec_abc.m4a',
     );
     expect(sanitized).toBe('File not found');
   });
 
   it('strips Android storage paths from the message', () => {
     const raw =
-      'Local file missing: /data/user/0/com.eten.fluent/files/recordings/rec_abc.m4a';
+      'Local file missing: /data/user/0/org.etentechfoundation.fluent/files/recordings/rec_abc.m4a';
     const sanitized = sanitizeUploadErrorForDisplay(raw);
     expect(sanitized).not.toMatch(/\/data\/user\//);
     expect(sanitized).not.toMatch(/rec_abc\.m4a/);
@@ -42,7 +42,7 @@ describe('sanitizeUploadErrorForDisplay', () => {
 
   it('strips /storage/ paths', () => {
     const sanitized = sanitizeUploadErrorForDisplay(
-      'Failed to read /storage/emulated/0/Android/data/com.eten.fluent/files/take.m4a',
+      'Failed to read /storage/emulated/0/Android/data/org.etentechfoundation.fluent/files/take.m4a',
     );
     expect(sanitized).not.toMatch(/\/storage\//);
   });
@@ -50,7 +50,7 @@ describe('sanitizeUploadErrorForDisplay', () => {
   it('strips file:///data/data and content:// paths from worker-style errors', () => {
     expect(
       sanitizeUploadErrorForDisplay(
-        'Recording file missing: file:///data/data/com.eten.fluent/files/rec.m4a',
+        'Recording file missing: file:///data/data/org.etentechfoundation.fluent/files/rec.m4a',
       ),
     ).toBe('Recording file missing');
     expect(

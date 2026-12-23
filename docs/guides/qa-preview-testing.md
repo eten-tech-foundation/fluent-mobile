@@ -20,7 +20,7 @@ Plain-language guide for QA and reviewers. **No developer tools** — just an An
 
 **Do not use Expo Go** from the Play Store — it will not work.
 
-Nightlies are a **standalone internal APK** for `main` (no over-the-air update). On one phone you can only have one Fluent install — reinstall when switching between nightly and an optional PR preview.
+Nightlies are a **standalone internal APK** for `main` (no over-the-air update). On one phone you can only have one Fluent install, so reinstall when switching between nightly and an optional PR preview. The exception is an old install from before the app ID change: see [Two Fluent icons on your phone?](#two-fluent-icons-on-your-phone)
 
 ---
 
@@ -39,6 +39,17 @@ Nightlies are a **standalone internal APK** for `main` (no over-the-air update).
 9. Sign in with a **QA** account and test (same backend as [qa.app.fluent.bible](https://qa.app.fluent.bible/)).
 
 Scheduled nightlies aim for ~**15:17 America/Los_Angeles** (3:17pm Pacific / ~4:17pm Mountain). GitHub often starts the job **several hours late** (~3–5h); after lag, Slack + install notices usually land late evening Mountain / early India morning. Slack posts in the **same** workflow run as the build or skip (no separate morning job). If nothing new landed on `main`, the nightly may skip a build — wait for the next run that includes your merge.
+
+### Two Fluent icons on your phone?
+
+Fluent has a new Android app ID (`org.etentechfoundation.fluent`, previously `com.eten.fluent`). Your phone treats it as a new app, so the first new nightly installs **next to** the old one and both are called **Fluent**.
+
+1. In the **old** Fluent, sync and check that your recordings have uploaded. They do not move to the new app.
+2. You can keep both apps. To tell them apart, open each one: the new app starts at the sign-in screen with none of your data. If you choose to uninstall the old one, that deletes anything it had not uploaded.
+3. Open the new Fluent and sign in. It starts empty, so download offline content again and allow the microphone when asked.
+4. If a Fluent link asks which app to use, pick the new one.
+
+After that, new nightlies and PR previews replace each other as before.
 
 If the app looks wrong after installing a different APK:
 
