@@ -59,6 +59,10 @@ updates:
       - dependency-name: '@typescript-eslint/*'
         update-types:
           - 'version-update:semver-major'
+      # TypeScript 7 — semver-major only until typescript-eslint peers allow it (#499)
+      - dependency-name: 'typescript'
+        update-types:
+          - 'version-update:semver-major'
       # lucide-react-native v1 — semver-major only (UI smoke ticket)
       - dependency-name: 'lucide-react-native'
         update-types:
