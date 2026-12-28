@@ -1,6 +1,6 @@
 # Multi-account isolation — nightly checklist A–D.
 # Account A = translator shape (MAESTRO_EMAIL). Account B = member-without-assignments (MAESTRO_EMAIL_2).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - multi-account
   - accounts

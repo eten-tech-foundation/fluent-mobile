@@ -1,6 +1,6 @@
 # Legacy fallback: type Metro URL into Dev Client launcher (prefer deep-link).
 # Kept for manual debugging when openLink fails. Emulator: 10.0.2.2 + adb reverse.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - tapOn:
     text: 'Fetch development servers'

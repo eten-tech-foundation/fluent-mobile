@@ -1,5 +1,5 @@
 # On Record tab: fail fast if neither start nor enabled new-take is available (at cap).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow:
     when:

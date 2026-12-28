@@ -1,5 +1,5 @@
 # Mic deny: reach Record without crash.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - permissions

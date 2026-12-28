@@ -1,5 +1,5 @@
 # Legal pages from login footer → back.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - edges

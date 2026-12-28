@@ -22,7 +22,7 @@
 #
 # Complex selector values use an external runScript. Primitive exports avoid
 # the installed engine's undefined inline concat/regex output; guards stay strict.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - record
   - existing-session

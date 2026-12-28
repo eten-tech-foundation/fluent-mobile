@@ -1,6 +1,6 @@
 # Open Projects → disposable fixture project → chapter label → drafting.
 # Env: MAESTRO_FIXTURE_PROJECT_NAME, MAESTRO_FIXTURE_CHAPTER_LABEL
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: goto-home.yaml
 - tapOn:

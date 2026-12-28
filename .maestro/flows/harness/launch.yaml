@@ -1,6 +1,6 @@
 # Cold launch → login screen (harness proof).
 # Metro: deep-links past Dev Client launcher. Embedded: MAESTRO_LAUNCH_MODE=embedded.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - harness
 ---
