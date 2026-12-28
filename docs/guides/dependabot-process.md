@@ -190,21 +190,21 @@ If CI fails on `npm ci` with lockfile errors after several Dependabot merges:
 3. Open a small fix PR; merge after CI passes
 4. Enforce **one merge + rebase** going forward
 
-### Pinned versions (Expo SDK 58 / RN 0.88.1)
+### Pinned versions (Expo SDK 58 / RN 0.88.2)
 
 These are exact pins in `package.json` — Dependabot is configured to avoid most drift, but verify after any manual conflict resolution:
 
 | Package | Pin |
 |---------|-----|
 | `react` | `19.3.0` |
-| `react-native` | `0.88.1` |
+| `react-native` | `0.88.2` |
 | `react-test-renderer` | `19.3.0` |
-| `@react-native/jest-preset` | `0.88.1` |
-| `@react-native/typescript-config` | `0.88.1` |
+| `@react-native/jest-preset` | `0.88.2` |
+| `@react-native/typescript-config` | `0.88.2` |
 
-`@react-native/jest-preset` and `@react-native/typescript-config` must move with `react-native` — RN peers the jest preset at the exact patch, so a lone `react-native` bump fails `npm install` with `ERESOLVE`.
+`@react-native/jest-preset` and `@react-native/typescript-config` must move with `react-native`. `jest-expo` peers on the jest preset (`^0.88.2` for `jest-expo` 58.0.17), so bumping `jest-expo` without the preset can fail `npm install` with `ERESOLVE`.
 
-Use the [RN upgrade helper](https://react-native-community.github.io/upgrade-helper/?from=0.88.1&to=0.88.1) when aligning versions during an RN upgrade ticket.
+Use the [RN upgrade helper](https://react-native-community.github.io/upgrade-helper/?from=0.88.2&to=0.88.2) when aligning versions during an RN upgrade ticket.
 
 ## Automating (any agent)
 
