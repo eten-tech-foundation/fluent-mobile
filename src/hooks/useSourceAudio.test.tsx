@@ -1135,6 +1135,122 @@ describe('useSourceAudio', () => {
     expect(onPlayingVerseChange).toHaveBeenLastCalledWith(5);
   });
 
+  it('keeps an explicit row start when ordinary play() supersedes it during load', async () => {
+    const uri = 'https://cdn.example/ch.mp3';
+    fetchChapterSourceAudio.mockResolvedValue({
+      provider: 'aquifer',
+      bible: { name: 'BSB', abbreviation: 'BSB' },
+      bookCode: 'MRK',
+      chapter: 1,
+      items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+      verseTimestamps: [
+        { verse: 1, startSeconds: 0 },
+        { verse: 2, startSeconds: 4 },
+      ],
+    });
+    let resolveLoad!: () => void;
+    mockPlaybackLoad.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveLoad = resolve;
+        }),
+    );
+    mockPlaybackResume.mockImplementation(async (ms?: number) => {
+      playbackState.positionMs = ms ?? 0;
+    });
+
+    const { result } = await renderHook(() => useSourceAudio(baseArgs()));
+    await waitFor(() => expect(result.current.loadState).toBe('ready'));
+
+    let explicit!: Promise<void>;
+    let ordinary!: Promise<void>;
+    await act(async () => {
+      explicit = result.current.play(4000);
+    });
+    await waitFor(() => expect(mockPlaybackLoad).toHaveBeenCalledTimes(1));
+    expect(result.current.isLoadingAudio).toBe(true);
+    await act(async () => {
+      ordinary = result.current.play();
+    });
+    expect(mockPlaybackResume).not.toHaveBeenCalled();
+    expect(result.current.isLoadingAudio).toBe(true);
+
+    await act(async () => {
+      resolveLoad();
+      await Promise.all([explicit, ordinary]);
+    });
+
+    expect(mockPlaybackLoad).toHaveBeenCalledTimes(1);
+    expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+    expect(mockPlaybackResume).toHaveBeenCalledWith(4000, uri);
+    expect(mockPlaybackPlay).not.toHaveBeenCalled();
+    expect(result.current.status).toBe('playing');
+    expect(result.current.isLoadingAudio).toBe(false);
+    expect(onPlayingVerseChange).toHaveBeenLastCalledWith(2);
+  });
+
+  it('keeps an explicit row start when ordinary play() supersedes it while paused, and never reads as loading while playing', async () => {
+    const uri = 'https://cdn.example/ch.mp3';
+    fetchChapterSourceAudio.mockResolvedValue({
+      provider: 'aquifer',
+      bible: { name: 'BSB', abbreviation: 'BSB' },
+      bookCode: 'MRK',
+      chapter: 1,
+      items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+      verseTimestamps: [
+        { verse: 1, startSeconds: 0 },
+        { verse: 2, startSeconds: 4 },
+      ],
+    });
+    mockPlaybackResume.mockImplementation(async (ms?: number) => {
+      playbackState.positionMs = ms ?? 0;
+    });
+
+    const { result } = await renderHook(() => useSourceAudio(baseArgs()));
+    await waitFor(() => expect(result.current.loadState).toBe('ready'));
+    await act(async () => {
+      await result.current.play();
+    });
+    await act(async () => {
+      await result.current.pause();
+    });
+    expect(result.current.status).toBe('paused');
+    mockPlaybackResume.mockClear();
+    onPlayingVerseChange.mockClear();
+
+    await act(async () => {
+      const explicit = result.current.play(4000);
+      await Promise.all([explicit, result.current.play()]);
+    });
+
+    expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+    expect(mockPlaybackResume).toHaveBeenCalledWith(4000, uri);
+    expect(mockPlaybackPlay).not.toHaveBeenCalled();
+    expect(result.current.status).toBe('playing');
+    expect(result.current.isLoadingAudio).toBe(false);
+    // The poll would correct a wrong verse, so check none was reported.
+    expect(onPlayingVerseChange).not.toHaveBeenCalledWith(1);
+    expect(onPlayingVerseChange).toHaveBeenLastCalledWith(2);
+
+    // A row tap while playing must not disable Pause.
+    let release!: () => void;
+    mockPlaybackResume.mockReturnValueOnce(
+      new Promise<void>(resolve => {
+        release = resolve;
+      }),
+    );
+    let tapped!: Promise<void>;
+    await act(async () => {
+      tapped = result.current.play(0);
+    });
+    expect(mockPlaybackResume).toHaveBeenLastCalledWith(0, uri);
+    expect(result.current.isLoadingAudio).toBe(false);
+    await act(async () => {
+      release();
+      await tapped;
+    });
+  });
+
   describe('changing verse while play() is still loading', () => {
     const uri = 'https://cdn.example/ch.mp3';
 
@@ -1290,7 +1406,10 @@ describe('useSourceAudio', () => {
     const { result } = await renderHook(() => useSourceAudio(baseArgs()));
     await waitFor(() => expect(result.current.loadState).toBe('ready'));
 
-    const starting = result.current.play(0);
+    let starting!: Promise<void>;
+    await act(async () => {
+      starting = result.current.play(0);
+    });
     await waitFor(() =>
       expect(mockPlaybackResume).toHaveBeenCalledWith(0, uri),
     );
@@ -1371,7 +1490,10 @@ describe('useSourceAudio', () => {
     const { result } = await renderHook(() => useSourceAudio(baseArgs()));
     await waitFor(() => expect(result.current.loadState).toBe('ready'));
 
-    const starting = result.current.play(0);
+    let starting!: Promise<void>;
+    await act(async () => {
+      starting = result.current.play(0);
+    });
     await waitFor(() => expect(player.replace).toHaveBeenCalledTimes(1));
     const scrubbing = result.current.seek(4500);
     expect(player.seekTo).not.toHaveBeenCalled();

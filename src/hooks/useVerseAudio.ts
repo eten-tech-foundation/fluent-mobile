@@ -1064,24 +1064,36 @@ export function useVerseAudio({
   const pausedForLeaveRef = useRef<object | null>(null);
   // The Resume in flight, from the press until native settles. The reducer
   // still reads `paused` meanwhile, so Close needs this to know the mic is
-  // about to go live (#884).
-  const resumeInFlightRef = useRef<Promise<void> | null>(null);
+  // about to go live (#884). Keyed to its take, so an abandoned take's Resume
+  // can't stand in for its replacement's.
+  const resumeInFlightRef = useRef<{
+    token: object | null;
+    run: Promise<void>;
+  } | null>(null);
   const isResumePending = useCallback(
-    () => resumeInFlightRef.current !== null,
+    () =>
+      resumeInFlightRef.current !== null &&
+      resumeInFlightRef.current.token === capturePersistRef.current,
     [],
   );
-  const trackResume = useCallback((action: () => Promise<void>) => {
-    const run: Promise<void> = action().finally(() => {
-      if (resumeInFlightRef.current === run) resumeInFlightRef.current = null;
-    });
-    resumeInFlightRef.current = run;
-    return run;
-  }, []);
+  const trackResume = useCallback(
+    (token: object | null, action: () => Promise<void>) => {
+      const run: Promise<void> = action().finally(() => {
+        if (resumeInFlightRef.current === entry) {
+          resumeInFlightRef.current = null;
+        }
+      });
+      const entry = { token, run };
+      resumeInFlightRef.current = entry;
+      return run;
+    },
+    [],
+  );
   const pauseForLeave = useCallback(
     async (token: object) => {
       const resuming = resumeInFlightRef.current;
-      if (resuming !== null) {
-        await resuming;
+      if (resuming !== null && resuming.token === token) {
+        await resuming.run;
         if (capturePersistRef.current !== token || isStopPending()) {
           return false;
         }
@@ -1122,7 +1134,7 @@ export function useVerseAudio({
       )
         return;
       setErrorMessage(null);
-      await trackResume(async () => {
+      await trackResume(token, async () => {
         try {
           // Never use the generic recovery path, which can start a new segment.
           await recording.resume();
@@ -1152,11 +1164,14 @@ export function useVerseAudio({
   };
 
   const resume = useCallback((): Promise<void> => {
-    if (resumeInFlightRef.current !== null) return resumeInFlightRef.current;
+    // Set for every paused take, recovered ones included.
+    const token = capturePersistRef.current;
+    const resuming = resumeInFlightRef.current;
+    if (resuming !== null && resuming.token === token) return resuming.run;
     pausedForLeaveRef.current = null;
     const recovering = recording.status === 'idle';
     setErrorMessage(null);
-    return trackResume(async () => {
+    return trackResume(token, async () => {
       try {
         if (recovering) {
           // Recovered-paused: no native recorder yet, so start a new segment.
@@ -1164,8 +1179,11 @@ export function useVerseAudio({
         } else {
           await recording.resume();
         }
+        // The take was stopped, discarded or replaced meanwhile.
+        if (capturePersistRef.current !== token) return;
         dispatch({ type: 'RESUME' });
       } catch (error) {
+        if (capturePersistRef.current !== token) return;
         const message =
           error instanceof Error ? error.message : 'resume failed';
         setErrorMessage(message);

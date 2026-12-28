@@ -1923,6 +1923,110 @@ describe('useVerseAudio', () => {
       },
     );
 
+    it('resumes a replacement take while the old take Resume is still pending', async () => {
+      const { result, token } = await recordLive();
+      await act(async () => {
+        expect(await result.current.pauseForLeave(token)).toBe(true);
+      });
+      let releaseOld!: () => void;
+      const oldGate = new Promise<void>(resolve => {
+        releaseOld = resolve;
+      });
+      let releaseNew!: () => void;
+      const newGate = new Promise<void>(resolve => {
+        releaseNew = resolve;
+      });
+      mockRecordingResume.mockImplementationOnce(() => oldGate);
+
+      let resumingOld!: Promise<void>;
+      await act(async () => {
+        resumingOld = result.current.resumeForLeave(token);
+      });
+      expect(mockRecordingResume).toHaveBeenCalledTimes(1);
+
+      await act(async () => result.current.discardCapture());
+      await act(async () => result.current.start());
+      const newToken = result.current.getCaptureToken()!;
+      expect(newToken).not.toBe(token);
+      // Doesn't wait on the old take's Resume, which is still pending.
+      await act(async () => {
+        expect(await result.current.pauseForLeave(newToken)).toBe(true);
+      });
+      expect(result.current.state).toBe('paused');
+      expect(result.current.isResumePending()).toBe(false);
+
+      mockRecordingResume.mockImplementation(async () => {
+        await newGate;
+        mockRecordingState.status = 'recording';
+      });
+      let resumingNew!: Promise<void>;
+      await act(async () => {
+        resumingNew = result.current.resume();
+      });
+      expect(mockRecordingResume).toHaveBeenCalledTimes(2);
+
+      // The old Resume settling must not clear the new take's entry.
+      await act(async () => {
+        releaseOld();
+        await resumingOld;
+      });
+      expect(result.current.isResumePending()).toBe(true);
+
+      mockRecordingPause.mockClear();
+      let leaving!: Promise<boolean>;
+      await act(async () => {
+        leaving = result.current.pauseForLeave(newToken);
+      });
+      expect(mockRecordingPause).not.toHaveBeenCalled();
+      await act(async () => {
+        releaseNew();
+        await resumingNew;
+        expect(await leaving).toBe(true);
+      });
+      expect(mockRecordingPause).toHaveBeenCalledTimes(1);
+      expect(result.current.isResumePending()).toBe(false);
+      expect(result.current.state).toBe('paused');
+
+      await act(async () => result.current.resumeForLeave(newToken));
+      expect(mockRecordingState.status).toBe('recording');
+      expect(result.current.state).toBe('recording');
+    });
+
+    it.each(['resolves', 'rejects'] as const)(
+      'leaves a paused replacement alone when the old take manual Resume %s',
+      async outcome => {
+        const { result, token } = await recordLive();
+        await act(async () => result.current.pause());
+        let settleOld!: () => void;
+        mockRecordingResume.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              settleOld =
+                outcome === 'resolves'
+                  ? resolve
+                  : () => reject(new Error('mic busy'));
+            }),
+        );
+        let resumingOld!: Promise<void>;
+        await act(async () => {
+          resumingOld = result.current.resume();
+        });
+
+        await act(async () => result.current.discardCapture());
+        await act(async () => result.current.start());
+        await act(async () => result.current.pause());
+        expect(result.current.getCaptureToken()).not.toBe(token);
+        expect(result.current.state).toBe('paused');
+
+        await act(async () => {
+          settleOld();
+          await resumingOld;
+        });
+        expect(result.current.state).toBe('paused');
+        expect(result.current.errorMessage).toBeNull();
+      },
+    );
+
     it('lets Close prompt when the pending Resume fails', async () => {
       const { result, token } = await recordLive();
       await act(async () => {
