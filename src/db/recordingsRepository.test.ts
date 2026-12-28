@@ -418,6 +418,11 @@ async function mockExecute(
     };
   }
 
+  // No chapter_assignments here; takeReadOnly.realSqlite.test.ts covers #887.
+  if (normalized.startsWith('SELECT assigned.status AS chapter_status')) {
+    return { rows: [] };
+  }
+
   if (normalized.startsWith('INSERT OR REPLACE INTO recording_deletions')) {
     // Mock has no chapter_assignments, so only a capture unit resolves.
     const [id, bibleTextId, serverTakeId, recordedBy, createdAt, unit] =

@@ -264,6 +264,10 @@ export const RECORD_FOREIGN_PAUSED_TAKE =
 export const RECORD_SETUP_FAILED_TITLE = "Couldn't start recording";
 export const RECORD_SETUP_FAILED_MESSAGE =
   'Something went wrong getting ready to record. Try Record again.';
+/** A delete refused after its undo ran out, e.g. a sync moved the chapter (#887). */
+export const TAKE_DELETE_REFUSED_TITLE = 'Take not deleted';
+export const TAKE_DELETE_REFUSED_MESSAGE =
+  "This take can't be deleted anymore. Its chapter may have moved to the next status.";
 
 /** Next passage Resources (#912). */
 export const PASSAGE_RESOURCES_TITLE = 'Resources';

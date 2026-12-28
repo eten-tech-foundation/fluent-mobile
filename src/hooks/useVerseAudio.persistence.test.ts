@@ -55,6 +55,8 @@ describe('defaultPersistTake file-to-repository handoff', () => {
     startVerse: 2,
     endChapter: 1,
     endVerse: 4,
+    recordedStatus: 'peer_check',
+    recordedChapterStatuses: { 1: 'peer_check', 2: 'draft' },
     tempUri: source,
     tempUris: [source],
     durationMs: 1500,
@@ -100,6 +102,8 @@ describe('defaultPersistTake file-to-repository handoff', () => {
       startVerse: 2,
       endChapter: 1,
       endVerse: 4,
+      recordedStatus: 'peer_check',
+      recordedChapterStatuses: { 1: 'peer_check', 2: 'draft' },
     });
     expect(input.localFilePath).not.toBe(source);
     await expect(

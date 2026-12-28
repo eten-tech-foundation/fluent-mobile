@@ -4,6 +4,7 @@ import {
   addRecordingTake,
   findOfficialAtOtherAnchor,
   getAllTakesForVerse,
+  getCoveredChapterStatuses,
   getRecordingById,
   getTakesForVerse,
   selectRecordingTake,
@@ -90,6 +91,10 @@ export type CapturePersistSnapshot = {
   startVerse: number;
   endChapter: number;
   endVerse: number;
+  /** Chapter status at capture; the take is read-only once it moves (#887). */
+  recordedStatus?: string | null;
+  /** Each covered chapter's status then, by number, for a take across chapters. */
+  recordedChapterStatuses?: Record<string, string>;
 };
 
 export type PersistTakeArgs = CapturePersistSnapshot & {
@@ -113,7 +118,8 @@ export type VerseAudioPersistDeps = {
   loadAllTakes?: (bibleTextId: number) => Promise<RecordingWithOwner[]>;
   checkMultipleRecorders?: (bibleTextId: number) => Promise<boolean>;
   countTakesAtView?: (view: VerseViewRef) => Promise<number>;
-  deleteTake?: (id: string) => Promise<void>;
+  /** Resolves false when the delete was refused and the take is still there. */
+  deleteTake?: (id: string) => Promise<boolean | void>;
   selectTake?: (id: string) => Promise<void>;
   /** Re-choosing a selected take whose upload failed (#886). */
   reassertTake?: (id: string) => Promise<boolean>;
@@ -133,6 +139,8 @@ export type UseVerseAudioArgs = {
   chapterAssignmentId?: number | null;
   /** Project unit for this chapter assignment — persisted on each take (#613). */
   projectUnitId?: number | null;
+  /** The chapter's current status, stored on each take at capture (#887). */
+  chapterStatus?: string | null;
   userId?: number | null;
   /** When set, first recording on an unassigned chapter triggers claim (#268/#270). */
   chapterClaim?: ChapterClaimContext | null;
@@ -229,6 +237,8 @@ export async function defaultPersistTake(
     startVerse: args.startVerse,
     endChapter: args.endChapter,
     endVerse: args.endVerse,
+    recordedStatus: args.recordedStatus,
+    recordedChapterStatuses: args.recordedChapterStatuses,
   });
   await deleteTakeIntermediates(tempUris, finalDest, [scratchAac, scratchM4a]);
   return { id, localFilePath: finalDest };
@@ -265,7 +275,38 @@ function toMarkerCapture(snapshot: CapturePersistSnapshot): PausedTakeCapture {
     startVerse: snapshot.startVerse,
     endChapter: snapshot.endChapter,
     endVerse: snapshot.endVerse,
+    recordedStatus: snapshot.recordedStatus,
+    recordedChapterStatuses: snapshot.recordedChapterStatuses,
   };
+}
+
+/**
+ * Each covered chapter's status as a capture starts, for a unit that crosses
+ * chapters (#887); undefined for one chapter, where `chapterStatus` is enough.
+ * A failed read must not stop the recording: the other chapters stay unknown.
+ */
+async function chapterStatusesAtCapture(
+  unit: RecordingUnitCapture | null,
+  projectUnitId: number | null,
+  chapterNumber: number | undefined,
+  chapterStatus: string | null | undefined,
+): Promise<Record<string, string> | undefined> {
+  if (unit === null || unit.startChapter === unit.endChapter) return undefined;
+  let statuses: Record<string, string> = {};
+  try {
+    statuses = await getCoveredChapterStatuses({
+      bibleTextId: unit.anchorBibleTextId,
+      startChapter: unit.startChapter,
+      endChapter: unit.endChapter,
+      projectUnitId,
+    });
+  } catch (error) {
+    log.warn('Failed to read covered chapter statuses', { error });
+  }
+  if (chapterNumber !== undefined && chapterStatus) {
+    statuses = { ...statuses, [chapterNumber]: chapterStatus };
+  }
+  return statuses;
 }
 
 function defaultReassertTake(id: string): Promise<boolean> {
@@ -283,6 +324,7 @@ export function useVerseAudio({
   bibleTextId,
   chapterAssignmentId = null,
   projectUnitId = null,
+  chapterStatus,
   userId = null,
   chapterClaim = null,
   onChapterClaimed,
@@ -909,6 +951,12 @@ export function useVerseAudio({
       ) {
         return;
       }
+      const recordedChapterStatuses = await chapterStatusesAtCapture(
+        recordingUnit,
+        projectUnitId,
+        chapterNumber,
+        chapterStatus,
+      );
       // Stop review playback first so re-record from `playing` can transition
       // and so audio mode is free for the mic (see createRecordingEngine).
       try {
@@ -935,6 +983,8 @@ export function useVerseAudio({
         startVerse: recordingUnit?.startVerse ?? verseNumber ?? 0,
         endChapter: recordingUnit?.endChapter ?? chapterNumber ?? 0,
         endVerse: recordingUnit?.endVerse ?? verseNumber ?? 0,
+        recordedStatus: chapterStatus,
+        recordedChapterStatuses,
       };
       log.debug('starting capture', {
         draftingUnit,
@@ -957,6 +1007,7 @@ export function useVerseAudio({
     bibleTextId,
     canRecordNewTake,
     chapterNumber,
+    chapterStatus,
     clearStitchQueue,
     countTakesAtView,
     draftingUnit,
@@ -1747,8 +1798,14 @@ export function useVerseAudio({
     syncStitchBase,
   ]);
 
+  /**
+   * Resolves false when the delete was refused and the take is still there, so
+   * the caller can say so (#887). Undefined when it failed, which is reported
+   * here as an audio error.
+   */
   const deleteTake = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean | undefined> => {
+      let deleted: boolean | undefined;
       // Bound to the query this callback was built for, not the current one: a
       // retained callback (a confirmation can outlive the verse) would
       // otherwise read the new key while still using the old verse's loader.
@@ -1771,9 +1828,10 @@ export function useVerseAudio({
           setPlayingTakeId(null);
           setLoadedTakeId(null);
         }
-        await deleteTakeFn(id);
-        notifyPendingUploads();
-        if (target?.localFilePath) {
+        // A refused delete (#887) keeps its row, so its audio must stay too.
+        deleted = (await deleteTakeFn(id)) !== false;
+        if (deleted) notifyPendingUploads();
+        if (deleted && target?.localFilePath) {
           await deleteFile(target.localFilePath).catch(() => {
             // best-effort — DB row is already gone, don't block the UI on a stray file
           });
@@ -1782,7 +1840,7 @@ export function useVerseAudio({
         // The query changed or was re-activated while this ran: the active
         // query loads its own rows, so these must not replace them or mark that
         // list loaded. The delete itself is already done.
-        if (!isCurrent()) return;
+        if (!isCurrent()) return deleted;
         setTakes(rows);
         // Ready only once this key's own load, paused-take check included, has
         // settled; while that is still running it marks the list ready itself.
@@ -1794,7 +1852,7 @@ export function useVerseAudio({
         if (bibleTextId !== null) {
           await refreshAllTakes(bibleTextId);
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return deleted;
         // Another take still playing keeps playing; REHYDRATE would drop
         // the state to recorded under it.
         if (!(state === 'playing' && loadedTakeId !== id)) {
@@ -1818,13 +1876,14 @@ export function useVerseAudio({
           log.warn('deleteTake failed for a verse that is no longer active', {
             message: error instanceof Error ? error.message : String(error),
           });
-          return;
+          return deleted;
         }
         const message =
           error instanceof Error ? error.message : 'delete failed';
         setErrorMessage(message);
         dispatch({ type: 'ERROR', message });
       }
+      return deleted;
     },
     [
       bibleTextId,

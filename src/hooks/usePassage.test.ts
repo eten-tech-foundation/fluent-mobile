@@ -15,7 +15,10 @@ import {
   getSelectedTakeCoverages,
   hasPendingStageAdvance,
 } from '../db/queries';
-import { getTakesForVerse } from '../db/recordingsRepository';
+import {
+  getReadOnlyTakeIds,
+  getTakesForVerse,
+} from '../db/recordingsRepository';
 import { getProjectPericopeSetId } from '../db/repository';
 import { ensureSourceLanguageIso, syncBibleTexts } from '../services/sync';
 import { emitSyncComplete } from '../services/syncEvents';
@@ -38,6 +41,7 @@ jest.mock('../db/queries', () => ({
 }));
 
 jest.mock('../db/recordingsRepository', () => ({
+  getReadOnlyTakeIds: jest.fn(async () => ['a']),
   getTakesForVerse: jest.fn(),
 }));
 
@@ -209,7 +213,9 @@ describe('usePassage', () => {
           recordedAt: '2026-10-20T10:00:00Z',
         },
       ],
+      readOnlyTakeIds: ['a'],
     });
+    expect(getReadOnlyTakeIds).toHaveBeenCalledWith(1, 41, 3, 42);
     expect(mockPericope).toHaveBeenCalledWith(
       41,
       14,

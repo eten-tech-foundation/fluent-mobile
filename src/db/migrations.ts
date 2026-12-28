@@ -23,7 +23,7 @@ export type Migration = {
   up: (db: SqlExecutor) => Promise<void>;
 };
 
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 26;
 
 export async function getUserVersion(db: SqlExecutor): Promise<number> {
   const result = await db.execute('PRAGMA user_version');
@@ -764,7 +764,58 @@ export const migrations: Migration[] = [
       await db.execute(RECORDING_UPLOAD_INTENT_TRIGGER_SQL);
     },
   },
+  {
+    version: 26,
+    name: 'recordings_recorded_status',
+    up: addRecordingsRecordedStatus,
+  },
 ];
+
+/**
+ * Store the chapter stage each take was recorded under (#887). Takes already
+ * on the phone get one only where who may record at each stage settles it:
+ * - the chapter is still in Draft;
+ * - at Peer Check, the take is the checker's (or, with none assigned, not the
+ *   drafter's).
+ * The rest stay NULL, which is read-only once the chapter is past Draft. That
+ * includes every take at Community Review or later: with no checker assigned,
+ * anyone but the drafter could record at Peer Check, so who recorded a take
+ * doesn't say which of the two stages it came from.
+ *
+ * The status is the take's first chapter's. `recorded_chapter_statuses` stays
+ * NULL, so other chapters an existing take covers count as unknown.
+ */
+async function addRecordingsRecordedStatus(db: SqlExecutor): Promise<void> {
+  await addColumnIfMissing(db, 'recordings', 'recorded_status', 'TEXT');
+  await addColumnIfMissing(
+    db,
+    'recordings',
+    'recorded_chapter_statuses',
+    'TEXT',
+  );
+  await db.execute(
+    `UPDATE recordings
+     SET recorded_status = (
+       SELECT CASE
+         WHEN LOWER(TRIM(ca.status)) IN ('', 'not_started', 'draft')
+           THEN 'draft'
+         WHEN LOWER(TRIM(ca.status)) = 'peer_check'
+           AND recordings.recorded_by_user_id <> ca.assigned_user_id
+           AND recordings.recorded_by_user_id =
+             COALESCE(ca.peer_checker_id, recordings.recorded_by_user_id)
+           THEN 'peer_check'
+       END
+       FROM bible_texts bt
+       JOIN chapter_assignments ca
+         ON ca.bible_id = bt.bible_id
+        AND ca.book_id = bt.book_id
+        AND ca.chapter_number = bt.chapter_number
+       WHERE bt.id = recordings.bible_text_id
+         AND ca.project_unit_id = recordings.project_unit_id
+     )
+     WHERE recorded_status IS NULL`,
+  );
+}
 
 /**
  * Persist the project unit a take was recorded in so upload does not pick the

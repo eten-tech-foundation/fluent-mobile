@@ -6,7 +6,10 @@ import {
   getSelectedTakeCoverages,
   hasPendingStageAdvance,
 } from '../db/queries';
-import { getTakesForVerse } from '../db/recordingsRepository';
+import {
+  getReadOnlyTakeIds,
+  getTakesForVerse,
+} from '../db/recordingsRepository';
 import { getProjectPericopeSetId } from '../db/repository';
 import type { DraftingUnit } from '../services/draftingUnitPreference';
 import type { BibleUnitVerse } from '../utils/bibleTabUnits';
@@ -52,6 +55,8 @@ export type PassageReady = {
   recordedStatus: BibleUnitRecordedStatus;
   /** Takes of the whole passage, oldest first. Verse takes aren't listed. */
   takes: PassageTake[];
+  /** My takes in this book whose chapter moved on, so can't be deleted (#887). */
+  readOnlyTakeIds: string[];
   /** The chapter it's recorded under, for the shared record session. */
   assignment: Assignment;
   /** Verses in that chapter, so recording knows when the text is in. */
@@ -210,6 +215,12 @@ async function loadFound(
     downloaded,
     recordedStatus: unitRecordedStatus(unitVerses, coverages),
     takes,
+    readOnlyTakeIds: await getReadOnlyTakeIds(
+      bibleId,
+      bookId,
+      projectUnitId,
+      ownerUserId,
+    ),
     assignment,
     chapterVerseCount: texts.filter(t => t.chapterNumber === chapterNumber)
       .length,

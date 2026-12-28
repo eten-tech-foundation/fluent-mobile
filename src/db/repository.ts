@@ -2146,6 +2146,7 @@ export {
   getLatestRecordingForVerse,
   getTakesForVerse,
   getAllTakesForVerse,
+  getCoveredChapterStatuses,
   verseHasMultipleRecorders,
   deleteRecordingTake,
   selectRecordingTake,

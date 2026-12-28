@@ -4,7 +4,10 @@ import { emitUploadSessionEvent } from '../services/syncEvents';
 import { emitRecordingDataChanged } from '../services/recordingDataEvents';
 import { useVerseAudio } from './useVerseAudio';
 import type { Recording } from '../types/db/types';
-import { verseHasMultipleRecorders } from '../db/repository';
+import {
+  getCoveredChapterStatuses,
+  verseHasMultipleRecorders,
+} from '../db/repository';
 
 const mockRecordingStart = jest.fn();
 const mockRecordingStop = jest.fn();
@@ -131,6 +134,7 @@ jest.mock('../db/repository', () => ({
   deleteRecordingTake: jest.fn(),
   getTakesForVerse: jest.fn(),
   getAllTakesForVerse: jest.fn().mockResolvedValue([]),
+  getCoveredChapterStatuses: jest.fn(),
   verseHasMultipleRecorders: jest.fn().mockResolvedValue(false),
   selectRecordingTake: jest.fn(),
   findOfficialAtOtherAnchor: jest.fn().mockResolvedValue(null),
@@ -806,6 +810,125 @@ describe('useVerseAudio', () => {
     expect(mockNotifyPendingUploads).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the audio file of a take whose delete was refused (#887)', async () => {
+    const take = makeTake();
+    loadTakes.mockResolvedValue([take]);
+    deleteTake.mockResolvedValue(false);
+    const { result } = await renderHook(() => useVerseAudio(verseAudioArgs()));
+    await waitFor(() => expect(result.current.takes).toEqual([take]));
+
+    let deleted: boolean | undefined;
+    await act(async () => {
+      deleted = await result.current.deleteTake('rec_1');
+    });
+
+    expect(deleted).toBe(false);
+    expect(deleteTake).toHaveBeenCalledWith('rec_1');
+    expect(mockDeleteFile).not.toHaveBeenCalled();
+    expect(mockNotifyPendingUploads).not.toHaveBeenCalled();
+    expect(result.current.takes).toEqual([take]);
+  });
+
+  it('stores the chapter status from when the capture started (#887)', async () => {
+    const { result, rerender } = await renderHook(
+      ({ chapterStatus }: { chapterStatus: string }) =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          chapterAssignmentId: 7,
+          chapterNumber: 1,
+          verseNumber: 3,
+          chapterStatus,
+        }),
+      { initialProps: { chapterStatus: 'draft' } },
+    );
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    await act(async () => {
+      await result.current.start();
+    });
+
+    // The chapter moves on while the take is still being recorded.
+    await rerender({ chapterStatus: 'peer_check' });
+    await act(async () => {
+      await result.current.pause();
+    });
+    expect(mockUpsertPausedTake).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capture: expect.objectContaining({ recordedStatus: 'draft' }),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+    expect(persistTake).toHaveBeenCalledWith(
+      expect.objectContaining({ recordedStatus: 'draft' }),
+    );
+  });
+
+  it.each<[string, () => Promise<Record<string, string>>]>([
+    ['stores', async () => ({ 1: 'draft', 2: 'peer_check' })],
+    [
+      'still records, with only its own chapter, when it cannot read',
+      async () => {
+        throw new Error('db down');
+      },
+    ],
+  ])(
+    '%s each covered chapter status for a passage across chapters (#887)',
+    async (_name, read) => {
+      jest.mocked(getCoveredChapterStatuses).mockImplementation(read);
+      const args = {
+        ...verseAudioArgs(),
+        chapterAssignmentId: 7,
+        projectUnitId: 580,
+        chapterNumber: 2,
+        verseNumber: 1,
+        chapterStatus: 'peer_check',
+        draftingUnit: 'pericope' as const,
+        countTakesAtView: jest.fn().mockResolvedValue(0),
+        recordingUnit: {
+          granularity: 'pericope' as const,
+          startChapter: 1,
+          startVerse: 30,
+          endChapter: 2,
+          endVerse: 3,
+          anchorBibleTextId: 41,
+          coveredViews: [{ bibleTextId: 42, chapterNumber: 2, verseNumber: 1 }],
+        },
+      };
+      const { result } = await renderHook(() => useVerseAudio(args));
+      await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+      await act(async () => {
+        await result.current.start();
+      });
+      expect(getCoveredChapterStatuses).toHaveBeenCalledWith({
+        bibleTextId: 41,
+        startChapter: 1,
+        endChapter: 2,
+        projectUnitId: 580,
+      });
+
+      const recordedChapterStatuses = {
+        ...(await read().catch(() => ({}))),
+        2: 'peer_check',
+      };
+      await act(async () => {
+        await result.current.pause();
+      });
+      expect(mockUpsertPausedTake).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          capture: expect.objectContaining({ recordedChapterStatuses }),
+        }),
+      );
+      await act(async () => {
+        await result.current.stop();
+      });
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedChapterStatuses }),
+      );
+    },
+  );
+
   it('writes a paused-take marker, with its account, when recording is paused', async () => {
     const { result } = await renderHook(() =>
       useVerseAudio({
@@ -1263,7 +1386,7 @@ describe('useVerseAudio', () => {
     );
     await waitFor(() => expect(result.current.takesLoaded).toBe(true));
 
-    let deleting!: Promise<void>;
+    let deleting!: Promise<boolean | void>;
     await act(async () => {
       deleting = result.current.deleteTake('rec_a');
     });
@@ -1339,7 +1462,7 @@ describe('useVerseAudio', () => {
             releaseOldAllTakes = resolve;
           }),
       );
-      let deleting!: Promise<void>;
+      let deleting!: Promise<boolean | void>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });
@@ -1377,7 +1500,7 @@ describe('useVerseAudio', () => {
       );
       await waitFor(() => expect(result.current.takesLoaded).toBe(true));
 
-      let deleting!: Promise<void>;
+      let deleting!: Promise<boolean | void>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });
@@ -1473,7 +1596,7 @@ describe('useVerseAudio', () => {
             releaseRefresh = resolve;
           }),
       );
-      let deleting!: Promise<void>;
+      let deleting!: Promise<boolean | void>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });

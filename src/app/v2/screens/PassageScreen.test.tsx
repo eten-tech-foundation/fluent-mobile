@@ -359,6 +359,11 @@ jest.mock('../../../db/queries', () => ({
   hasPendingStageAdvance: async () => false,
 }));
 
+jest.mock('../../../db/recordingsRepository', () => ({
+  ...jest.requireActual('../../../db/recordingsRepository'),
+  getReadOnlyTakeIds: async () => [],
+}));
+
 jest.mock('../../../navigation/AuthSessionProvider', () => ({
   useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
@@ -531,6 +536,7 @@ const ready: Extract<Passage, { status: 'ready' }> = {
     sourceLanguageCode: 'tel',
   } as Extract<Passage, { status: 'ready' }>['assignment'],
   chapterVerseCount: 72,
+  readOnlyTakeIds: [],
   waitingToSend: false,
   takes: [
     {

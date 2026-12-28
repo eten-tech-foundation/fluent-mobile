@@ -30,6 +30,8 @@ import {
   RECORD_VERSE_BY_VERSE,
   recordedOnTheirOwn,
   pickOverVersesTitle,
+  TAKE_DELETE_REFUSED_MESSAGE,
+  TAKE_DELETE_REFUSED_TITLE,
 } from '../../../../constants/messages';
 import { MAX_RECORDING_TAKES } from '../../../../constants/recordingTakes';
 import { chapterHasUnuploadableSelectedTakes } from '../../../../db/queries';
@@ -278,13 +280,21 @@ export function useRecorder({
   // the rest, including handing off the selection. The wave stays until that
   // commit finishes, so Undo still has it.
   const deletion = usePendingDelete(async id => {
-    await verseAudio.deleteTake(id);
-    setLevelsByTake(prev => {
-      if (!prev.has(id)) return prev;
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
-    });
+    const deleted = await verseAudio.deleteTake(id);
+    if (deleted === false) {
+      // Refused (#887): the take comes back, after it was announced as deleted.
+      Alert.alert(TAKE_DELETE_REFUSED_TITLE, TAKE_DELETE_REFUSED_MESSAGE);
+      AccessibilityInfo.announceForAccessibility(
+        `${TAKE_DELETE_REFUSED_TITLE}. ${TAKE_DELETE_REFUSED_MESSAGE}`,
+      );
+    } else {
+      setLevelsByTake(prev => {
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
+    }
     // The hero's takes line falls back to the loaded passage once none are left.
     onReload();
   });
@@ -496,6 +506,7 @@ export function useRecorder({
       // While the verses are the draft, no passage take is picked.
       selected: !verseDraft && t.id === pickedTake?.id,
       deleted: t.id === pendingId,
+      readOnly: passage.readOnlyTakeIds.includes(t.id),
     })),
   );
   if (held) {
@@ -710,6 +721,7 @@ export function useRecorder({
   function deleteTake(id: string) {
     const target = passageTakes.find(t => t.id === id);
     if (!target) return;
+    if (passage.readOnlyTakeIds.includes(id)) return;
     if (verseAudio.state === 'playing' && verseAudio.playingTakeId === id) {
       void verseAudio.pausePlayback();
     }

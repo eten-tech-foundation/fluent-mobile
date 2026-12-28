@@ -1,4 +1,9 @@
+import { AccessibilityInfo, Alert } from 'react-native';
 import { act, renderHook } from '@testing-library/react-native';
+import {
+  TAKE_DELETE_REFUSED_MESSAGE,
+  TAKE_DELETE_REFUSED_TITLE,
+} from '../../../../constants/messages';
 import { LIVE_LEVEL_BARS } from '../../../../hooks/useLiveLevels';
 import { UNDO_MS } from '../../../../hooks/usePendingDelete';
 import type { Ready } from './ready';
@@ -32,7 +37,7 @@ const mockSession = {
   takes: [] as Take[],
   allTakes: null as Take[] | null,
   stageLocked: false,
-  deleteTake: jest.fn(async (_id: string) => undefined),
+  deleteTake: jest.fn(async (_id: string): Promise<boolean> => true),
   db: 0,
   meter: null as null | (() => number),
 };
@@ -117,6 +122,7 @@ const passage = {
   downloaded: true,
   recordedStatus: 'none',
   takes: [],
+  readOnlyTakeIds: [],
   assignment: {
     id: 1,
     projectId: 1,
@@ -265,6 +271,35 @@ describe('useRecorder take envelopes', () => {
     expect(result.current.footer.take.levels).toEqual(saved);
   });
 
+  it('keeps the wave and says so when the delete is refused (#887)', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const announce = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => {});
+    const { result } = await recordAndSave('a', 1);
+    const saved = result.current.footer.take.levels.slice();
+    mockSession.deleteTake.mockResolvedValueOnce(false);
+
+    await act(() => result.current.fan.onDelete?.('a'));
+    expect(alert).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(UNDO_MS);
+    });
+
+    expect(mockSession.deleteTake).toHaveBeenCalledWith('a');
+    expect(alert).toHaveBeenCalledWith(
+      TAKE_DELETE_REFUSED_TITLE,
+      TAKE_DELETE_REFUSED_MESSAGE,
+    );
+    expect(announce).toHaveBeenLastCalledWith(
+      `${TAKE_DELETE_REFUSED_TITLE}. ${TAKE_DELETE_REFUSED_MESSAGE}`,
+    );
+    expect(saved.length).toBeGreaterThan(0);
+    expect(result.current.footer.take.levels).toEqual(saved);
+    alert.mockRestore();
+    announce.mockRestore();
+  });
+
   it("keeps a pending delete's wave when its take leaves the list (#904)", async () => {
     const { result, rerender } = await recordAndSave('a', 1);
     const saved = result.current.footer.take.levels.slice();
@@ -376,6 +411,51 @@ describe('useRecorder take envelopes', () => {
     expect(result.current.footer.take.onToggleOfficial).toEqual(
       expect.any(Function),
     );
+  });
+
+  describe('read-only takes (#887)', () => {
+    async function renderWith(readOnlyTakeIds: string[]) {
+      mockSession.takes = [take('a', 1)];
+      const rendered = await renderRecorder();
+      await rendered.rerender({ passage: { ...passage, readOnlyTakeIds } });
+      return rendered;
+    }
+
+    it('keeps an earlier-status take but still lets it be made official', async () => {
+      const { result } = await renderWith(['a']);
+      expect(result.current.fan.takes[0]).toMatchObject({
+        id: 'a',
+        readOnly: true,
+      });
+
+      await act(() => result.current.fan.onDelete?.('a'));
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_MS);
+      });
+
+      expect(result.current.fan.takes[0]?.deleted).toBe(false);
+      expect(mockSession.deleteTake).not.toHaveBeenCalled();
+      expect(result.current.footer.take.onToggleOfficial).toEqual(
+        expect.any(Function),
+      );
+    });
+
+    it('deletes and undoes a take that is not read-only', async () => {
+      const { result } = await renderWith(['another']);
+      expect(result.current.fan.takes[0]?.readOnly).toBe(false);
+
+      await act(() => result.current.fan.onDelete?.('a'));
+      expect(result.current.fan.takes[0]?.deleted).toBe(true);
+      await act(() => result.current.footer.take.onUndo?.());
+      expect(result.current.fan.takes[0]?.deleted).toBe(false);
+      expect(mockSession.deleteTake).not.toHaveBeenCalled();
+
+      await act(() => result.current.fan.onDelete?.('a'));
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_MS);
+      });
+      expect(mockSession.deleteTake).toHaveBeenCalledWith('a');
+    });
   });
 
   it('does not offer make official while the stage is locked', async () => {

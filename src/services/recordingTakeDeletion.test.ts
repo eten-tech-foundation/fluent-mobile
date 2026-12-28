@@ -68,7 +68,9 @@ describe('deleteRecordingTakeWithUploadState', () => {
   it('keeps upload state when the delete did not apply', async () => {
     mockDeleteRecordingTake.mockResolvedValue(false);
 
-    await deleteRecordingTakeWithUploadState('rec-1');
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toBe(
+      false,
+    );
 
     expect(mockClearAllUploadReceipts).not.toHaveBeenCalled();
     expect(mockClearUploadOperation).not.toHaveBeenCalled();
@@ -79,8 +81,8 @@ describe('deleteRecordingTakeWithUploadState', () => {
       throw new Error('kv down');
     });
 
-    await expect(
-      deleteRecordingTakeWithUploadState('rec-1'),
-    ).resolves.toBeUndefined();
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toBe(
+      true,
+    );
   });
 });
