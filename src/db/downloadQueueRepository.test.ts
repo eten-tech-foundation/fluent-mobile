@@ -42,6 +42,18 @@ export function __getDownloadQueueRows(): Row[] {
 
 type ExecuteResult = { rows: unknown[]; rowsAffected?: number };
 
+/**
+ * Match the whole WHERE clause: checking only the status fragment would still
+ * pass if `id = ? AND …` were weakened to `id = ? OR …`.
+ */
+function whereClause(normalized: string, allowed: string[]): string {
+  const clause = normalized.slice(normalized.indexOf(' WHERE ') + 1);
+  if (!allowed.includes(clause)) {
+    throw new Error(`Unexpected WHERE in download_queue mock: ${normalized}`);
+  }
+  return clause;
+}
+
 async function mockExecute(
   sql: string,
   params: unknown[] = [],
@@ -173,15 +185,14 @@ async function mockExecute(
       string,
       string,
     ];
-    const guardsActiveStatuses = normalized.includes(
-      "status IN ('queued', 'downloading', 'paused')",
-    );
+    whereClause(normalized, [
+      "WHERE id = ? AND status IN ('queued', 'downloading', 'paused')",
+    ]);
     let rowsAffected = 0;
     rows = rows.map(r => {
       if (
         r.id === id &&
-        (!guardsActiveStatuses ||
-          r.status === 'queued' ||
+        (r.status === 'queued' ||
           r.status === 'downloading' ||
           r.status === 'paused')
       ) {
@@ -286,19 +297,18 @@ async function mockExecute(
     )
   ) {
     const [updatedAt, id] = params as [string, string];
+    const skipsCancelled =
+      "WHERE id = ? AND status NOT IN ('cancelled', 'completed')";
     const guardsCancelled =
-      normalized.includes("status NOT IN ('cancelled', 'completed')") ||
-      normalized.includes("status != 'cancelled'") ||
-      normalized.includes("status <> 'cancelled'");
-    const guardsCompleted =
-      normalized.includes("status NOT IN ('cancelled', 'completed')") ||
-      normalized.includes("status != 'completed'") ||
-      normalized.includes("status <> 'completed'");
+      whereClause(normalized, [
+        skipsCancelled,
+        "WHERE id = ? AND status != 'completed'",
+      ]) === skipsCancelled;
     let rowsAffected = 0;
     rows = rows.map(r => {
       if (
         r.id === id &&
-        (!guardsCompleted || r.status !== 'completed') &&
+        r.status !== 'completed' &&
         (!guardsCancelled || r.status !== 'cancelled')
       ) {
         rowsAffected += 1;

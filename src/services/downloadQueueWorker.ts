@@ -64,6 +64,11 @@ type ActiveDownload = {
   savedPauseState?: string;
   replacedWhilePausing?: boolean;
   /**
+   * Bumped synchronously by each native pause attempt, so an older attempt
+   * that rejects late cannot undo the pause that took over from it.
+   */
+  pauseToken: number;
+  /**
    * Set synchronously before `markDownloadItemCompleted` so a racing
    * `suspendForAccountSwitch()` awaits the completion write instead of
    * pausing an already-completing transfer.
@@ -76,6 +81,11 @@ type ActiveDownload = {
    * from a rejected transfer.
    */
   rejected?: boolean;
+  /**
+   * Set synchronously when handleItemComplete() takes over a finished
+   * transfer, so resume() cannot restart it while its bytes are verified.
+   */
+  settling: boolean;
   /**
    * Set synchronously by cancel() before any await. `cancel()` also flips
    * `this.state` back to 'idle' once it's done, so a pending
@@ -145,6 +155,14 @@ type ResolvingDownload = {
    */
   abort: AbortController;
   markingInlineDownloading?: Promise<void>;
+  /**
+   * True when this claim retries a rejected transfer. Its clean reset moves the
+   * row to `queued`, so cancel() must persist `cancelled` for this item even
+   * though there is no active transfer yet.
+   */
+  isCleanRetry: boolean;
+  /** Settles (never rejects) once the clean-retry reset write has finished. */
+  cleanReset?: Promise<void>;
 };
 
 /**
@@ -484,6 +502,7 @@ export class DownloadQueueWorker {
     this.pauseReason = reason;
     this.state = 'paused';
     this.pendingNativePauses.set(active.itemId, active);
+    const pauseToken = ++active.pauseToken;
     try {
       const pauseState = await active.resumable.pauseAsync();
       if (active.replacedWhilePausing) return;
@@ -528,6 +547,7 @@ export class DownloadQueueWorker {
     } catch (error) {
       log.error('Failed to pause active download', { error });
       if (
+        active.pauseToken !== pauseToken ||
         active.replacedWhilePausing ||
         superseded() ||
         this.active !== active
@@ -539,7 +559,11 @@ export class DownloadQueueWorker {
       this.pauseReason = null;
       this.state = previousState;
     } finally {
-      if (this.pendingNativePauses.get(active.itemId) === active) {
+      // A newer pause on the same transfer still needs this entry.
+      if (
+        this.pendingNativePauses.get(active.itemId) === active &&
+        active.pauseToken === pauseToken
+      ) {
         this.pendingNativePauses.delete(active.itemId);
       }
     }
@@ -596,12 +620,24 @@ export class DownloadQueueWorker {
     }
 
     const activeAtStart = this.active;
+    // handleItemComplete()/restartOrFail() still own a finished transfer and
+    // will drive the queue themselves now that state is 'downloading' again.
+    // `settling` covers `rejected`: it is set first and never cleared after.
+    if (activeAtStart.settling) {
+      return;
+    }
     const { itemId, resumable } = activeAtStart;
+    let settlingFromResume = false;
+    // The original transfer finished while we were awaiting, so its own
+    // handleItemComplete() owns the outcome, not this resume attempt.
+    const settledByOriginal = (): boolean =>
+      !settlingFromResume && activeAtStart.settling;
     try {
       await markDownloadItemDownloading(itemId);
       const resumeOffset = await this.localFileSize(activeAtStart.destPath);
       if (
         activeAtStart.cancelled ||
+        activeAtStart.settling ||
         this.active !== activeAtStart ||
         this.state !== 'downloading'
       ) {
@@ -618,6 +654,7 @@ export class DownloadQueueWorker {
       }
 
       if (result) {
+        settlingFromResume = true;
         await this.handleItemComplete(itemId, result.uri, undefined, {
           resumed: true,
           resumeOffset,
@@ -626,11 +663,11 @@ export class DownloadQueueWorker {
       }
     } catch (error) {
       log.error('Failed to resume download', { error, itemId });
-      if (activeAtStart.cancelled) {
+      if (activeAtStart.cancelled || settledByOriginal()) {
         return;
       }
       const canTransfer = await this.transportAllows();
-      if (this.isSuperseded(activeAtStart)) return;
+      if (this.isSuperseded(activeAtStart) || settledByOriginal()) return;
       if (!canTransfer) {
         await this.pauseAfterTransportLoss(activeAtStart, itemId);
         return;
@@ -643,8 +680,9 @@ export class DownloadQueueWorker {
           itemId,
         });
       }
-      if (!this.isSuperseded(activeAtStart)) {
+      if (!this.isSuperseded(activeAtStart) && !settledByOriginal()) {
         this.active = null;
+        this.idleIfPausedWhenQueueEmpty(activeAtStart.generation);
         await this.processNext(activeAtStart.generation);
       }
     }
@@ -673,6 +711,19 @@ export class DownloadQueueWorker {
 
     this.state = 'cancelled';
     this.pauseReason = null;
+    // A paused clean retry waits in the queue with its row already reset to
+    // `queued`, which project cancellation skips, so it is persisted below.
+    const queuedCleanRetryIds = new Set(
+      this.queue
+        .map(item => item.id)
+        .filter(
+          id =>
+            (this.pendingForceRefreshes.has(id) ||
+              this.pendingCleanRestarts.has(id)) &&
+            id !== active?.itemId &&
+            id !== resolvingClaim?.itemId,
+        ),
+    );
     this.queue = [];
     const stillOwnsCancel = () =>
       generation === this.sessionGeneration &&
@@ -728,6 +779,17 @@ export class DownloadQueueWorker {
             this.pendingCleanRestarts.delete(itemId);
           }
         }
+      } else if (resolvingClaim?.isCleanRetry) {
+        // Write after the in-flight reset, or its `queued` would win. The
+        // restart markers stay set so a later Resume retries cleanly.
+        await resolvingClaim.cleanReset;
+        if (!stillOwnsCancel()) return false;
+        await markDownloadItemCancelled(resolvingClaim.itemId);
+      }
+      // Restart markers stay set here too, so a later Resume retries cleanly.
+      for (const id of queuedCleanRetryIds) {
+        if (!stillOwnsCancel()) return false;
+        await markDownloadItemCancelled(id);
       }
       return stillOwnsCancel();
     } finally {
@@ -971,6 +1033,7 @@ export class DownloadQueueWorker {
         });
       }
       this.clearResolving(claim);
+      this.idleIfPausedWhenQueueEmpty(claim.generation);
       await this.processNext(claim.generation);
     }
   }
@@ -1013,6 +1076,8 @@ export class DownloadQueueWorker {
       attempt,
       cancelled: false,
       abort: new AbortController(),
+      isCleanRetry:
+        needsCleanRestart || this.pendingForceRefreshes.has(next.id),
     };
     this.resolving = claim;
 
@@ -1045,9 +1110,14 @@ export class DownloadQueueWorker {
     if (needsCleanRestart) {
       let cleared = false;
       try {
-        cleared = await clearDownloadItemResumeState(next.id, {
+        const reset = clearDownloadItemResumeState(next.id, {
           includeCancelled: true,
         });
+        claim.cleanReset = reset.then(
+          () => undefined,
+          () => undefined,
+        );
+        cleared = await reset;
       } catch (error) {
         log.error('Failed to clear resume state before restart', {
           error,
@@ -1074,9 +1144,12 @@ export class DownloadQueueWorker {
     // A pause() + resume() while transportAllows() or clearDownloadItemResumeState()
     // was in flight can abort claim.abort.signal while leaving state === 'downloading'.
     // Retry immediately with a fresh AbortController instead of invoking resolver
-    // with an already-aborted signal.
+    // with an already-aborted signal. A dropped/cancelled claim aborts the same
+    // signal but must not come back: skip it and advance the remaining work.
     if (claim.abort.signal.aborted) {
-      this.queue.unshift(next);
+      if (!this.isResolvingCancelled(claim)) {
+        this.queue.unshift(next);
+      }
       this.clearResolving(claim);
       if (this.state === 'downloading') {
         await this.processNext(generation);
@@ -1099,9 +1172,6 @@ export class DownloadQueueWorker {
       const afterResolve = await this.abandonResolvingItem(next, claim);
       if (afterResolve !== 'continue') {
         return;
-      }
-      if (generation === this.sessionGeneration) {
-        this.pendingForceRefreshes.delete(next.id);
       }
 
       await ensureDownloadsDir(next.projectId ?? 0);
@@ -1154,6 +1224,8 @@ export class DownloadQueueWorker {
         item: next,
         destPath,
         resumable,
+        pauseToken: 0,
+        settling: false,
         cancelled: this.isResolvingCancelled(claim),
       };
       this.active = activeAtStart;
@@ -1165,6 +1237,9 @@ export class DownloadQueueWorker {
         }
         return;
       }
+      // Only now: until `active` exists a pause() re-queues the item, and
+      // cancel() / the next retry still need the marker to recognise it.
+      this.pendingForceRefreshes.delete(next.id);
       await markDownloadItemDownloading(next.id);
       if (activeAtStart.cancelled) {
         return;
@@ -1266,6 +1341,7 @@ export class DownloadQueueWorker {
       }
       if (activeAtStart && this.active === activeAtStart) this.active = null;
       this.clearResolving(claim);
+      this.idleIfPausedWhenQueueEmpty(generation);
       await this.processNext(generation);
     }
   }
@@ -1290,7 +1366,15 @@ export class DownloadQueueWorker {
     if (!active) {
       return;
     }
+    // A failed completion write lands here with nothing left settling; a
+    // later resume() must be able to pick this transfer up again, and pauses
+    // must persist its token. A rejected transfer stays with restartOrFail().
+    if (!active.rejected) {
+      active.settling = false;
+      active.replacedWhilePausing = false;
+    }
     this.pendingNativePauses.set(itemId, active);
+    const pauseToken = ++active.pauseToken;
     try {
       const pauseState = await active.resumable.pauseAsync();
       if (active.replacedWhilePausing) return;
@@ -1372,7 +1456,10 @@ export class DownloadQueueWorker {
         });
       }
     } finally {
-      if (this.pendingNativePauses.get(itemId) === active) {
+      if (
+        this.pendingNativePauses.get(itemId) === active &&
+        active.pauseToken === pauseToken
+      ) {
         this.pendingNativePauses.delete(itemId);
       }
     }
@@ -1524,6 +1611,9 @@ export class DownloadQueueWorker {
     // `this.active`, so later checks must also look at this object (#1048).
     const startedActive =
       this.active?.itemId === itemId ? this.active : undefined;
+    if (startedActive) {
+      startedActive.settling = true;
+    }
     const generation =
       claim?.generation ?? startedActive?.generation ?? this.sessionGeneration;
     // Cancelled flag or a newer session (account switch) fences this result.
