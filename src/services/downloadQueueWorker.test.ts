@@ -3907,8 +3907,11 @@ describe('DownloadQueueWorker', () => {
             await deleteStarted.promise;
 
             mockMarkDownloadItemPaused.mockClear();
-            await worker.suspendForAccountSwitch();
+            // The switch waits for the deletion, so release it before awaiting.
+            const suspending = worker.suspendForAccountSwitch();
+            await flushMicrotasks();
             releaseDelete.resolve();
+            await suspending;
             await run;
             deleteSpy.mockRestore();
 
@@ -5567,6 +5570,408 @@ describe('DownloadQueueWorker', () => {
           expect(worker.getState()).toBe('idle');
         });
 
+        it('pauses the resumed native transfer on account switch after a completion write failed while transport was blocked', async () => {
+          let allowTransport = true;
+          const resumeStarted = createDeferred<void>();
+          const pauseAsync = jest
+            .fn()
+            .mockResolvedValueOnce(pauseSnapshot('transport-token'))
+            .mockResolvedValueOnce(pauseSnapshot('switch-token'));
+          spyResumable({
+            pauseAsync,
+            resumeAsync: jest.fn().mockImplementation(() => {
+              resumeStarted.resolve();
+              return new Promise(() => {});
+            }),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+          mockMarkDownloadItemCompleted.mockImplementationOnce(async () => {
+            allowTransport = false;
+            throw new Error('sqlite busy');
+          });
+
+          await worker.start([makeItem({ localFilePath: dest, userId: 7 })]);
+          expect(worker.getPauseReason()).toBe('transport');
+          expect(pauseAsync).toHaveBeenCalledTimes(1);
+
+          allowTransport = true;
+          void worker.resume();
+          await resumeStarted.promise;
+          await worker.suspendForAccountSwitch();
+
+          expect(pauseAsync).toHaveBeenCalledTimes(2);
+          expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+            'item-1',
+            expect.stringContaining('switch-token'),
+          );
+          expect(worker.getState()).toBe('idle');
+        });
+
+        it('remembers a user pause across an account switch after a completion write failed while transport was blocked', async () => {
+          let allowTransport = true;
+          spyResumable();
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+          mockMarkDownloadItemCompleted.mockImplementationOnce(async () => {
+            allowTransport = false;
+            throw new Error('sqlite busy');
+          });
+
+          await worker.start([makeItem({ localFilePath: dest, userId: 7 })]);
+          expect(worker.getPauseReason()).toBe('transport');
+          await worker.pause('user');
+          await worker.suspendForAccountSwitch();
+
+          expect(worker.isUserPausedItem('item-1')).toBe(true);
+        });
+
+        // The first native pause removes the task handler, so a second one on
+        // the same transfer rejects with "No download object available".
+        describe('older pause succeeds while a newer pause fails', () => {
+          const missingObject = () => new Error('No download object available');
+
+          /** User pause in flight, then the network drops and pauses again. */
+          async function startOverlappingTransportPause() {
+            let allowTransport = true;
+            const transfer = createDeferred<unknown>();
+            const firstPause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            const secondPause = createDeferred<never>();
+            const secondPauseStarted = createDeferred<void>();
+            const restartStarted = createDeferred<void>();
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockReturnValueOnce(transfer.promise)
+                .mockImplementationOnce(() => {
+                  restartStarted.resolve();
+                  return new Promise(() => {});
+                }),
+              pauseAsync: jest
+                .fn()
+                .mockReturnValueOnce(firstPause.promise)
+                .mockImplementationOnce(() => {
+                  secondPauseStarted.resolve();
+                  return secondPause.promise;
+                }),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const item = makeItem({ userId: 7 });
+            const run = worker.start([item]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const pausing = worker.pause('user');
+            allowTransport = false;
+            transfer.reject(new Error('network lost'));
+            await secondPauseStarted.promise;
+            return {
+              worker,
+              item,
+              run,
+              pausing,
+              firstPause,
+              secondPause,
+              restartStarted,
+              restoreTransport: () => {
+                allowTransport = true;
+              },
+            };
+          }
+
+          it.each(['older settles first', 'newer settles first'] as const)(
+            'keeps the pause() snapshot when the transport-loss pause fails (%s)',
+            async order => {
+              const { worker, run, pausing, firstPause, secondPause } =
+                await startOverlappingTransportPause();
+
+              if (order === 'older settles first') {
+                firstPause.resolve(pauseSnapshot('first-pause'));
+                await pausing;
+                secondPause.reject(missingObject());
+                await run;
+              } else {
+                secondPause.reject(missingObject());
+                await run;
+                firstPause.resolve(pauseSnapshot('first-pause'));
+                await pausing;
+              }
+
+              expect(worker.getState()).toBe('paused');
+              expect(worker.getPauseReason()).toBe('user');
+              expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+                'item-1',
+                expect.stringContaining('first-pause'),
+              );
+              await worker.cancel();
+              expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
+                'item-1',
+                expect.stringContaining('first-pause'),
+              );
+            },
+          );
+
+          it('does not let the older pause overwrite a restarted item after the newer pause failed', async () => {
+            const {
+              worker,
+              item,
+              run,
+              pausing,
+              firstPause,
+              secondPause,
+              restartStarted,
+              restoreTransport,
+            } = await startOverlappingTransportPause();
+            secondPause.reject(missingObject());
+            await run;
+
+            await worker.suspendForAccountSwitch();
+            restoreTransport();
+            void worker.start([item]);
+            await restartStarted.promise;
+            mockMarkDownloadItemPaused.mockClear();
+
+            firstPause.resolve(pauseSnapshot('first-pause'));
+            await pausing;
+
+            expect(mockMarkDownloadItemPaused).not.toHaveBeenCalled();
+            expect(worker.getState()).toBe('downloading');
+          });
+
+          it.each(['older settles first', 'newer settles first'] as const)(
+            'keeps the transport-loss snapshot when a later pause() fails (%s)',
+            async order => {
+              let allowTransport = true;
+              const transfer = createDeferred<unknown>();
+              const transportPauseStarted = createDeferred<void>();
+              const transportPause =
+                createDeferred<ReturnType<typeof pauseSnapshot>>();
+              const userPause = createDeferred<never>();
+              const resumeStarted = createDeferred<void>();
+              spyResumable({
+                downloadAsync: jest.fn().mockReturnValue(transfer.promise),
+                pauseAsync: jest
+                  .fn()
+                  .mockImplementationOnce(() => {
+                    transportPauseStarted.resolve();
+                    return transportPause.promise;
+                  })
+                  .mockReturnValueOnce(userPause.promise)
+                  .mockRejectedValue(missingObject()),
+                resumeAsync: jest.fn().mockImplementation(() => {
+                  resumeStarted.resolve();
+                  return new Promise(() => {});
+                }),
+              });
+              const worker = new DownloadQueueWorker(
+                defaultResolver,
+                async () => allowTransport,
+              );
+              const run = worker.start([makeItem({ userId: 7 })]);
+              await flushMicrotasks();
+              await flushMicrotasks();
+
+              allowTransport = false;
+              transfer.reject(new Error('network lost'));
+              await transportPauseStarted.promise;
+              allowTransport = true;
+              void worker.resume();
+              await resumeStarted.promise;
+              const pausing = worker.pause('user');
+
+              if (order === 'older settles first') {
+                transportPause.resolve(pauseSnapshot('transport-pause'));
+                await run;
+                userPause.reject(missingObject());
+                await pausing;
+              } else {
+                userPause.reject(missingObject());
+                await pausing;
+                transportPause.resolve(pauseSnapshot('transport-pause'));
+                await run;
+              }
+
+              expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+                'item-1',
+                expect.stringContaining('transport-pause'),
+              );
+              await worker.cancel();
+              expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
+                'item-1',
+                expect.stringContaining('transport-pause'),
+              );
+            },
+          );
+        });
+
+        describe('account-switch pause overlapping an older pause()', () => {
+          /** Older pause in flight, resume(), then the switch pauses natively. */
+          async function startOverlappingSwitchPause(
+            olderPause: 'pause()' | 'transport-loss pause' = 'pause()',
+          ) {
+            let allowTransport = true;
+            const transfer = createDeferred<unknown>();
+            const firstPauseStarted = createDeferred<void>();
+            const firstPause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            const switchPause = createDeferred<
+              FileSystem.DownloadPauseState | undefined
+            >();
+            const resumeStarted = createDeferred<void>();
+            const pauseAsync = jest
+              .fn()
+              .mockImplementationOnce(() => {
+                firstPauseStarted.resolve();
+                return firstPause.promise;
+              })
+              .mockReturnValueOnce(switchPause.promise);
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(transfer.promise),
+              pauseAsync,
+              resumeAsync: jest.fn().mockImplementation(() => {
+                resumeStarted.resolve();
+                return new Promise(() => {});
+              }),
+            });
+            const worker = new DownloadQueueWorker(
+              defaultResolver,
+              async () => allowTransport,
+            );
+            const run = worker.start([makeItem({ userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            let pausing = run;
+            if (olderPause === 'pause()') {
+              pausing = worker.pause('user');
+            } else {
+              allowTransport = false;
+              transfer.reject(new Error('network lost'));
+            }
+            await firstPauseStarted.promise;
+            allowTransport = true;
+            void worker.resume();
+            await resumeStarted.promise;
+            const switching = worker.suspendForAccountSwitch();
+            expect(pauseAsync).toHaveBeenCalledTimes(2);
+            return { pausing, switching, firstPause, switchPause };
+          }
+
+          it('keeps the switch snapshot when the older pause() resolves late', async () => {
+            const { pausing, switching, firstPause, switchPause } =
+              await startOverlappingSwitchPause();
+            switchPause.resolve(pauseSnapshot('switch-pause'));
+            await switching;
+            firstPause.resolve(pauseSnapshot('first-pause'));
+            await pausing;
+
+            expect(mockMarkDownloadItemPaused.mock.calls).toEqual([
+              ['item-1', expect.stringContaining('switch-pause')],
+            ]);
+          });
+
+          it.each([
+            'rejects',
+            'resolves undefined',
+            'resolves without resumeData',
+          ] as const)(
+            'keeps the late pause() snapshot when the switch pause %s',
+            async outcome => {
+              const { pausing, switching, firstPause, switchPause } =
+                await startOverlappingSwitchPause();
+              if (outcome === 'rejects') {
+                switchPause.reject(new Error('No download object available'));
+              } else if (outcome === 'resolves undefined') {
+                switchPause.resolve(undefined);
+              } else {
+                switchPause.resolve({
+                  url: 'https://example.com/x.mp3',
+                  fileUri: dest,
+                  options: {},
+                });
+              }
+              await switching;
+              firstPause.resolve(pauseSnapshot('first-pause'));
+              await pausing;
+
+              expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+                'item-1',
+                expect.stringContaining('first-pause'),
+              );
+            },
+          );
+
+          it('persists the older snapshot when it resolves before the switch pause rejects', async () => {
+            const { pausing, switching, firstPause, switchPause } =
+              await startOverlappingSwitchPause();
+            firstPause.resolve(pauseSnapshot('first-pause'));
+            await pausing;
+            switchPause.reject(new Error('No download object available'));
+            await switching;
+
+            expect(mockMarkDownloadItemPaused).toHaveBeenLastCalledWith(
+              'item-1',
+              expect.stringContaining('first-pause'),
+            );
+          });
+
+          it.each(['pause()', 'transport-loss pause'] as const)(
+            'does not retry an older failed %s write over the switch snapshot',
+            async olderPause => {
+              const { pausing, switching, firstPause, switchPause } =
+                await startOverlappingSwitchPause(olderPause);
+              const olderWriteStarted = createDeferred<void>();
+              const olderWrite = createDeferred<boolean>();
+              mockMarkDownloadItemPaused.mockImplementationOnce(() => {
+                olderWriteStarted.resolve();
+                return olderWrite.promise;
+              });
+              firstPause.resolve(pauseSnapshot('first-pause'));
+              await olderWriteStarted.promise;
+              switchPause.resolve(pauseSnapshot('switch-pause'));
+              await switching;
+              olderWrite.reject(new Error('db locked'));
+              await pausing;
+
+              expect(mockMarkDownloadItemPaused.mock.calls).toEqual([
+                ['item-1', expect.stringContaining('first-pause')],
+                ['item-1', expect.stringContaining('switch-pause')],
+              ]);
+            },
+          );
+
+          it('does not retry a failed switch write over a late pause() snapshot', async () => {
+            const { pausing, switching, firstPause, switchPause } =
+              await startOverlappingSwitchPause();
+            const switchWriteStarted = createDeferred<void>();
+            const switchWrite = createDeferred<boolean>();
+            mockMarkDownloadItemPaused.mockImplementationOnce(() => {
+              switchWriteStarted.resolve();
+              return switchWrite.promise;
+            });
+            switchPause.reject(new Error('No download object available'));
+            await switchWriteStarted.promise;
+            firstPause.resolve(pauseSnapshot('first-pause'));
+            await pausing;
+            switchWrite.reject(new Error('db locked'));
+            await switching;
+
+            // A retry would add a third call that clears the stored token.
+            expect(mockMarkDownloadItemPaused.mock.calls).toEqual([
+              ['item-1', undefined],
+              ['item-1', expect.stringContaining('first-pause')],
+            ]);
+          });
+        });
+
         it('stays paused when an earlier pause() rejects after the transport-loss pause took over', async () => {
           const transportCheckStarted = createDeferred<void>();
           const transportCheck = createDeferred<boolean>();
@@ -5739,6 +6144,151 @@ describe('DownloadQueueWorker', () => {
             ['item-1', expect.stringContaining('second-pause')],
           ]);
         });
+
+        it('keeps the newer snapshot when the first pause() resolves after resume() and a second pause()', async () => {
+          const firstPause = createDeferred<ReturnType<typeof pauseSnapshot>>();
+          const resumeStarted = createDeferred<void>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+            pauseAsync: jest
+              .fn()
+              .mockReturnValueOnce(firstPause.promise)
+              .mockResolvedValueOnce(pauseSnapshot('second-pause')),
+            resumeAsync: jest.fn().mockImplementation(() => {
+              resumeStarted.resolve();
+              return new Promise(() => {});
+            }),
+          });
+          const worker = new DownloadQueueWorker(defaultResolver);
+          void worker.start([makeItem({ userId: 7 })]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          const pausingFirst = worker.pause('user');
+          void worker.resume();
+          await resumeStarted.promise;
+          await worker.pause('user');
+
+          firstPause.resolve(pauseSnapshot('first-pause'));
+          await pausingFirst;
+
+          expect(worker.getState()).toBe('paused');
+          expect(mockMarkDownloadItemPaused.mock.calls).toEqual([
+            ['item-1', expect.stringContaining('second-pause')],
+          ]);
+          // cancel() while paused persists the in-memory snapshot.
+          await worker.cancel();
+          expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
+            'item-1',
+            expect.stringContaining('second-pause'),
+          );
+        });
+
+        it('keeps the newer snapshot when a transport-loss pause resolves after resume() and a user pause()', async () => {
+          let allowTransport = true;
+          const transfer = createDeferred<unknown>();
+          const transportPauseStarted = createDeferred<void>();
+          const transportPause =
+            createDeferred<ReturnType<typeof pauseSnapshot>>();
+          const resumeStarted = createDeferred<void>();
+          spyResumable({
+            downloadAsync: jest.fn().mockReturnValue(transfer.promise),
+            pauseAsync: jest
+              .fn()
+              .mockImplementationOnce(() => {
+                transportPauseStarted.resolve();
+                return transportPause.promise;
+              })
+              .mockResolvedValueOnce(pauseSnapshot('user-pause')),
+            resumeAsync: jest.fn().mockImplementation(() => {
+              resumeStarted.resolve();
+              return new Promise(() => {});
+            }),
+          });
+          const worker = new DownloadQueueWorker(
+            defaultResolver,
+            async () => allowTransport,
+          );
+          const run = worker.start([makeItem({ userId: 7 })]);
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          allowTransport = false;
+          transfer.reject(new Error('network lost'));
+          await transportPauseStarted.promise;
+          allowTransport = true;
+          void worker.resume();
+          await resumeStarted.promise;
+          await worker.pause('user');
+
+          transportPause.resolve(pauseSnapshot('transport-pause'));
+          await run;
+
+          expect(worker.getState()).toBe('paused');
+          expect(worker.getPauseReason()).toBe('user');
+          expect(mockMarkDownloadItemPaused.mock.calls).toEqual([
+            ['item-1', expect.stringContaining('user-pause')],
+          ]);
+          await worker.cancel();
+          expect(mockMarkDownloadItemCancelled).toHaveBeenCalledWith(
+            'item-1',
+            expect.stringContaining('user-pause'),
+          );
+        });
+
+        it.each(['active', 'cancelled'] as const)(
+          'holds the account-switch barrier until the rejected file of an %s transfer is deleted',
+          async transferState => {
+            const deleteStarted = createDeferred<void>();
+            const releaseDelete = createDeferred<void>();
+            const deleteFile = FileSystem.deleteAsync;
+            const deleteSpy = jest
+              .spyOn(FileSystem, 'deleteAsync')
+              .mockImplementationOnce(async (uri, options) => {
+                deleteStarted.resolve();
+                await releaseDelete.promise;
+                // The native deletion only takes effect once released.
+                await deleteFile(uri, options);
+              });
+            const createSpy = spyRejectedThenCleanDownload();
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const item = makeItem({
+              kind: 'audio',
+              localFilePath: dest,
+              userId: 7,
+            });
+
+            const run = worker.start([item]);
+            await deleteStarted.promise;
+            if (transferState === 'cancelled') await worker.cancel();
+
+            const suspending = worker.suspendForAccountSwitch();
+            await flushMicrotasks();
+            // Everything but the deletion has finished.
+            expect(worker.getState()).toBe('idle');
+
+            const retry = worker.start([{ ...item, status: 'paused' }]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(createSpy).toHaveBeenCalledTimes(1);
+
+            releaseDelete.resolve();
+            await suspending;
+            await run;
+            await retry;
+            deleteSpy.mockRestore();
+
+            expect(createSpy).toHaveBeenCalledTimes(2);
+            expect(createSpy.mock.calls[1]?.[1]).toBe(dest);
+            await expect(FileSystem.readAsStringAsync(dest)).resolves.toBe(
+              '0123456789',
+            );
+            expect(mockMarkDownloadItemCompleted.mock.calls).toEqual([
+              ['item-1', dest, 10],
+            ]);
+            expect(worker.getState()).toBe('idle');
+          },
+        );
 
         it.each([
           ['before the resume write rejects', 0],
