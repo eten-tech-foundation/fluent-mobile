@@ -1177,7 +1177,7 @@ export function useRecorder({
     },
     /** Stops a take so Listen's source audio can start alone. */
     pauseTakePlayback: verseAudio.pausePlayback,
-    /** Stops review before leaving for another screen, e.g. Book. */
+    /** Pauses review, keeping its position, before leaving, e.g. for Book. */
     releaseReview,
     discardCapture: verseAudio.discardCapture,
     /**

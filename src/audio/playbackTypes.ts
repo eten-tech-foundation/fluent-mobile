@@ -1,4 +1,4 @@
-/** Thin playback surface for #96 - no storage, DB, or waveform library deps. */
+/** Thin playback surface for #96 — no storage, DB, or waveform library deps. */
 export type PlayerStatus = 'idle' | 'playing' | 'paused';
 
 /** Optional pause behavior. Default matches prior pause (playing only). */

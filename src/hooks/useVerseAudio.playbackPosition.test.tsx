@@ -5,6 +5,7 @@ jest.mock('expo', () => {
   return { ...actual, useEventListener: () => undefined };
 });
 import { getConnectivitySnapshot } from '../services/connectivity';
+import { AudioPlayer } from '../test/mocks/expo-audio';
 import type { Recording } from '../types/db/types';
 import { useVerseAudio } from './useVerseAudio';
 
@@ -146,6 +147,51 @@ describe('useVerseAudio playback position', () => {
     });
 
     await waitFor(() => expect(result.current.positionMs).toBe(400));
+  });
+
+  it('cancels a resume in flight in the real engine on cancelPending (#1080)', async () => {
+    const take = makeTake();
+    const { result } = await playingHook([take]);
+
+    await act(async () => {
+      await result.current.playTake(take, 400);
+    });
+    await act(async () => {
+      await result.current.pausePlayback();
+    });
+
+    let releaseSeek!: () => void;
+    const seekSpy = jest
+      .spyOn(AudioPlayer.prototype, 'seekTo')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseSeek = resolve;
+          }),
+      );
+    const playSpy = jest.spyOn(AudioPlayer.prototype, 'play');
+    try {
+      let resuming!: Promise<void>;
+      await act(async () => {
+        resuming = result.current.playTake(take, 700);
+      });
+      await waitFor(() => expect(seekSpy).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        await result.current.pausePlayback({ cancelPending: true });
+      });
+      await act(async () => {
+        releaseSeek();
+        await resuming;
+      });
+
+      expect(playSpy).not.toHaveBeenCalled();
+      expect(result.current.playbackStatus).toBe('paused');
+      expect(result.current.state).toBe('recorded');
+    } finally {
+      seekSpy.mockRestore();
+      playSpy.mockRestore();
+    }
   });
 
   it('seeks the take it was given when that take is not the selected one', async () => {

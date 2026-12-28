@@ -784,6 +784,40 @@ describe('createPlaybackEngine', () => {
     expect(engine.positionMs).toBe(500);
   });
 
+  it('pause cancels a resume from paused that is still awaiting its pre-play seek', async () => {
+    const player = makeFakePlayer({ durationSec: 3 });
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async () => undefined,
+    });
+
+    await engine.play('file:///take.m4a');
+    await engine.pause();
+    player.calls.length = 0;
+
+    let releaseSeek!: () => void;
+    const seekStarted = new Promise<void>(started => {
+      player.seekTo = () =>
+        new Promise<void>(resolve => {
+          releaseSeek = resolve;
+          started();
+        });
+    });
+    const resuming = engine.resume(500);
+    await seekStarted;
+
+    // Only the in-flight resume tells pause there is anything to cancel.
+    expect(engine.getStatus()).toBe('paused');
+    expect(player.playing).toBe(false);
+
+    await engine.pause({ cancelPending: true });
+    releaseSeek();
+    await resuming;
+
+    expect(player.calls).not.toContain('play');
+    expect(engine.getStatus()).toBe('paused');
+  });
+
   it('ordinary pause does not cancel an in-flight play load', async () => {
     const player = makeFakePlayer({ unloadPolls: 3, durationSec: 3 });
     const statuses: string[] = [];

@@ -22,6 +22,7 @@ import {
 import { getRemuxNativeModule } from '../audio/aacRemux';
 import { concatAdtsSegments } from '../audio/concatAdtsSegments';
 import { ensureSeekableTakeUri } from '../audio/ensureSeekableTakeUri';
+import type { PlaybackPauseOptions } from '../audio/playbackTypes';
 import { logger } from '../utils/logger';
 import { allocateTakeId } from '../utils/takeId';
 import { claimChapterOffline } from '../db/repository';
@@ -1492,7 +1493,7 @@ export function useVerseAudio({
           setStitchSeekHoldMs(prev => (prev === 0 ? null : prev));
         }
         setPlayingTakeId(rowId);
-        // Stitched rows are not seekable via a single file - scrubbing goes
+        // Stitched rows are not seekable via a single file — scrubbing goes
         // through seekStitched.
         setLoadedTakeId(null);
         dispatch({ type: 'PLAY' });
@@ -1520,15 +1521,16 @@ export function useVerseAudio({
   /** Play a synthetic stitched row's verse takes back to back (#411). */
   const playStitched = useCallback(
     async (row: StitchedTakeRow) => {
-      // Resume mid-row after a pause or a scrub - keep queue position and
+      // Resume mid-row after a pause or a scrub — keep queue position and
       // segment. play(uri) skips `replace` when that file is already loaded,
       // so playback continues from the current position (#544).
-      const retained =
-        stitchRowIdRef.current === row.id && stitchQueueRef.current !== null;
-      const refreshed =
-        retained && !sameSegments(stitchSegmentsRef.current, row.segments);
-      if (retained && !refreshed && stitchQueueRef.current !== null) {
-        const resumeUri = currentStitchUri(stitchQueueRef.current);
+      const retainedQueue = stitchQueueRef.current;
+      if (
+        retainedQueue !== null &&
+        stitchRowIdRef.current === row.id &&
+        sameSegments(stitchSegmentsRef.current, row.segments)
+      ) {
+        const resumeUri = currentStitchUri(retainedQueue);
         if (resumeUri !== null) {
           // Explicit Play owns playback now: an older pause or seek that is
           // still settling must not publish over it (#1080).
@@ -1537,13 +1539,13 @@ export function useVerseAudio({
           const fromMs =
             pendingSeek &&
             pendingSeek.rowId === row.id &&
-            pendingSeek.index === stitchQueueRef.current.index
+            pendingSeek.index === retainedQueue.index
               ? pendingSeek.offset
               : undefined;
           // Hold the bar at the current in-segment position during the load.
-          // A pending scrub target (stitchSeekHoldMs) still takes precedence in
-          // stitchPositionMs.
-          setStitchHoldMs(fromMs ?? positionMsRef.current);
+          // An existing hold wins over the native position, which is still the
+          // previous segment's end if a blur cut off this segment's load.
+          setStitchHoldMs(fromMs ?? stitchSeekHoldMs ?? positionMsRef.current);
           await playStitchedSegment(resumeUri, row.id, true, fromMs);
           return;
         }
@@ -1561,9 +1563,12 @@ export function useVerseAudio({
       // Same claim as the resume path above. Natural segment advance calls
       // playStitchedSegment directly and keeps its generation.
       stitchPlaybackGenerationRef.current += 1;
-      // A refreshed row's restart outlives a blur during its file check, so the
-      // next Play still starts over. A segment that plays consumes it (#1080).
-      stitchPendingSeekRef.current = refreshed
+      // Replacing a retained queue starts over, even under a new row id: the id
+      // is the span, so adding or removing a verse changes it. The restart
+      // outlives a blur during the file check, so the next Play still starts
+      // over. A segment that plays consumes it (#1080).
+      const replacesQueue = retainedQueue !== null;
+      stitchPendingSeekRef.current = replacesQueue
         ? { rowId: row.id, index: 0, offset: 0 }
         : null;
       stitchQueueRef.current = queue;
@@ -1574,9 +1579,14 @@ export function useVerseAudio({
       );
       syncStitchBase(0);
       // An explicit 0, since the first file may still be loaded partway in.
-      await playStitchedSegment(uri, row.id, false, refreshed ? 0 : undefined);
+      await playStitchedSegment(
+        uri,
+        row.id,
+        false,
+        replacesQueue ? 0 : undefined,
+      );
     },
-    [playStitchedSegment, syncStitchBase],
+    [playStitchedSegment, stitchSeekHoldMs, syncStitchBase],
   );
 
   /**
@@ -1751,7 +1761,7 @@ export function useVerseAudio({
    * play/load/seek cannot start audio after blur; ordinary pause omits it.
    */
   const pausePlayback = useCallback(
-    async (options?: { cancelPending?: boolean }) => {
+    async (options?: PlaybackPauseOptions) => {
       const cancelPending = options?.cancelPending === true;
       // Ordinary pause: no-op when not playing (prior hide/collapse contract).
       // cancelPending: also treat in-flight play/load/seek as active (#1080).
@@ -1790,6 +1800,12 @@ export function useVerseAudio({
         }
         const message =
           error instanceof Error ? error.message : 'pause playback failed';
+        if (cancelPending) {
+          // Leaving must proceed even if native pause rejects.
+          log.warn('pause on route release failed', { message });
+          dispatch({ type: 'PLAYBACK_END' });
+          return;
+        }
         setErrorMessage(message);
         dispatch({ type: 'ERROR', message });
       } finally {

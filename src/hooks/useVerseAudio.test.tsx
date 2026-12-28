@@ -4,6 +4,7 @@ import { emitUploadSessionEvent } from '../services/syncEvents';
 import { emitRecordingDataChanged } from '../services/recordingDataEvents';
 import { useVerseAudio } from './useVerseAudio';
 import type { Recording } from '../types/db/types';
+import { logger } from '../utils/logger';
 import { verseHasMultipleRecorders } from '../db/repository';
 
 const mockRecordingStart = jest.fn();
@@ -3677,6 +3678,70 @@ describe('useVerseAudio', () => {
       expect(result.current.state).toBe('playing');
     });
 
+    it('holds the segment start on Play after a blur cut off its file check (#1080)', async () => {
+      loadTakes.mockResolvedValue([makeTake()]);
+      const stitchedRow = makeStitchedRow();
+
+      const { result, rerender } = await renderHook(() =>
+        useVerseAudio(verseAudioArgs()),
+      );
+      await waitFor(() => expect(result.current.state).toBe('recorded'));
+      await act(async () => {
+        await result.current.playStitched(stitchedRow);
+      });
+      playbackState.positionMs = 1000;
+      await act(async () => {
+        await rerender(undefined);
+      });
+
+      // Segment 1 ends; the blur lands while segment 2's file is checked.
+      let releaseCheck!: (exists: boolean) => void;
+      mockFileExists.mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            releaseCheck = resolve;
+          }),
+      );
+      playbackState.status = 'idle';
+      await act(async () => {
+        await rerender(undefined);
+      });
+      await act(async () => {
+        await result.current.pausePlayback({ cancelPending: true });
+      });
+      await act(async () => {
+        releaseCheck(true);
+      });
+
+      let releasePlay!: () => void;
+      mockPlaybackPlay.mockClear();
+      mockPlaybackPlay.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releasePlay = resolve;
+          }),
+      );
+      let resuming!: Promise<void>;
+      await act(async () => {
+        resuming = result.current.playStitched(stitchedRow);
+      });
+      await waitFor(() => expect(mockPlaybackPlay).toHaveBeenCalled());
+
+      // The native reset to 0 ends the seek hold while the load is in flight.
+      // The bar must not fall back to segment 1's end (2000).
+      playbackState.positionMs = 0;
+      await act(async () => {
+        await rerender(undefined);
+      });
+      expect(result.current.stitchPositionMs).toBe(1000);
+
+      await act(async () => {
+        releasePlay();
+        await resuming;
+      });
+      expect(result.current.stitchPositionMs).toBe(1000);
+    });
+
     it('stale segment file check does not clobber a newer nonzero scrub hold (#1080)', async () => {
       loadTakes.mockResolvedValue([makeTake()]);
       const stitchedRow = makeStitchedRow();
@@ -3831,7 +3896,7 @@ describe('useVerseAudio', () => {
       expect(result.current.stitchPositionMs).toBe(1200);
     });
 
-    describe('when the same span is refreshed while paused (#1080)', () => {
+    describe('when the row is refreshed while paused (#1080)', () => {
       type Row = ReturnType<typeof makeStitchedRow>;
       const withSegment = (
         index: number,
@@ -3969,6 +4034,104 @@ describe('useVerseAudio', () => {
         expect(mockPlaybackResume).not.toHaveBeenCalled();
         expect(mockPlaybackPlay).toHaveBeenCalledWith('/recordings/v3.m4a');
       });
+
+      describe.each<[string, Row]>([
+        [
+          'added',
+          {
+            ...makeStitchedRow(),
+            id: 'stitched:1:3-1:5',
+            endVerse: 5,
+            durationMs: 3000,
+            segments: [
+              ...makeStitchedRow().segments,
+              {
+                takeId: 'v5',
+                localFilePath: '/recordings/v5.m4a',
+                chapterNumber: 1,
+                verseNumber: 5,
+                durationMs: 1000,
+              },
+            ],
+          },
+        ],
+        [
+          'removed',
+          {
+            ...makeStitchedRow(),
+            id: 'stitched:1:3-1:3',
+            endVerse: 3,
+            durationMs: 1000,
+            segments: makeStitchedRow().segments.slice(0, 1),
+          },
+        ],
+      ])(
+        'with a verse %s at the end, giving a new row id',
+        (_name, resized) => {
+          async function pausePartwayIn() {
+            const hook = await playRow();
+            playbackState.positionMs = 400;
+            await act(async () => {
+              await hook.rerender(undefined);
+            });
+            await act(async () => {
+              await hook.result.current.pausePlayback({ cancelPending: true });
+            });
+            mockPlaybackPlay.mockClear();
+            return hook;
+          }
+
+          it('starts over', async () => {
+            const { result } = await pausePartwayIn();
+
+            await act(async () => {
+              await result.current.playStitched(resized);
+            });
+
+            expect(mockPlaybackPlay).not.toHaveBeenCalled();
+            expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+            expect(mockPlaybackResume).toHaveBeenCalledWith(
+              0,
+              '/recordings/v3.m4a',
+            );
+            expect(result.current.playingTakeId).toBe(resized.id);
+          });
+
+          it('still starts over after a blur during the file check', async () => {
+            const { result } = await pausePartwayIn();
+            let releaseCheck!: (exists: boolean) => void;
+            mockFileExists.mockImplementationOnce(
+              () =>
+                new Promise<boolean>(resolve => {
+                  releaseCheck = resolve;
+                }),
+            );
+            let starting!: Promise<void>;
+            await act(() => {
+              starting = result.current.playStitched(resized);
+            });
+            await act(async () => {
+              await result.current.pausePlayback({ cancelPending: true });
+            });
+            await act(async () => {
+              releaseCheck(true);
+              await starting;
+            });
+            expect(mockPlaybackResume).not.toHaveBeenCalled();
+
+            await act(async () => {
+              await result.current.playStitched(resized);
+            });
+
+            expect(mockPlaybackPlay).not.toHaveBeenCalled();
+            expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+            expect(mockPlaybackResume).toHaveBeenCalledWith(
+              0,
+              '/recordings/v3.m4a',
+            );
+          });
+        },
+      );
 
       it('drops a scrub cut off by the blur when its segment was replaced', async () => {
         const { result } = await playRow();
@@ -4195,6 +4358,47 @@ describe('useVerseAudio', () => {
       expect(mockPlaybackPause).toHaveBeenCalledTimes(1);
       expect(mockPlaybackStop).not.toHaveBeenCalled();
       expect(result.current.loadedTakeId).toBe(take.id);
+    });
+
+    it('logs a native pause failure on route release, but surfaces it on ordinary pause', async () => {
+      const take = makeTake();
+      loadTakes.mockResolvedValue([take]);
+      const transport = jest.fn();
+      logger.setTransport(transport);
+      try {
+        const { result } = await renderHook(() =>
+          useVerseAudio(verseAudioArgs()),
+        );
+        await waitFor(() => expect(result.current.state).toBe('recorded'));
+        await act(async () => {
+          await result.current.playTake(take);
+        });
+
+        mockPlaybackPause.mockRejectedValueOnce(new Error('native pause'));
+        await act(async () => {
+          await result.current.pausePlayback({ cancelPending: true });
+        });
+        expect(transport).toHaveBeenCalledWith(
+          'warn',
+          'useVerseAudio',
+          'pause on route release failed',
+          { message: 'native pause' },
+        );
+        expect(result.current.state).toBe('recorded');
+        expect(result.current.errorMessage).toBeNull();
+
+        await act(async () => {
+          await result.current.playTake(take);
+        });
+        mockPlaybackPause.mockRejectedValueOnce(new Error('native pause'));
+        await act(async () => {
+          await result.current.pausePlayback();
+        });
+        expect(result.current.state).toBe('error');
+        expect(result.current.errorMessage).toBe('native pause');
+      } finally {
+        logger.reset();
+      }
     });
 
     it('ordinary pause does not fence an in-flight playTake while still recorded', async () => {
