@@ -1135,6 +1135,208 @@ describe('PassageScreen', () => {
     expect(mockPush).not.toHaveBeenCalled();
   });
 
+  describe('an older take brought forward (#1081)', () => {
+    const flipMode = async () => {
+      await fireEvent.press(
+        screen.getByRole('switch', { name: 'Record mode' }),
+      );
+      await settle();
+    };
+    const pressPlay = async () => {
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-play'));
+      });
+    };
+    const frontCard = (n: number) =>
+      screen.queryByLabelText(`Passage take ${n} playback`);
+    const expectNothingPicked = () => {
+      expect(mockSelectTake).not.toHaveBeenCalled();
+      expect(mockSetCanonical).not.toHaveBeenCalled();
+    };
+
+    /** Take 2 is official; take 1 is tapped forward to preview. */
+    async function previewOlderTake() {
+      mockSession = {
+        ...mockSession,
+        takes: [
+          take(1),
+          {
+            ...take(2),
+            isSelected: true,
+            isCanonical: true,
+            syncStatus: 'uploaded',
+          },
+        ],
+      };
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+      expect(frontCard(2)).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('passage-fan-1'));
+      await settle();
+      expect(frontCard(1)).toBeTruthy();
+    }
+
+    it('stays in front through Source Audio and back, and plays only on Play', async () => {
+      await previewOlderTake();
+
+      await flipMode();
+      expect(screen.getByTestId('passage-key-listen')).toBeTruthy();
+      expect(screen.queryByTestId('passage-key-play')).toBeNull();
+      await flipMode();
+
+      expect(frontCard(1)).toBeTruthy();
+      expect(frontCard(2)).toBeNull();
+      expect(screen.getByLabelText('Take 2, official, selected')).toBeTruthy();
+      expect(mockPlayTake).not.toHaveBeenCalled();
+      expect(mockPlaySource).not.toHaveBeenCalled();
+      expectNothingPicked();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't1' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('goes back to the official take once the player closes', async () => {
+      await previewOlderTake();
+
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      await settle();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+
+      expect(frontCard(2)).toBeTruthy();
+      expect(mockPlayTake).not.toHaveBeenCalled();
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't2' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('gives way to the take in use on another verse, though it covers that one too', async () => {
+      mockDraftingUnit = 'verse';
+      const cover = { startVerse: 22, endVerse: 23 };
+      mockSession = {
+        ...mockSession,
+        takes: [
+          { ...take(1), ...cover },
+          { ...take(2), ...cover, isSelected: true },
+        ],
+      };
+      const coverCard = (n: number) =>
+        screen.queryByLabelText(`Passage take ${n} · v. 22–23 playback`);
+      const stepVerse = async (actionName: string, landsOn: number) => {
+        await act(async () => {
+          await fireEvent(
+            screen.getByTestId('passage-verse-position'),
+            'accessibilityAction',
+            { nativeEvent: { actionName } },
+          );
+        });
+        await settle();
+        expect(mockSessionArgs.mock.calls.at(-1)?.[0]).toMatchObject({
+          selectedVerse: landsOn,
+        });
+      };
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+      expect(coverCard(2)).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('passage-fan-p1'));
+      await settle();
+      expect(coverCard(1)).toBeTruthy();
+
+      await stepVerse('increment', 23);
+
+      // Same open player and recorder, with take 1 still there to lead.
+      expect(screen.getByTestId('passage-player')).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('passage-fan-p1')).toBeTruthy();
+      expect(coverCard(2)).toBeTruthy();
+      expect(coverCard(1)).toBeNull();
+
+      await stepVerse('decrement', 22);
+      expect(coverCard(2)).toBeTruthy();
+      expect(coverCard(1)).toBeNull();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't2' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('gives way to a new take once it is recorded and saved', async () => {
+      await previewOlderTake();
+      mockStart.mockImplementationOnce(async () => {
+        mockSession = {
+          ...mockSession,
+          state: 'recording',
+          captureActive: true,
+        };
+      });
+      mockStop.mockImplementationOnce(async () => {
+        mockSession = { ...mockSession, state: 'saving', captureActive: false };
+      });
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      await screen.rerender(<PassageScreen />);
+      expect(screen.getByLabelText('Take 3, recording')).toBeTruthy();
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-eject'));
+      });
+      expect(mockStop).toHaveBeenCalledTimes(1);
+      await screen.rerender(<PassageScreen />);
+      mockSession = {
+        ...mockSession,
+        state: 'recorded',
+        takes: [take(1), take(2), { ...take(3), isSelected: true }],
+      };
+      await screen.rerender(<PassageScreen />);
+      await settle();
+
+      // Same open player and recorder, with take 1 still there to lead.
+      expect(screen.getByTestId('passage-player')).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('passage-fan-1')).toBeTruthy();
+      expect(frontCard(3)).toBeTruthy();
+      expect(frontCard(1)).toBeNull();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't3' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('still pauses a take playing when Source Audio takes over', async () => {
+      await previewOlderTake();
+      mockSession = { ...mockSession, state: 'playing', playingTakeId: 't1' };
+      await screen.rerender(<PassageScreen />);
+      expect(mockPauseTake).not.toHaveBeenCalled();
+
+      await flipMode();
+
+      expect(mockPauseTake).toHaveBeenCalled();
+      expectNothingPicked();
+    });
+  });
+
   describe('when Passage loses its route with a take playing', () => {
     const playing = () => {
       mockSession = {
