@@ -458,7 +458,7 @@ export function useSourceAudio({
       const currentUri = uriRef.current;
       if (!currentUri) return;
       const playGeneration = ++playGenerationRef.current;
-      const positionIntent = ++positionIntentRef.current;
+      let positionIntent = ++positionIntentRef.current;
       const ownsVerse = () =>
         playGeneration === playGenerationRef.current &&
         positionIntent === positionIntentRef.current;
@@ -547,27 +547,24 @@ export function useSourceAudio({
 
       const shouldSeekToVerse = seekToVerseOnNextPlayRef.current;
       seekToVerseOnNextPlayRef.current = false;
-      const timed =
-        shouldSeekToVerse &&
-        hasVerseStart(
-          verseRef.current,
-          timestampsRef.current,
-          dblIdRef.current,
-        );
+      const selectedVerseStart = () =>
+        hasVerseStart(verseRef.current, timestampsRef.current, dblIdRef.current)
+          ? verseStartMs(
+              verseRef.current,
+              timestampsRef.current,
+              dblIdRef.current,
+            )
+          : null;
       // A scrub still loading was superseded by this play, so start from its
       // position here. Changing verse since then takes over from the scrub.
       const pendingScrub = pendingScrubRef.current;
-      const scrubMs =
+      let scrubMs =
         !shouldSeekToVerse && pendingScrub?.uri === currentUri
           ? pendingScrub.ms
           : null;
-      const startMs = timed
-        ? verseStartMs(
-            verseRef.current,
-            timestampsRef.current,
-            dblIdRef.current,
-          )
-        : scrubMs;
+      let startMs = shouldSeekToVerse ? selectedVerseStart() : scrubMs;
+      // False when a verse picked mid-load has no timing, so play() can't report it.
+      let reportsVerse = true;
       // Load + optional verse offset via resume so a dropped pre-play seek retries.
       // Keep even 0ms timed starts attached to resume (verse 1 timed at top) (#884).
       loadingPlayGenerationRef.current = playGeneration;
@@ -586,6 +583,19 @@ export function useSourceAudio({
       try {
         await preparation.ready;
         if (playGeneration !== playGenerationRef.current) return;
+        // Set again only by a verse change since this play or its last scrub,
+        // so the new verse takes over from both. Claiming the position drops a
+        // scrub still waiting on the load.
+        if (seekToVerseOnNextPlayRef.current) {
+          seekToVerseOnNextPlayRef.current = false;
+          positionIntent = ++positionIntentRef.current;
+          scrubMs = null;
+          startMs = selectedVerseStart();
+          // In a timed chapter, a verse without a timing can't claim playback;
+          // the poll reports what's playing.
+          reportsVerse = startMs !== null || !timestampsRef.current?.length;
+          playingVerseRef.current = reportsVerse ? verseRef.current : null;
+        }
         if (startMs !== null) {
           await playbackRef.current.resume(
             ownsVerse() ? startMs : undefined,
@@ -594,7 +604,7 @@ export function useSourceAudio({
         } else {
           await playbackRef.current.play(currentUri);
         }
-        if (ownsVerse()) {
+        if (ownsVerse() && reportsVerse) {
           if (scrubMs !== null && timestampsRef.current?.length) {
             playingVerseRef.current = verseAtPositionMs(
               scrubMs,

@@ -1532,6 +1532,47 @@ describe('PassageScreen', () => {
       expect(mockPauseSource).toHaveBeenCalledTimes(1);
     });
 
+    it('stops Listen if it passed the new end before the passage loaded', async () => {
+      const playing = {
+        ...mockSource,
+        isPlaying: true,
+        durationMs: 100000,
+        positionMs: 40000,
+        verseTimestamps: timings,
+      };
+      mockTurning = true;
+      mockSource = playing;
+      const { rerender } = await render(<PassageScreen />);
+      mockSource = { ...playing, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      mockTurning = false;
+      mockPassage = {
+        ...ready,
+        reference: 'Mark 14:24',
+        verses: [
+          {
+            chapterNumber: 14,
+            verseNumber: 24,
+            text: 'This is my blood',
+            recorded: null,
+          },
+        ],
+      };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+
+      // A replay still reads the old end for a tick, and must keep playing.
+      mockSource = { ...playing, isPlaying: false, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      mockSource = { ...playing, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      mockSource = playing;
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+    });
+
     it("plays from its start, not back at the held passage's", async () => {
       mockTurning = true;
       mockSource = {

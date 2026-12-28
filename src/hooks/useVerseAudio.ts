@@ -1031,7 +1031,15 @@ export function useVerseAudio({
           return false;
         const message = error instanceof Error ? error.message : 'pause failed';
         setErrorMessage(message);
-        dispatch({ type: 'ERROR', message });
+        // Follow the recorder: while the take is still live or paused, Pause,
+        // Finish, Discard and the leave prompt must reach it. ERROR would
+        // strand it with the mic on.
+        const status = recording.getStatus();
+        if (status === 'paused') {
+          dispatch({ type: 'PAUSE' });
+        } else if (status !== 'recording') {
+          dispatch({ type: 'ERROR', message });
+        }
         return false;
       }
     },

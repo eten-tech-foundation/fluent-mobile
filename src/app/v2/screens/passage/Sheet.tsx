@@ -521,8 +521,14 @@ export function Sheet({
   const lastPositionRef = useRef(positionMs);
   useEffect(() => {
     const last = lastPositionRef.current;
+    if (spanEnd === null) {
+      // The new end isn't known mid-turn, so don't advance: a crossing now
+      // still counts once it is. A turn back does move the start down.
+      lastPositionRef.current = Math.min(last, positionMs);
+      return;
+    }
     lastPositionRef.current = positionMs;
-    if (spanEnd === null || !isPlaying) return;
+    if (!isPlaying) return;
     if (last < spanEnd && positionMs >= spanEnd) void pauseSource();
   }, [spanEnd, isPlaying, positionMs, pauseSource]);
   // Play is off on a note, so the chapter can't keep playing under it.

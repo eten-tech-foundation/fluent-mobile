@@ -142,16 +142,14 @@ export function PericopePages({
             const i = Math.round(e.nativeEvent.contentOffset.x / width);
             const next = steps.units[i];
             if (!next || i === shown.current) return;
-            if (!steps.go(next.anchorVerse)) {
-              // A save may begin after the swipe starts. Restore the real
-              // page rather than leaving the stopped gesture on a neighbor.
-              listRef.current?.scrollToIndex({
-                index,
-                animated: !reduceMotion,
-              });
-              return;
-            }
-            shown.current = i;
+            steps.go(next.anchorVerse);
+            // The pager follows the anchor, not the gesture: a save can refuse
+            // the turn, and so can the leave prompt after `go` accepts it. A
+            // turn that goes through changes `index`, which scrolls there.
+            listRef.current?.scrollToIndex({
+              index,
+              animated: !reduceMotion,
+            });
           }}
           extraData={script}
           renderItem={({ item }) => {

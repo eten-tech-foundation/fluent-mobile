@@ -1,5 +1,11 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react-native';
+import { FlatList } from 'react-native';
+import {
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react-native';
 import type { ChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
 import type { BibleUnit } from '../../../../utils/bibleTabUnits';
 import { PericopePages } from './PericopePages';
@@ -31,14 +37,14 @@ function steps(count: number, index: number): ChapterPericopeSteps {
   };
 }
 
+const pages = (value: ChapterPericopeSteps) => (
+  <PericopePages steps={value} script={null} hasMoreNotes={false} />
+);
+
+const renderSteps = (value: ChapterPericopeSteps) => render(pages(value));
+
 const renderAt = (count: number, index: number) =>
-  render(
-    <PericopePages
-      steps={steps(count, index)}
-      script={null}
-      hasMoreNotes={false}
-    />,
-  );
+  renderSteps(steps(count, index));
 
 describe('PericopePages', () => {
   it('shows the title and its place in the chapter instead of dots past 12', async () => {
@@ -56,5 +62,39 @@ describe('PericopePages', () => {
       12,
     );
     expect(screen.queryByText('5 of 12')).toBeNull();
+  });
+
+  it('snaps back while a swipe is pending, then scrolls once the index changes', async () => {
+    const scrollToIndex = jest
+      .spyOn(FlatList.prototype, 'scrollToIndex')
+      .mockImplementation(() => undefined);
+    try {
+      // Accepted, but a leave prompt can still refuse it: the index stays.
+      const pending = steps(3, 0);
+      const { rerender } = await renderSteps(pending);
+      await fireEvent(screen.getByTestId('passage-pericope-pages'), 'layout', {
+        nativeEvent: { layout: { width: 300, height: 600 } },
+      });
+      scrollToIndex.mockClear();
+
+      await fireEvent(
+        screen.getByTestId('passage-pericope-pager'),
+        'momentumScrollEnd',
+        { nativeEvent: { contentOffset: { x: 300 } } },
+      );
+      expect(pending.go).toHaveBeenCalledWith(2);
+      expect(scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(scrollToIndex).toHaveBeenLastCalledWith(
+        expect.objectContaining({ index: 0 }),
+      );
+
+      await rerender(pages(steps(3, 1)));
+      expect(scrollToIndex).toHaveBeenCalledTimes(2);
+      expect(scrollToIndex).toHaveBeenLastCalledWith(
+        expect.objectContaining({ index: 1 }),
+      );
+    } finally {
+      scrollToIndex.mockRestore();
+    }
   });
 });

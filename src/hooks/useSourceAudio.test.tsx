@@ -1086,6 +1086,132 @@ describe('useSourceAudio', () => {
     expect(onPlayingVerseChange).toHaveBeenLastCalledWith(2);
   });
 
+  it('starts at the newly selected verse when it changes while play() is still loading', async () => {
+    const uri = 'https://cdn.example/ch.mp3';
+    fetchChapterSourceAudio.mockResolvedValue({
+      provider: 'aquifer',
+      bible: { name: 'BSB', abbreviation: 'BSB' },
+      bookCode: 'MRK',
+      chapter: 1,
+      items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+      verseTimestamps: [
+        { verse: 1, startSeconds: 0 },
+        { verse: 5, startSeconds: 4 },
+      ],
+    });
+    let resolveLoad!: () => void;
+    mockPlaybackLoad.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveLoad = resolve;
+        }),
+    );
+    mockPlaybackResume.mockImplementation(async (ms?: number) => {
+      playbackState.positionMs = ms ?? 0;
+    });
+
+    const { result, rerender } = await renderHook(
+      (props: ReturnType<typeof baseArgs>) => useSourceAudio(props),
+      { initialProps: baseArgs() },
+    );
+    await waitFor(() => expect(result.current.loadState).toBe('ready'));
+
+    let starting!: Promise<void>;
+    await act(async () => {
+      starting = result.current.play();
+    });
+    await waitFor(() => expect(mockPlaybackLoad).toHaveBeenCalledTimes(1));
+    expect(mockPlaybackResume).not.toHaveBeenCalled();
+
+    await rerender({ ...baseArgs(), verse: 5 });
+    await act(async () => {
+      resolveLoad();
+      await starting;
+    });
+
+    expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+    expect(mockPlaybackResume).toHaveBeenCalledWith(4000, uri);
+    expect(result.current.status).toBe('playing');
+    expect(onPlayingVerseChange).toHaveBeenLastCalledWith(5);
+  });
+
+  describe('changing verse while play() is still loading', () => {
+    const uri = 'https://cdn.example/ch.mp3';
+
+    async function playWhileLoading(verse: number) {
+      fetchChapterSourceAudio.mockResolvedValue({
+        provider: 'aquifer',
+        bible: { name: 'BSB', abbreviation: 'BSB' },
+        bookCode: 'MRK',
+        chapter: 1,
+        items: [{ format: 'mp3', url: uri, scope: 'chapter' }],
+        verseTimestamps: [
+          { verse: 1, startSeconds: 0 },
+          { verse: 5, startSeconds: 4 },
+        ],
+      });
+      let resolveLoad!: () => void;
+      mockPlaybackLoad.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            resolveLoad = resolve;
+          }),
+      );
+      mockPlaybackResume.mockImplementation(async (ms?: number) => {
+        playbackState.positionMs = ms ?? 0;
+      });
+      const { result, rerender } = await renderHook(
+        (props: ReturnType<typeof baseArgs>) => useSourceAudio(props),
+        { initialProps: { ...baseArgs(), verse } },
+      );
+      await waitFor(() => expect(result.current.loadState).toBe('ready'));
+      let starting!: Promise<void>;
+      await act(async () => {
+        starting = result.current.play();
+      });
+      await waitFor(() => expect(mockPlaybackLoad).toHaveBeenCalledTimes(1));
+      return { result, rerender, starting, resolveLoad };
+    }
+
+    it('neither seeks to the old verse nor reports an untimed new one', async () => {
+      const view = await playWhileLoading(5);
+      const { result } = view;
+
+      await view.rerender({ ...baseArgs(), verse: 3 });
+      await act(async () => {
+        view.resolveLoad();
+        await view.starting;
+      });
+
+      expect(mockPlaybackPlay).toHaveBeenCalledWith(uri);
+      expect(mockPlaybackResume).not.toHaveBeenCalled();
+      expect(mockPlaybackSeek).not.toHaveBeenCalled();
+      expect(result.current.status).toBe('playing');
+      expect(onPlayingVerseChange).not.toHaveBeenCalledWith(3);
+      // The poll reports the verse that is really playing.
+      expect(onPlayingVerseChange).toHaveBeenLastCalledWith(1);
+    });
+
+    it('drops a scrub that was waiting on the load', async () => {
+      const view = await playWhileLoading(1);
+      let scrubbing!: Promise<void>;
+      await act(async () => {
+        scrubbing = view.result.current.seek(2000);
+      });
+
+      await view.rerender({ ...baseArgs(), verse: 5 });
+      await act(async () => {
+        view.resolveLoad();
+        await Promise.all([view.starting, scrubbing]);
+      });
+
+      expect(mockPlaybackSeek).not.toHaveBeenCalled();
+      expect(mockPlaybackResume).toHaveBeenCalledTimes(1);
+      expect(mockPlaybackResume).toHaveBeenCalledWith(4000, uri);
+      expect(onPlayingVerseChange).toHaveBeenLastCalledWith(5);
+    });
+  });
+
   it('does not finish timed play() after stop clears an in-flight load', async () => {
     fetchChapterSourceAudio.mockResolvedValue({
       provider: 'aquifer',

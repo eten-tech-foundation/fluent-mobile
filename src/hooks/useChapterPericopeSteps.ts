@@ -52,7 +52,10 @@ export function useChapterPericopeSteps({
   isStopPending: () => boolean;
   resetCapture: () => void;
   stepAfterDelete: (request: () => void) => boolean;
-  /** Capture in progress or saving — same lock as verse pages. */
+  /**
+   * The recorder can't be left yet, e.g. saving or starting. A live or paused
+   * take doesn't lock: turning asks to Resume or Discard first.
+   */
   locked: boolean;
 }): ChapterPericopeSteps | null {
   const [units, setUnits] = useState<BibleUnit[]>([]);
@@ -172,7 +175,10 @@ export type ChapterPericopeSteps = {
   previous: number | null;
   next: number | null;
   current: number;
-  /** Whether the requested page turn was accepted. */
+  /**
+   * Whether the requested page turn was accepted. The leave prompt can still
+   * refuse it, so only a change of `index` means the page turned.
+   */
   go: (anchorVerse: number) => boolean;
   locked: boolean;
 };

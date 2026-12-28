@@ -1818,15 +1818,49 @@ describe('useVerseAudio', () => {
       expect(result.current.state).toBe('paused');
     });
 
-    it('reports a native pause that fails', async () => {
-      const { result, token } = await recordLive();
-      mockRecordingPause.mockRejectedValueOnce(new Error('pause broke'));
-      await act(async () => {
-        expect(await result.current.pauseForLeave(token)).toBe(false);
-      });
-      expect(result.current.state).toBe('error');
-      expect(result.current.errorMessage).toBe('pause broke');
-    });
+    it.each(['pauseForLeave', 'pause'] as const)(
+      'reports a native pause that fails in %s but keeps the live take recording',
+      async kind => {
+        const { result, token } = await recordLive();
+        mockRecordingPause.mockRejectedValueOnce(new Error('pause broke'));
+        await act(async () => {
+          if (kind === 'pause') await result.current.pause();
+          else expect(await result.current.pauseForLeave(token)).toBe(false);
+        });
+        expect(result.current.errorMessage).toBe('pause broke');
+        expect(mockRecordingState.status).toBe('recording');
+        expect(result.current.state).toBe('recording');
+        expect(result.current.getCaptureToken()).toBe(token);
+
+        // The mic is still live, so the same take can be paused again.
+        await act(async () => {
+          expect(await result.current.pauseForLeave(token)).toBe(true);
+        });
+        expect(result.current.state).toBe('paused');
+      },
+    );
+
+    it.each([
+      { kind: 'pauseForLeave', status: 'paused', state: 'paused' },
+      { kind: 'pause', status: 'paused', state: 'paused' },
+      { kind: 'pauseForLeave', status: 'idle', state: 'error' },
+      { kind: 'pause', status: 'idle', state: 'error' },
+    ] as const)(
+      'reads $state when $kind fails after the recorder went $status',
+      async ({ kind, status, state }) => {
+        const { result, token } = await recordLive();
+        mockRecordingPause.mockImplementationOnce(async () => {
+          mockRecordingState.status = status;
+          throw new Error('pause broke');
+        });
+        await act(async () => {
+          if (kind === 'pause') await result.current.pause();
+          else expect(await result.current.pauseForLeave(token)).toBe(false);
+        });
+        expect(result.current.errorMessage).toBe('pause broke');
+        expect(result.current.state).toBe(state);
+      },
+    );
 
     it('keeps the take paused when the prompt Resume fails, so it can be retried', async () => {
       const { result, token } = await recordLive();
