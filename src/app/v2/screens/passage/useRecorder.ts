@@ -111,6 +111,7 @@ export function useRecorder({
   unit,
   openVerse,
   sessionVerse,
+  expanded,
   showing,
   focused,
   downloading,
@@ -131,6 +132,8 @@ export function useRecorder({
    * it a passage records under its first verse in this chapter.
    */
   sessionVerse?: number;
+  /** The player is open, in either mode; a tile tapped forward lasts as long. */
+  expanded: boolean;
   /** The player is open in Record mode; leaving it commits a pending delete. */
   showing: boolean;
   /** Passage has its route; a screen pushed over it (Book) takes it. */
@@ -845,11 +848,11 @@ export function useRecorder({
     }
   }, [shown, asking]);
 
-  // A tile tapped forward leads on its verse until a take starts or Record
-  // closes.
+  // A tile tapped forward leads on its verse until a take starts or the player
+  // closes. Switching to source audio and back keeps it (#1081).
   useEffect(() => {
     setViewId(null);
-  }, [verse, held, shown]);
+  }, [verse, held, expanded]);
 
   // Closing the player or leaving Record hides the undo, so it commits.
   const { commit: commitDelete } = deletion;

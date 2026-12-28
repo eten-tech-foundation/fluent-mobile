@@ -284,6 +284,7 @@ export function Sheet({
     unit,
     openVerse,
     sessionVerse: recovery?.verse,
+    expanded,
     showing: expanded && recordMode,
     focused,
     downloading: downloadState === 'downloading',
