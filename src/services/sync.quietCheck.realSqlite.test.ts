@@ -72,10 +72,14 @@ async function fixtureDb(): Promise<DB> {
   return db;
 }
 
-const queueClaim = (db: DB) =>
+const queueClaim = (
+  db: DB,
+  { userId = 7, status = 'pending' }: { userId?: number; status?: string } = {},
+) =>
   db.execute(
     `INSERT INTO chapter_claim_queue (chapter_assignment_id, user_id, claimed_at, sync_status)
-     VALUES (10, 7, '2026-01-01', 'pending')`,
+     VALUES (10, ?, '2026-01-01', ?)`,
+    [userId, status],
   );
 
 describeReal('catalogue quiet check against real SQLite', () => {
@@ -173,6 +177,20 @@ describeReal('catalogue quiet check against real SQLite', () => {
     await queueClaim(db);
     sql = [];
 
+    expect(await focus()).toBe(false);
+    expect(count(isClaims)).toBe(1);
+  });
+
+  it('finds a claim the server rejected that still waits for its pull (#1041)', async () => {
+    await focus();
+    // Another account's row does not hold this account's refresh.
+    await queueClaim(db, { userId: 8, status: 'claim_rejected' });
+    sql = [];
+    expect(await focus()).toBe(true);
+    expect(count(isClaims)).toBe(1);
+
+    await queueClaim(db, { status: 'claim_rejected' });
+    sql = [];
     expect(await focus()).toBe(false);
     expect(count(isClaims)).toBe(1);
   });

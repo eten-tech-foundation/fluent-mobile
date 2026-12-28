@@ -2,18 +2,24 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { getPericopeForVerse } from '../db/queries';
 import { getProjectPericopeSetId } from '../db/repository';
 import type { DraftingUnit } from '../services/draftingUnitPreference';
+import type { CaptureControls } from '../types/captureControls';
 import type { ChapterAssignmentData } from '../types/db/types';
 import { useRecordSession } from './useRecordSession';
+import type { VerseAudioState } from './verseAudioReducer';
+
+let mockAudioState: VerseAudioState = 'idle';
+let mockResumePending = false;
 
 jest.mock('./useVerseAudio', () => ({
   useVerseAudio: () => ({
-    state: 'idle',
+    state: mockAudioState,
     takes: [],
     recoveredElapsedMs: 0,
     takesLoaded: true,
     errorMessage: null,
     resume: jest.fn(),
     discardCapture: jest.fn(),
+    isResumePending: () => mockResumePending,
   }),
 }));
 
@@ -167,5 +173,89 @@ describe('useRecordSession pericope resolution', () => {
     expect(result.current.activePericope).toEqual(later);
     expect(result.current.pericopeUnavailable).toBe(false);
     expect(result.current.effectiveUnit).toBe('pericope');
+  });
+});
+
+describe('useRecordSession capture controls', () => {
+  beforeEach(() => {
+    mockAudioState = 'idle';
+    mockResumePending = false;
+  });
+  afterAll(() => {
+    mockAudioState = 'idle';
+    mockResumePending = false;
+  });
+
+  async function renderControls(state: VerseAudioState) {
+    mockAudioState = state;
+    const onRegister = jest.fn<void, [CaptureControls | null]>();
+    const { rerender } = await renderHook(() =>
+      useRecordSession({
+        chapterData: chapter,
+        userId: 7,
+        selectedVerse: 22,
+        versesLength: 72,
+        draftingUnit: 'verse',
+        onRegisterCaptureControls: onRegister,
+      }),
+    );
+    return {
+      latest: () => onRegister.mock.calls.at(-1)?.[0] ?? null,
+      moveTo: async (next: VerseAudioState) => {
+        mockAudioState = next;
+        await rerender(undefined);
+      },
+    };
+  }
+
+  function required(controls: CaptureControls | null) {
+    if (!controls) throw new Error('capture controls were not registered');
+    return controls;
+  }
+
+  async function registeredControls(state: VerseAudioState) {
+    return required((await renderControls(state)).latest());
+  }
+
+  it('reads live while recording', async () => {
+    const controls = await registeredControls('recording');
+
+    expect(controls.isLive()).toBe(true);
+  });
+
+  it('reads live on a paused take only while its Resume is pending (#884)', async () => {
+    const controls = await registeredControls('paused');
+    expect(controls.isLive()).toBe(false);
+
+    // The state still reads paused until native resume settles, and nothing
+    // re-renders in between.
+    mockResumePending = true;
+    expect(controls.isLive()).toBe(true);
+
+    mockResumePending = false;
+    expect(controls.isLive()).toBe(false);
+  });
+
+  it('reads live once a session that mounted idle starts recording', async () => {
+    const session = await renderControls('idle');
+    expect(session.latest()).toBeNull();
+
+    await session.moveTo('recording');
+
+    expect(required(session.latest()).isLive()).toBe(true);
+  });
+
+  it('follows a recording into a paused take and its pending Resume (#884)', async () => {
+    const session = await renderControls('recording');
+    const controls = required(session.latest());
+    expect(controls.isLive()).toBe(true);
+
+    // The parent keeps the controls it was handed when recording started.
+    await session.moveTo('paused');
+    expect(session.latest()).toBe(controls);
+    expect(controls.isLive()).toBe(false);
+
+    mockResumePending = true;
+    expect(controls.isLive()).toBe(true);
   });
 });

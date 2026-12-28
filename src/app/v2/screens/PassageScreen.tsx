@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft } from '../../../components/ui/icons';
+import { ArrowLeft, UndoBold } from '../../../components/ui/icons';
 import { LoadingSpinner } from '../../../components/ui/LoadingSpinner';
 import { RoundButton } from '../../../components/ui/RoundButton';
 import { usePassage } from '../../../hooks/usePassage';
@@ -82,13 +82,13 @@ export default function PassageScreen() {
   const { onCaptureActiveChange, onRegisterCaptureControls, guardAction } =
     useRecordCaptureLeaveGuard();
   useDraftingUploadHold();
-  const { passage, download, downloadState, reload } = usePassage(
+  const { passage, turning, download, downloadState, reload } = usePassage(
     chapterId,
     activeAnchorVerse,
     projectUnitId,
     recovery?.unit,
   );
-  const sync = useHeaderSync({ onSyncComplete: reload, guard: guardAction });
+  const sync = useHeaderSync({ guard: guardAction });
   const { refresh: refreshSyncStatus } = sync;
   const downloadBusy = useRef(false);
   useEffect(() => {
@@ -149,6 +149,29 @@ export default function PassageScreen() {
       </View>
     );
   }
+  if (passage.status === 'error') {
+    return (
+      <View style={[styles.screen, styles.centered]}>
+        <Text style={styles.message}>This couldn't be loaded.</Text>
+        <RoundButton
+          variant="flat"
+          icon={UndoBold}
+          label="Retry"
+          accessibilityLabel="Retry"
+          onPress={reload}
+          testID="passage-error-retry"
+        />
+        <RoundButton
+          variant="flat"
+          icon={ArrowLeft}
+          label="Go back"
+          accessibilityLabel="Go back"
+          onPress={() => router.back()}
+          testID="passage-error-back"
+        />
+      </View>
+    );
+  }
   if (passage.status === 'missing') {
     return (
       <View style={[styles.screen, styles.centered]}>
@@ -168,6 +191,7 @@ export default function PassageScreen() {
     <View style={styles.screen}>
       <Sheet
         passage={passage}
+        turning={turning}
         userId={userId}
         onReload={reload}
         chapterName={chapterName}

@@ -85,6 +85,8 @@ To test from a PR before merge, add the **`nightly-preview`** label (forces a bu
 
 Weekly Monday + `workflow_dispatch`: [`.github/workflows/expo-sdk-align.yml`](workflows/expo-sdk-align.yml) runs online `expo install --fix`, full `expo-doctor`, and opens/updates one PR on `chore/expo-sdk-align`.
 
+The drift check (`scripts/expo-sdk-align-check.cjs`) fails the job before any dependency change or token request if the Expo CLI errors, returns unexpected output, falls back to offline data, or proposes a new Expo or RN major/minor. Those line changes need a human ticket. After `--fix`, the job also fails before doctor or any token request unless `@react-native/jest-preset` and `@react-native/typescript-config` exactly match the final `react-native` version. Dispatch with `dry_run` to build and verify the candidate without requesting a token or opening a PR.
+
 | Secret | Purpose |
 |--------|---------|
 | `EXPO_SDK_ALIGN_APP_ID` + `EXPO_SDK_ALIGN_APP_PRIVATE_KEY` | Preferred: GitHub App credentials so the bot PR still triggers required checks |

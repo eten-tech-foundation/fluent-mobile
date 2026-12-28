@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
 import { getPericopesForChapter } from '../db/queries';
 import { getProjectPericopeSetId } from '../db/repository';
+import { onSyncComplete } from '../services/syncEvents';
 import {
   buildBibleUnits,
   unitContainsVerse,
@@ -11,6 +13,11 @@ import type { VerseAudioState } from './verseAudioReducer';
 import { useVerseStep } from './useVerseStep';
 
 const log = logger.create('useChapterPericopeSteps');
+
+/** The query answers `[]` on a SQLite error; that is not an empty chapter. */
+function throwOnReadError(): never {
+  throw new Error('Chapter pericopes SQLite read failed');
+}
 
 /**
  * Ordered pericopes in this chapter for in-player swipe / Previous–Next (#884).
@@ -49,8 +56,23 @@ export function useChapterPericopeSteps({
   locked: boolean;
 }): ChapterPericopeSteps | null {
   const [units, setUnits] = useState<BibleUnit[]>([]);
+  // Sync can change the project's pericope set. usePassage re-reads on sync
+  // and refocus, so this list does too, or its ranges stop matching.
+  const [refreshes, setRefreshes] = useState(0);
+  const refresh = useCallback(() => setRefreshes(n => n + 1), []);
+  useEffect(() => onSyncComplete(refresh), [refresh]);
+  const sawFocus = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (sawFocus.current) refresh();
+      sawFocus.current = true;
+    }, [refresh]),
+  );
+  /** The chapter `units` came from; a failed refresh of it keeps them. */
+  const loadedChapter = useRef<string | null>(null);
 
   useEffect(() => {
+    const chapter = `${projectId}:${bookId}:${chapterNumber}`;
     if (!enabled || projectId === null || bookId <= 0) {
       setUnits(prev => (prev.length === 0 ? prev : []));
       return;
@@ -67,6 +89,7 @@ export function useChapterPericopeSteps({
           bookId,
           chapterNumber,
           setId,
+          throwOnReadError,
         );
         const built = buildBibleUnits({
           draftingUnit: 'pericope',
@@ -80,7 +103,9 @@ export function useChapterPericopeSteps({
         const inChapter = built.filter(u =>
           u.verses.some(v => v.chapterNumber === chapterNumber),
         );
-        if (!cancelled) setUnits(inChapter);
+        if (cancelled) return;
+        loadedChapter.current = chapter;
+        setUnits(inChapter);
       } catch (error) {
         log.error('Failed to load chapter pericopes', {
           error,
@@ -88,13 +113,23 @@ export function useChapterPericopeSteps({
           chapterNumber,
           projectId,
         });
-        if (!cancelled) setUnits(prev => (prev.length === 0 ? prev : []));
+        if (!cancelled && loadedChapter.current !== chapter) {
+          setUnits(prev => (prev.length === 0 ? prev : []));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [enabled, bookId, chapterNumber, projectId, chapterName, bookName]);
+  }, [
+    enabled,
+    bookId,
+    chapterNumber,
+    projectId,
+    chapterName,
+    bookName,
+    refreshes,
+  ]);
 
   const stepVerses = useMemo(
     () => units.map(u => ({ verseNumber: u.anchorVerse })),

@@ -586,7 +586,7 @@ async function enqueueObserverScriptureSnapshot(
       (item.resourceId ?? item.id) ===
       draftScriptureResourceId(request.chapterAssignmentId),
   );
-  if (scriptureRow) {
+  if (scriptureRow && isActiveRequestAccount(request.userId)) {
     getSharedDownloadQueueWorker().enqueueAdditional([scriptureRow]);
   }
 }

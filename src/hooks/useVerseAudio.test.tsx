@@ -1768,6 +1768,143 @@ describe('useVerseAudio', () => {
     expect(mockRecordingStart).toHaveBeenCalledTimes(1);
   });
 
+  describe('leaving a live take', () => {
+    async function recordLive() {
+      mockRecordingPause.mockImplementation(async () => {
+        mockRecordingState.status = 'paused';
+        return { uri: 'file:///tmp/take.aac', durationMs: 500 };
+      });
+      mockRecordingResume.mockImplementation(async () => {
+        mockRecordingState.status = 'recording';
+      });
+      const { result } = await renderHook(() => useVerseAudio(recoveryArgs()));
+      await waitFor(() => expect(result.current.state).toBe('idle'));
+      await act(async () => result.current.start());
+      return { result, token: result.current.getCaptureToken()! };
+    }
+
+    it('still pauses when the recovery marker cannot be written', async () => {
+      const { result, token } = await recordLive();
+      mockUpsertPausedTake.mockImplementationOnce(() => {
+        throw new Error('KV full');
+      });
+      await act(async () => {
+        expect(await result.current.pauseForLeave(token)).toBe(true);
+      });
+      expect(result.current.state).toBe('paused');
+      expect(result.current.errorMessage).toBeNull();
+
+      await act(async () => result.current.resumeForLeave(token));
+      expect(result.current.state).toBe('recording');
+    });
+
+    it('does not resume a take that replaced the one the prompt paused', async () => {
+      const { result, token } = await recordLive();
+      await act(async () => {
+        expect(await result.current.pauseForLeave(token)).toBe(true);
+      });
+      await act(async () => result.current.discardCapture());
+      await act(async () => result.current.start());
+      // Paused by hand, so the token is the only thing that tells them apart.
+      await act(async () => result.current.pause());
+      const replacement = result.current.getCaptureToken();
+      expect(replacement).not.toBeNull();
+      expect(replacement).not.toBe(token);
+      expect(mockRecordingState.status).toBe('paused');
+
+      await act(async () => result.current.resumeForLeave(token));
+      expect(mockRecordingResume).not.toHaveBeenCalled();
+      expect(mockRecordingState.status).toBe('paused');
+      expect(result.current.state).toBe('paused');
+    });
+
+    it('reports a native pause that fails', async () => {
+      const { result, token } = await recordLive();
+      mockRecordingPause.mockRejectedValueOnce(new Error('pause broke'));
+      await act(async () => {
+        expect(await result.current.pauseForLeave(token)).toBe(false);
+      });
+      expect(result.current.state).toBe('error');
+      expect(result.current.errorMessage).toBe('pause broke');
+    });
+
+    it('keeps the take paused when the prompt Resume fails, so it can be retried', async () => {
+      const { result, token } = await recordLive();
+      await act(async () => {
+        await result.current.pauseForLeave(token);
+      });
+      mockRecordingResume.mockRejectedValueOnce(new Error('mic busy'));
+      await act(async () => result.current.resumeForLeave(token));
+      expect(result.current.state).toBe('paused');
+      expect(result.current.errorMessage).toBe('mic busy');
+      expect(result.current.getCaptureToken()).toBe(token);
+
+      // The Record key's Resume can fail too without losing the take.
+      mockRecordingResume.mockRejectedValueOnce(new Error('mic busy'));
+      await act(async () => result.current.resume());
+      expect(result.current.state).toBe('paused');
+
+      await act(async () => result.current.resume());
+      expect(result.current.state).toBe('recording');
+      expect(result.current.errorMessage).toBeNull();
+    });
+
+    it.each(['prompt', 'manual'] as const)(
+      'pauses again when Close lands during a pending %s Resume',
+      async kind => {
+        const { result, token } = await recordLive();
+        await act(async () => {
+          await result.current.pauseForLeave(token);
+        });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        mockRecordingResume.mockImplementationOnce(async () => {
+          await gate;
+          mockRecordingState.status = 'recording';
+        });
+
+        let resuming!: Promise<void>;
+        let leaving!: Promise<boolean>;
+        await act(async () => {
+          resuming =
+            kind === 'prompt'
+              ? result.current.resumeForLeave(token)
+              : result.current.resume();
+          expect(result.current.isResumePending()).toBe(true);
+          leaving = result.current.pauseForLeave(token);
+        });
+        expect(mockRecordingPause).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          release();
+          await resuming;
+          expect(await leaving).toBe(true);
+        });
+        expect(mockRecordingPause).toHaveBeenCalledTimes(2);
+        expect(mockRecordingState.status).toBe('paused');
+        expect(result.current.state).toBe('paused');
+        expect(result.current.isResumePending()).toBe(false);
+      },
+    );
+
+    it('lets Close prompt when the pending Resume fails', async () => {
+      const { result, token } = await recordLive();
+      await act(async () => {
+        await result.current.pauseForLeave(token);
+      });
+      mockRecordingResume.mockRejectedValueOnce(new Error('mic busy'));
+      await act(async () => {
+        const resuming = result.current.resume();
+        expect(await result.current.pauseForLeave(token)).toBe(true);
+        await resuming;
+      });
+      expect(mockRecordingPause).toHaveBeenCalledTimes(1);
+      expect(result.current.state).toBe('paused');
+    });
+  });
+
   it('does not claim a native pause this request did not perform', async () => {
     mockRecordingPause.mockImplementation(async () => {
       // Another pause won while Close was waiting through the native hold.

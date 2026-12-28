@@ -31,6 +31,7 @@ import {
   startDownloadQueueAutoResume,
   stopDownloadQueueAutoResume,
 } from '../services/downloadQueueAutoResume';
+import { suspendDownloadQueueForAccountSwitch } from '../services/downloadQueueAccount';
 import {
   refreshSyncStatusStoreIfChanged,
   resetSyncStatusStore,
@@ -229,6 +230,9 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
       stopUploadProgressNotification();
       stopUploadOrchestrator();
       stopDownloadQueueAutoResume(stopAutoResume);
+      // Pause (not cancel) the previous account's in-flight download so its
+      // progress survives and the next account starts from an idle worker (#1048).
+      void suspendDownloadQueueForAccountSwitch();
       resetSyncStatusStore();
     };
     // userSwitchEpoch: stop/restart so pending downloads cannot resume for the previous account

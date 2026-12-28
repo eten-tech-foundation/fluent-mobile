@@ -27,6 +27,12 @@ export type PlaybackEngineDeps = {
 
 export type PlaybackEngine = PlayerApi & {
   getStatus(): PlayerStatus;
+  /**
+   * The owner accepted a natural finish and already shows idle. Cancels the
+   * startup checks of the playback that finished, so they can't report it as
+   * playing again. A newer command still waiting to start is left alone.
+   */
+  finish(): void;
 };
 
 const DEFAULT_LOAD_TIMEOUT_MS = 8000;
@@ -69,6 +75,8 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
   let playbackCommand = 0;
   /** Native play was requested but has not finished settling yet. */
   let startingPlayback: number | null = null;
+  /** Stop has paused native but its reset is still queued. */
+  let pendingStop: number | null = null;
   /** Position changes supersede corrective seeks without cancelling play. */
   let positionIntent = 0;
   let seekQueue: Promise<void> | null = null;
@@ -305,7 +313,16 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
         if (startingPlayback === command) startingPlayback = null;
       }
     },
+    finish() {
+      if (startingPlayback !== null && startingPlayback === playbackCommand) {
+        ++playbackCommand;
+        startingPlayback = null;
+      }
+      status = 'idle';
+    },
     async pause() {
+      // Stop already paused native; taking its command would skip the reset.
+      if (pendingStop !== null && pendingStop === playbackCommand) return;
       ++playbackCommand;
       // Native play can already have been issued while the public status is
       // still idle/paused (waiting for a corrective seek or duration probe).
@@ -337,10 +354,15 @@ export function createPlaybackEngine(deps: PlaybackEngineDeps): PlaybackEngine {
       // Do not call player.remove() here — usePlaybackEngine owns a singleton
       // player for the passage lifetime. remove() is only for unmount cleanup.
       player.pause();
-      await queueSeek(
-        0,
-        () => intent === positionIntent && command === playbackCommand,
-      );
+      pendingStop = command;
+      try {
+        await queueSeek(
+          0,
+          () => intent === positionIntent && command === playbackCommand,
+        );
+      } finally {
+        if (pendingStop === command) pendingStop = null;
+      }
       // Preparing another URI does not start playback or supersede Stop.
       if (command !== playbackCommand) return;
       setStatus('idle');

@@ -118,7 +118,7 @@ export function PericopePages({
             <Text style={styles.title} numberOfLines={1}>
               {title}
             </Text>
-            <Text style={styles.count}>{`of ${count}`}</Text>
+            <Text style={styles.count}>{`${index + 1} of ${count}`}</Text>
           </>
         )}
       </View>

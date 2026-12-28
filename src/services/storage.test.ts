@@ -22,6 +22,8 @@ import {
   addKnownUserId,
   clearUserSession,
   getActiveUserId,
+  getActiveUserGeneration,
+  clearActiveUserId,
   getKnownUserIds,
   getMasterDataLastSyncedAt,
   getMasterDataUpdatedAt,
@@ -63,6 +65,19 @@ describe('storage (KV wrapper)', () => {
     it('round-trips the active user id', () => {
       setActiveUserId('42');
       expect(getActiveUserId()).toBe('42');
+    });
+
+    it('changes the generation across account round trips and sign out', () => {
+      setActiveUserId('42');
+      const generation = getActiveUserGeneration();
+      setActiveUserId('42');
+      expect(getActiveUserGeneration()).toBe(generation);
+      switchActiveUser('77');
+      switchActiveUser('42');
+      expect(getActiveUserGeneration()).toBe(generation + 2);
+      clearActiveUserId();
+      expect(getActiveUserId()).toBe('');
+      expect(getActiveUserGeneration()).toBe(generation + 3);
     });
   });
 

@@ -7,6 +7,10 @@ import {
   getTransferTransportSnapshot,
   subscribeToTransferTransport,
 } from './connectivity';
+import {
+  getActiveDownloadUserId,
+  waitForDownloadQueueSuspend,
+} from './downloadQueueAccount';
 import { getSharedDownloadQueueWorker } from './downloadQueueWorkerSingleton';
 import { logger } from '../utils/logger';
 import {
@@ -21,6 +25,13 @@ export function startDownloadQueueAutoResume(): () => void {
 
   const evaluate = () => {
     void (async () => {
+      if (disposed) {
+        return;
+      }
+
+      // An account switch may still be pausing the previous account's
+      // transfer; never read the worker state or start before it settles.
+      await waitForDownloadQueueSuspend();
       if (disposed) {
         return;
       }
@@ -83,14 +94,28 @@ export function startDownloadQueueAutoResume(): () => void {
         return;
       }
 
+      // Only the active account's rows may auto-resume (#1048).
+      const userId = getActiveDownloadUserId();
+      if (userId === null) {
+        return;
+      }
+
       try {
-        const items = await getResumableDownloadItems(true);
-        if (disposed) {
+        const items = await getResumableDownloadItems(userId, true);
+        if (disposed || getActiveDownloadUserId() !== userId) {
           return;
         }
 
-        const resumable = items.filter(item =>
-          ['queued', 'paused', 'cancelled', 'failed'].includes(item.status),
+        const resumable = items.filter(
+          item =>
+            item.userId === userId &&
+            // An intentional UI pause survives an account round trip.
+            !worker.isUserPausedItem(item.id) &&
+            (['queued', 'paused', 'cancelled', 'failed'].includes(
+              item.status,
+            ) ||
+              (item.status === 'downloading' &&
+                worker.hasInterruptedPause(item.id))),
         );
 
         if (resumable.length === 0) {

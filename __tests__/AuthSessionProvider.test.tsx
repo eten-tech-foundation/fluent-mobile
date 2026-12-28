@@ -107,6 +107,11 @@ jest.mock('../src/services/downloadQueueAutoResume', () => ({
     mockStopDownloadQueueAutoResume(...args),
 }));
 
+const mockSuspendDownloadQueue = jest.fn(() => Promise.resolve());
+jest.mock('../src/services/downloadQueueAccount', () => ({
+  suspendDownloadQueueForAccountSwitch: () => mockSuspendDownloadQueue(),
+}));
+
 jest.mock('../src/services/recordingSync', () => ({
   registerRecordingUploadWorker: jest.fn(),
 }));
@@ -478,6 +483,23 @@ describe('AuthSessionProvider', () => {
       await fireEvent.press(getByTestId('sign-out'));
     });
     expect(mockStopDownloadQueueAutoResume).toHaveBeenCalledWith(null);
+  });
+
+  it('suspends (not cancels) the previous account downloads on switch and sign-out (#1048)', async () => {
+    const { getByTestId } = await renderRestoredSession();
+    expect(mockSuspendDownloadQueue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await fireEvent.press(getByTestId('switch-user'));
+    });
+    expect(mockSuspendDownloadQueue).toHaveBeenCalledTimes(1);
+    // Auto-resume restarts for the new account after the suspension.
+    expect(mockStartDownloadQueueAutoResume).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await fireEvent.press(getByTestId('sign-out'));
+    });
+    expect(mockSuspendDownloadQueue).toHaveBeenCalledTimes(2);
   });
 
   it('E2E holds apply together and survive an account switch', async () => {

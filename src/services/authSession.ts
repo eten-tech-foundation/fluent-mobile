@@ -14,6 +14,7 @@ import {
 } from './keychain';
 import {
   clearUserSession,
+  clearActiveUserId,
   getActiveUserId,
   getUserEmail,
   kvStorage,
@@ -104,7 +105,7 @@ export async function restoreSession(): Promise<SessionRestoreResult> {
 /** Clears the active in-memory token and KV session; keeps stored credentials. */
 export function signOut(): void {
   authToken.set(null);
-  kvStorage.removeItemSync(KV_KEYS.ACTIVE_USER_ID);
+  clearActiveUserId();
   clearUserSession();
   clearPassageResourceReuse();
   // Per-user chapter listing snapshots are keyed and gated by account, but

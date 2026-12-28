@@ -16,6 +16,7 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Gesture } from 'react-native-gesture-handler';
 import {
+  cancelAnimation,
   interpolate,
   LayoutAnimationConfig,
   useAnimatedStyle,
@@ -23,6 +24,7 @@ import {
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { NEXT_SPRING } from '../../../../components/ui/motion';
@@ -78,6 +80,7 @@ const PREVIEW_DELAY_MS = 600;
 /** How far the hero drags before a release opens or closes it. */
 const SNAP_AT = 0.35;
 const FLING = 500;
+type AnimationTarget = { id: number; open: boolean };
 
 /** One page now the FIA steps are hidden (Q11), so these stay off. */
 const NO_TURN = (label: string): KeyAction => ({
@@ -197,6 +200,7 @@ function listenKeys(
  */
 export function Sheet({
   passage,
+  turning,
   userId,
   onReload,
   anchorVerse,
@@ -214,6 +218,8 @@ export function Sheet({
   onPericopeAnchorChange,
 }: {
   passage: Ready;
+  /** `passage` is the last pericope, held while `anchorVerse`'s loads. */
+  turning: boolean;
   userId: number | null;
   /** Re-reads the passage, e.g. after recording claims its chapter. */
   onReload: () => void;
@@ -273,6 +279,7 @@ export function Sheet({
   const unit = passage.wholeChapter ? 'verse' : recovery?.unit ?? draftingUnit;
   const recorder = useRecorder({
     passage,
+    turning,
     userId,
     unit,
     openVerse,
@@ -459,7 +466,7 @@ export function Sheet({
     bookId: passage.assignment.bookId ?? 0,
     chapterNumber: passage.assignment.chapterNumber,
     projectId: passage.assignment.projectId,
-    chapterName: chapterName,
+    chapterName,
     bookName: passage.assignment.bookName ?? '',
     activeAnchor: anchorVerse,
     onChange: onPericopeAnchorChange ?? (() => undefined),
@@ -498,14 +505,16 @@ export function Sheet({
     source.durationMs,
     span,
   );
+  // The source is already on the next pericope while the last one is held, so
+  // the held one's span must not scrub, stop or rewind it.
   const seekSource =
-    source.durationMs > 0
+    source.durationMs > 0 && !turning
       ? (ratio: number) => {
           void source.seek(windowSeekMs(ratio, source.durationMs, span));
         }
       : undefined;
   // Listen ends with the passage, and plays it again from the top.
-  const spanEnd = span?.endMs ?? null;
+  const spanEnd = turning ? null : span?.endMs ?? null;
   const { isPlaying, positionMs, pause: pauseSource } = source;
   // Only crossing the end stops it: right after a replay's rewind the
   // position can still read the old end for a tick.
@@ -521,14 +530,15 @@ export function Sheet({
     if (noteOpen && isPlaying) void pauseSource();
   }, [noteOpen, isPlaying, pauseSource]);
   const rewind = async () => {
-    if (span && source.positionMs >= span.endMs) {
+    if (span && !turning && source.positionMs >= span.endMs) {
       await source.seek(span.startMs);
     }
   };
   // Verse mode marks its own place once the source stops. Without verse
-  // timings the source can't say which verse is playing, so it claims none.
+  // timings the source can't say which verse is playing, so neither mode
+  // claims one (#884).
   const timed = (source.verseTimestamps?.length ?? 0) > 0;
-  const heardVerse = steps && (!isPlaying || !timed) ? null : playingVerse;
+  const heardVerse = !timed || (steps && !isPlaying) ? null : playingVerse;
   // Verse mode takes up the last verse heard once the source stops, so Record
   // opens there. Moving it mid-play would seek against the playback.
   const goVerse = steps?.go;
@@ -587,12 +597,37 @@ export function Sheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playAt, stepCurrent, loadState, showRecord, expanded]);
 
-  const settled = useCallback(() => {
-    haptics.press();
-    setAtRest(true);
-  }, [haptics]);
+  // A new open transition earns a tick; springing back to an already-open
+  // player only restores its resting layout. Ignore callbacks it supersedes.
+  const animation = useRef({ id: 0, open: false, tick: false });
+  const targetOnUI = useSharedValue<AnimationTarget>({ id: 0, open: false });
+  const heroDragStart = useSharedValue<AnimationTarget>({ id: 0, open: false });
+  const headerDragStart = useSharedValue<AnimationTarget>({
+    id: 0,
+    open: false,
+  });
+  const settled = useCallback(
+    (id: number) => {
+      const current = animation.current;
+      if (current.id !== id || !current.open) return;
+      if (current.tick) {
+        current.tick = false;
+        haptics.press();
+      }
+      setAtRest(true);
+    },
+    [haptics],
+  );
   const animateTo = useCallback(
     (open: boolean, velocity = 0) => {
+      const previous = animation.current;
+      const id = previous.id + 1;
+      animation.current = {
+        id,
+        open,
+        tick: open && (!previous.open || previous.tick),
+      };
+      targetOnUI.value = { id, open };
       setExpanded(open);
       if (open) setPlayerOpened(true);
       // Hundreds of phrases resizing with the script every frame is the
@@ -601,15 +636,22 @@ export function Sheet({
       // The hero previews the first verses, wherever the player was scrolled.
       if (!open) scriptRef.current?.scrollTo({ y: 0, animated: true });
       const target = open ? 1 : 0;
+      cancelAnimation(progress);
+      // A drag can reach 1 before the spring runs, skipping its callback.
+      if (open && Math.abs(progress.value - 1) < 0.01) {
+        progress.value = 1;
+        settled(id);
+        return;
+      }
       const done = (finished?: boolean) => {
         'worklet';
-        if (finished && open) scheduleOnRN(settled);
+        if (finished && open) scheduleOnRN(settled, id);
       };
       progress.value = reduceMotion
         ? withTiming(target, { duration: 0 }, done)
         : withSpring(target, { ...NEXT_SPRING, velocity }, done);
     },
-    [progress, reduceMotion, settled],
+    [progress, reduceMotion, settled, targetOnUI],
   );
   const open = useCallback(
     (record: boolean) => {
@@ -626,6 +668,7 @@ export function Sheet({
     getCaptureToken,
     pauseForLeave,
     resumeForLeave,
+    isResumePending,
     captureState,
   } = recorder;
   type LeavePrompt = { token: object; pausedByPrompt: boolean };
@@ -662,21 +705,31 @@ export function Sheet({
       return;
     const attempt: LeavePrompt = { token, pausedByPrompt: false };
     leaveAttempt.current = attempt;
+    // A Resume still starting reads paused, but the mic is about to go live
+    // and would record under the prompt.
+    const needsPause = captureState === 'recording' || isResumePending();
     void (async () => {
-      if (captureState === 'recording') {
+      if (needsPause) {
         attempt.pausedByPrompt = await pauseForLeave(token);
       }
       if (leaveAttempt.current !== attempt) return;
       if (
         getCaptureToken() !== token ||
-        (captureState === 'recording' && !attempt.pausedByPrompt)
+        (needsPause && !attempt.pausedByPrompt)
       ) {
         leaveAttempt.current = null;
         return;
       }
       setLeaving(attempt);
     })();
-  }, [capturing, captureState, animateTo, getCaptureToken, pauseForLeave]);
+  }, [
+    capturing,
+    captureState,
+    animateTo,
+    getCaptureToken,
+    pauseForLeave,
+    isResumePending,
+  ]);
   const leaveDialog: Omit<DialogProps, 'visible'> | null = leaving
     ? {
         title: CAPTURE_LEAVE_TITLE,
@@ -721,27 +774,46 @@ export function Sheet({
     return () => sub.remove();
   }, [expanded, focused, close, noteOpen]);
 
+  const beginDrag = (id: number) => {
+    if (animation.current.id === id) setAtRest(false);
+  };
+  const finishDrag = (id: number, open: boolean | null, velocity: number) => {
+    const current = animation.current;
+    // A newer command (such as Android Back) wins over a queued drag end.
+    if (current.id !== id) return;
+    animateTo(open ?? current.open, velocity);
+  };
+
   // The collapsed hero drags open; once open, only the header drags it
   // closed, so the script keeps its own scrolling.
-  const drag = (enabled: boolean) =>
+  const drag = (enabled: boolean, began: SharedValue<AnimationTarget>) =>
     Gesture.Pan()
       .enabled(enabled)
       .activeOffsetY([-12, 12])
       .onStart(() => {
-        scheduleOnRN(setAtRest, false);
+        const target = targetOnUI.value;
+        began.value = target;
+        scheduleOnRN(beginDrag, target.id);
       })
       .onUpdate(e => {
-        const start = expanded ? 1 : 0;
+        const start = began.value;
+        if (start.id !== targetOnUI.value.id) return;
         progress.value = Math.min(
           1,
-          Math.max(0, start - e.translationY / range),
+          Math.max(0, Number(start.open) - e.translationY / range),
         );
       })
-      .onEnd(e => {
-        const shouldOpen = expanded
+      .onEnd((e, success) => {
+        const start = began.value;
+        if (start.id !== targetOnUI.value.id) return;
+        if (!success) {
+          scheduleOnRN(finishDrag, start.id, null, 0);
+          return;
+        }
+        const shouldOpen = start.open
           ? progress.value > 1 - SNAP_AT && e.velocityY < FLING
           : progress.value > SNAP_AT || e.velocityY < -FLING;
-        scheduleOnRN(animateTo, shouldOpen, -e.velocityY / range);
+        scheduleOnRN(finishDrag, start.id, shouldOpen, -e.velocityY / range);
       });
 
   // Overlaps the materials fading out on the same cream, so the keys come
@@ -791,8 +863,8 @@ export function Sheet({
             scriptHeight: [preview, fullScript],
             actionsTop,
           }}
-          openGesture={drag(!expanded)}
-          closeGesture={drag(expanded && !capturing)}
+          openGesture={drag(!expanded, heroDragStart)}
+          closeGesture={drag(expanded && !capturing, headerDragStart)}
           scriptRef={scriptRef}
           onHeaderLayout={setHeader}
           onActionsLayout={setActions}
@@ -903,7 +975,7 @@ export function Sheet({
             listen={{
               progress: sourceProgress,
               onSeek: seekSource,
-              verseChips: steps === null || timed,
+              verseChips: timed,
             }}
             notices={recorder.notices}
             notesStatus={

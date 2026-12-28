@@ -1225,6 +1225,145 @@ describe('createPlaybackEngine', () => {
     expect(statuses.at(-1)).toBe('paused');
   });
 
+  it.each([
+    { label: 'with target offset', positionMs: 500 },
+    { label: 'without target offset', positionMs: undefined },
+  ])(
+    'does not report playing again when the track finishes during resume $label startup',
+    async ({ positionMs }) => {
+      const uri = 'file:///short.m4a';
+      // Zero duration makes the no-offset resume wait on its startup probe.
+      const player = makeFakePlayer({ durationSec: 0 });
+      const nativePlay = player.play.bind(player);
+      player.play = () => {
+        nativePlay();
+        player.pause();
+      };
+      const reached = deferred();
+      const gate = deferred();
+      const onStatusChange = jest.fn();
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => {
+          reached.release();
+          await gate.promise;
+        },
+        onStatusChange,
+      });
+      await engine.load(uri);
+      const resuming = engine.resume(positionMs, uri);
+      await reached.promise;
+
+      engine.finish();
+      const calls = [...player.calls];
+      gate.release();
+      await resuming;
+
+      expect(onStatusChange).not.toHaveBeenCalled();
+      expect(player.calls).toEqual(calls);
+      expect(engine.getStatus()).toBe('idle');
+    },
+  );
+
+  it("an earlier playback's finish does not cancel a newer one still loading", async () => {
+    const player = makeFakePlayer();
+    const reached = deferred();
+    const gate = deferred();
+    let gated = false;
+    const engine = createPlaybackEngine({
+      player,
+      delayMs: async () => {
+        if (!gated) return;
+        reached.release();
+        await gate.promise;
+      },
+    });
+    await engine.play('file:///take-a.m4a');
+    let loaded = false;
+    Object.defineProperty(player, 'isLoaded', { get: () => loaded });
+    gated = true;
+    const next = engine.play('file:///take-b.m4a');
+    await reached.promise;
+
+    engine.finish();
+    loaded = true;
+    gate.release();
+    await next;
+
+    expect(player.loadedSource).toBe('file:///take-b.m4a');
+    expect(player.playing).toBe(true);
+    expect(engine.getStatus()).toBe('playing');
+  });
+
+  describe('while Stop waits behind an issued seek', () => {
+    async function stopBehindSeek() {
+      const uri = 'file:///take.m4a';
+      const player = makeFakePlayer();
+      const nativeSeek = player.seekTo.bind(player);
+      const reached = deferred();
+      const gate = deferred();
+      player.seekTo = async seconds => {
+        if (seconds === 1) {
+          reached.release();
+          await gate.promise;
+        }
+        await nativeSeek(seconds);
+      };
+      const statuses: string[] = [];
+      const engine = createPlaybackEngine({
+        player,
+        delayMs: async () => undefined,
+        onStatusChange: s => statuses.push(s),
+      });
+      await engine.play(uri);
+      const seeking = engine.seek(1000);
+      await reached.promise;
+      const stopping = engine.stop();
+      const settle = async () => {
+        gate.release();
+        await Promise.all([seeking, stopping]);
+      };
+      return { uri, player, engine, statuses, settle };
+    }
+
+    it('a redundant Pause does not cancel it', async () => {
+      const { player, engine, statuses, settle } = await stopBehindSeek();
+      const pausing = engine.pause();
+      await settle();
+      await pausing;
+
+      expect(player.calls.at(-1)).toBe('seek:0');
+      expect(engine.positionMs).toBe(0);
+      expect(engine.getStatus()).toBe('idle');
+      expect(statuses).toEqual(['playing', 'idle']);
+    });
+
+    it('a later Play takes over, and can be paused', async () => {
+      const { uri, player, engine, statuses, settle } = await stopBehindSeek();
+      const playing = engine.play(uri);
+      await settle();
+      await playing;
+
+      expect(player.playing).toBe(true);
+      expect(statuses).not.toContain('idle');
+      expect(engine.getStatus()).toBe('playing');
+      await engine.pause();
+      expect(engine.getStatus()).toBe('paused');
+    });
+
+    it('a later scrub owns the position', async () => {
+      const { player, engine, settle } = await stopBehindSeek();
+      const scrubbing = engine.seek(1500);
+      const pausing = engine.pause();
+      await settle();
+      await Promise.all([scrubbing, pausing]);
+
+      expect(player.calls).not.toContain('seek:0');
+      expect(engine.positionMs).toBe(1500);
+      expect(engine.getStatus()).toBe('idle');
+    });
+  });
+
   it('timed resume exited early by a scrub still gives unsupported-duration media startup grace', async () => {
     const uri = 'file:///adts.aac';
     const player = makeFakePlayer({ durationSec: 0 });

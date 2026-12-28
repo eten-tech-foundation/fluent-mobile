@@ -114,6 +114,8 @@ export function useSourceAudio({
     uri: string;
     ready: Promise<void>;
   } | null>(null);
+  /** A scrub that hasn't reached native yet; ordinary Play starts from it. */
+  const pendingScrubRef = useRef<{ uri: string; ms: number } | null>(null);
   /** Keyed by `identity`, so another account or a clear misses. */
   const responseCacheRef = useRef<Map<string, ApiSourceAudioResponse>>(
     new Map(),
@@ -466,6 +468,7 @@ export function useSourceAudio({
       // native player may drop a seek issued separately before play.
       if (atMs !== undefined) {
         seekToVerseOnNextPlayRef.current = false;
+        pendingScrubRef.current = null;
         // Share the initial load with scrubs while native is starting but the
         // public status is still idle. A redundant load would supersede play.
         const pending = targetedPreparationRef.current;
@@ -551,13 +554,20 @@ export function useSourceAudio({
           timestampsRef.current,
           dblIdRef.current,
         );
+      // A scrub still loading was superseded by this play, so start from its
+      // position here. Changing verse since then takes over from the scrub.
+      const pendingScrub = pendingScrubRef.current;
+      const scrubMs =
+        !shouldSeekToVerse && pendingScrub?.uri === currentUri
+          ? pendingScrub.ms
+          : null;
       const startMs = timed
         ? verseStartMs(
             verseRef.current,
             timestampsRef.current,
             dblIdRef.current,
           )
-        : null;
+        : scrubMs;
       // Load + optional verse offset via resume so a dropped pre-play seek retries.
       // Keep even 0ms timed starts attached to resume (verse 1 timed at top) (#884).
       loadingPlayGenerationRef.current = playGeneration;
@@ -584,7 +594,18 @@ export function useSourceAudio({
         } else {
           await playbackRef.current.play(currentUri);
         }
-        if (ownsVerse()) onPlayingVerseChangeRef.current?.(verseRef.current);
+        if (ownsVerse()) {
+          if (scrubMs !== null && timestampsRef.current?.length) {
+            playingVerseRef.current = verseAtPositionMs(
+              scrubMs,
+              timestampsRef.current,
+              dblIdRef.current,
+            );
+            onPlayingVerseChangeRef.current?.(playingVerseRef.current);
+          } else {
+            onPlayingVerseChangeRef.current?.(verseRef.current);
+          }
+        }
       } catch {
         if (targetedPreparationRef.current === preparation) {
           targetedPreparationRef.current = null;
@@ -638,18 +659,24 @@ export function useSourceAudio({
       uriRef.current === currentUri;
     // Scrub owns the resume position; do not snap back to verse start on play.
     seekToVerseOnNextPlayRef.current = false;
-    const pending = targetedPreparationRef.current;
-    if (pending?.uri === currentUri) {
-      try {
-        await pending.ready;
-      } catch {
-        return;
+    const scrub = { uri: currentUri, ms };
+    pendingScrubRef.current = scrub;
+    try {
+      const pending = targetedPreparationRef.current;
+      if (pending?.uri === currentUri) {
+        try {
+          await pending.ready;
+        } catch {
+          return;
+        }
+      } else if (playbackRef.current.status === 'idle') {
+        await playbackRef.current.load(currentUri);
       }
-    } else if (playbackRef.current.status === 'idle') {
-      await playbackRef.current.load(currentUri);
+      if (!isCurrent()) return;
+      await playbackRef.current.seek(ms);
+    } finally {
+      if (pendingScrubRef.current === scrub) pendingScrubRef.current = null;
     }
-    if (!isCurrent()) return;
-    await playbackRef.current.seek(ms);
     if (!isCurrent()) return;
     const activeVerse = timestampsRef.current?.length
       ? verseAtPositionMs(ms, timestampsRef.current, dblIdRef.current)

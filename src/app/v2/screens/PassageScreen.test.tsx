@@ -25,6 +25,11 @@ import {
 } from '../../../navigation/recordCaptureGate';
 import { logger } from '../../../utils/logger';
 import { getStageAdvanceDestination } from '../../../utils/stageAdvancement';
+import { queryKeys } from '../../../services/queryKeys';
+import {
+  createTestQueryClient,
+  QueryClientTestWrapper,
+} from '../../../test/queryClientWrapper';
 
 const mockAddListener = jest.fn(
   (
@@ -48,9 +53,13 @@ const mockStop = jest.fn(async () => {});
 const mockPause = jest.fn(async () => {});
 const mockResume = jest.fn(async () => {});
 const mockDiscard = jest.fn(async () => {});
-const publishedControls = {
+const mockPublishedControls = {
   resume: mockResume,
   discardCapture: mockDiscard,
+  getCaptureToken: () => mockGetCaptureToken(),
+  isLive: () => mockSession.state === 'recording' || mockResumePending,
+  pauseForLeave: (token: object) => mockPauseForLeave(token),
+  resumeForLeave: (token: object) => mockResumeForLeave(token),
 };
 const mockEnsureMic = jest.fn(async () => true);
 const mockRetryTakesLoad = jest.fn();
@@ -77,6 +86,7 @@ type MockTake = {
   localFilePath?: string;
 };
 const mockSessionArgs = jest.fn();
+const mockRecorderMount = jest.fn();
 const mockReload = jest.fn();
 const sessionDefaults = {
   state: 'idle' as string,
@@ -97,6 +107,7 @@ const sessionDefaults = {
 };
 let mockSession = { ...sessionDefaults };
 let mockCaptureToken = {};
+let mockResumePending = false;
 const mockGetCaptureToken = () =>
   mockSession.captureActive ? mockCaptureToken : null;
 const mockPauseForLeave = jest.fn(async (_token: object) => {
@@ -118,6 +129,8 @@ const take = (n: number): MockTake => ({
   endChapter: 14,
 });
 let mockPassage: Passage = { status: 'loading' };
+/** `mockPassage` is the last pericope, held while the next one loads. */
+let mockTurning = false;
 let mockDownloadState: PassageDownload = 'idle';
 let mockReduceMotion = false;
 let mockFocused = true;
@@ -148,6 +161,8 @@ jest.mock('expo-router', () => ({
     back: mockBack,
     setParams: mockSetParams,
   }),
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useLocalSearchParams: () => mockParams,
   useIsFocused: () => mockFocused,
   useNavigation: () => ({
@@ -172,13 +187,13 @@ jest.mock('../../../hooks/useRecordSession', () => {
       draftingUnit: string;
       onCaptureActiveChange?: (active: boolean) => void;
       onRegisterCaptureControls?: (
-        controls: {
-          resume: () => Promise<void>;
-          discardCapture: () => Promise<void>;
-        } | null,
+        controls: typeof mockPublishedControls | null,
       ) => void;
     }) => {
       mockSessionArgs(args);
+      React.useEffect(() => {
+        mockRecorderMount();
+      }, []);
       const blocked =
         mockSession.captureActive || mockSession.state === 'saving';
       const onCaptureActiveChange = args.onCaptureActiveChange;
@@ -186,7 +201,7 @@ jest.mock('../../../hooks/useRecordSession', () => {
       React.useEffect(() => {
         onCaptureActiveChange?.(blocked);
         onRegisterCaptureControls?.(
-          mockSession.captureActive ? publishedControls : null,
+          mockSession.captureActive ? mockPublishedControls : null,
         );
       }, [blocked, onCaptureActiveChange, onRegisterCaptureControls]);
       return {
@@ -207,6 +222,7 @@ jest.mock('../../../hooks/useRecordSession', () => {
           getCaptureToken: mockGetCaptureToken,
           pauseForLeave: mockPauseForLeave,
           resumeForLeave: mockResumeForLeave,
+          isResumePending: () => mockResumePending,
           discardCapture: mockDiscard,
           pausePlayback: mockPauseTake,
           stopPlayback: mockStopPlayback,
@@ -265,22 +281,63 @@ jest.mock('react-native-reanimated', () => ({
   useReducedMotion: () => mockReduceMotion,
 }));
 
+type MockPanEvent = { translationY: number; velocityY: number };
+type MockPan = {
+  isEnabled?: boolean;
+  start?: () => void;
+  update?: (event: MockPanEvent) => void;
+  end?: (event: MockPanEvent, success: boolean) => void;
+};
+
 jest.mock('react-native-gesture-handler', () => {
-  const pan = {
-    withTestId: () => pan,
-    enabled: () => pan,
-    activeOffsetX: () => pan,
-    activeOffsetY: () => pan,
-    failOffsetY: () => pan,
-    activateAfterLongPress: () => pan,
-    onStart: () => pan,
-    onUpdate: () => pan,
-    onEnd: () => pan,
+  const { View } = jest.requireActual('react-native');
+  const makePan = () => {
+    const pan = {
+      isEnabled: true,
+      start: undefined as MockPan['start'],
+      update: undefined as MockPan['update'],
+      end: undefined as MockPan['end'],
+      withTestId: () => pan,
+      enabled: (value: boolean) => {
+        pan.isEnabled = value;
+        return pan;
+      },
+      activeOffsetX: () => pan,
+      activeOffsetY: () => pan,
+      failOffsetY: () => pan,
+      activateAfterLongPress: () => pan,
+      onStart: (callback: MockPan['start']) => {
+        pan.start = callback;
+        return pan;
+      },
+      onUpdate: (callback: MockPan['update']) => {
+        pan.update = callback;
+        return pan;
+      },
+      onEnd: (callback: MockPan['end']) => {
+        pan.end = callback;
+        return pan;
+      },
+    };
+    return pan;
   };
   const Pass = ({ children }: { children: React.ReactNode }) => children;
   return {
-    Gesture: { Pan: () => pan, Tap: () => pan, Race: () => pan },
-    GestureDetector: Pass,
+    Gesture: { Pan: makePan, Tap: makePan, Race: makePan },
+    GestureDetector: ({
+      children,
+      gesture,
+    }: {
+      children: React.ReactNode;
+      gesture: MockPan;
+    }) =>
+      gesture.isEnabled && gesture.start && gesture.update && gesture.end ? (
+        <View testID="mock-active-pan" {...{ gesture }}>
+          {children}
+        </View>
+      ) : (
+        children
+      ),
     GestureHandlerRootView: Pass,
   };
 });
@@ -317,6 +374,11 @@ jest.mock('../../../hooks/useDraftingUnit', () => ({
 
 const mockUnuploadable = jest.fn(async () => false);
 const mockPericopes = jest.fn(async (): Promise<BiblePericopeGroup[]> => []);
+const mockReadPassageAssignment = jest.fn();
+/** The real usePassage's pericope read; only its own tests reach it. */
+const mockPericopeForVerse = jest.fn(
+  async (_verse: number): Promise<BiblePericopeGroup | null> => null,
+);
 jest.mock('../../../db/repository', () => ({
   ...jest.requireActual('../../../db/repository'),
   getProjectPericopeSetId: async () => 9,
@@ -324,6 +386,21 @@ jest.mock('../../../db/repository', () => ({
 jest.mock('../../../db/queries', () => ({
   chapterHasUnuploadableSelectedTakes: () => mockUnuploadable(),
   getPericopesForChapter: () => mockPericopes(),
+  getChapterAssignmentById: () => mockReadPassageAssignment(),
+  getPericopeForVerse: (_book: number, _chapter: number, verse: number) =>
+    mockPericopeForVerse(verse),
+  getBibleTextId: async () => null,
+  getBibleTexts: async () => [
+    { chapterNumber: 14, verseNumber: 22, text: 'While they were eating' },
+    { chapterNumber: 14, verseNumber: 23, text: 'Then he took a cup' },
+    { chapterNumber: 14, verseNumber: 24, text: 'This is my blood' },
+  ],
+  getSelectedTakeCoverages: async () => [],
+  hasPendingStageAdvance: async () => false,
+}));
+
+jest.mock('../../../navigation/AuthSessionProvider', () => ({
+  useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
 
 let mockStageSend: unknown = null;
@@ -343,9 +420,10 @@ jest.mock('../../../utils/myWorkDraftDownload', () => ({
   hasProjectTranslatorGrant: () => mockTranslatorGrant,
 }));
 
+const mockPress = jest.fn();
 jest.mock('../../../hooks/useHaptics', () => ({
   useHaptics: () => ({
-    press: jest.fn(),
+    press: mockPress,
     toggle: jest.fn(),
     dragStart: jest.fn(),
     dragEnd: jest.fn(),
@@ -411,11 +489,20 @@ jest.mock('../../../hooks/useResourcesInventory', () => ({
 }));
 
 const mockUsePassage = jest.fn();
+let mockUseRealPassage = false;
 jest.mock('../../../hooks/usePassage', () => ({
-  usePassage: (...args: unknown[]) => {
+  usePassage: (
+    ...args: Parameters<typeof import('../../../hooks/usePassage').usePassage>
+  ) => {
+    if (mockUseRealPassage) {
+      return jest
+        .requireActual('../../../hooks/usePassage')
+        .usePassage(...args);
+    }
     mockUsePassage(...args);
     return {
       passage: mockPassage,
+      turning: mockTurning,
       download: mockDownload,
       downloadState: mockDownloadState,
       reload: mockReload,
@@ -547,9 +634,12 @@ describe('PassageScreen', () => {
     resetRecordCaptureGateForTests();
     mockSession = { ...sessionDefaults };
     mockCaptureToken = {};
+    mockResumePending = false;
     mockMissingAudio.clear();
     mockParams = { ...baseParams };
     mockPassage = ready;
+    mockUseRealPassage = false;
+    mockTurning = false;
     mockDownloadState = 'idle';
     mockRefreshSync.mockClear();
     mockSource = { ...sourceDefaults };
@@ -573,6 +663,188 @@ describe('PassageScreen', () => {
   afterEach(() => {
     jest.useRealTimers();
     logger.reset();
+  });
+
+  async function dragPlayer(translationY: number, success = true) {
+    const pan = screen.getByTestId('mock-active-pan').props.gesture as MockPan;
+    const event = { translationY, velocityY: 0 };
+    await act(() => {
+      pan?.start?.();
+      pan?.update?.(event);
+      pan?.end?.(event, success);
+    });
+    await settle();
+  }
+
+  it('ticks once after opening the player by tapping Listen', async () => {
+    await renderSettled();
+    await fireEvent.press(screen.getByTestId('passage-listen'));
+    await settle();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks once when a drag already reaches open and not when the open player snaps back', async () => {
+    await renderSettled();
+    await dragPlayer(-1000);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+
+    // Without a measured container the gesture range is 1.
+    await dragPlayer(0.1);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+
+    await dragPlayer(1000, false);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks once when an unsaturated opening drag settles through the spring', async () => {
+    await renderSettled();
+    // At the default, unmeasured range of 1 this crosses the 0.35 snap threshold.
+    await dragPlayer(-0.6);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a cancelled dismiss drag reopen the player after Android Back', async () => {
+    const listen = jest
+      .spyOn(BackHandler, 'addEventListener')
+      .mockReturnValue({ remove: jest.fn() });
+    try {
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(mockPress).toHaveBeenCalledTimes(1);
+
+      const dismiss = screen.getByTestId('mock-active-pan').props
+        .gesture as MockPan;
+      const event = { translationY: 400, velocityY: 0 };
+      await act(() => {
+        dismiss.start?.();
+        dismiss.update?.(event);
+      });
+      const back = listen.mock.lastCall?.[1];
+      expect(back).toBeDefined();
+      await act(() => {
+        back?.({} as Parameters<NonNullable<typeof back>>[0]);
+      });
+      await act(() => {
+        dismiss.update?.(event);
+        dismiss.end?.(event, false);
+      });
+      await settle();
+
+      expect(screen.queryByTestId('passage-player')).toBeNull();
+      expect(mockPress).toHaveBeenCalledTimes(1);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  function deferFromUI(matches: (args: unknown[]) => boolean) {
+    const queued: (() => void)[] = [];
+    const worklets = jest.requireMock<typeof import('react-native-worklets')>(
+      'react-native-worklets',
+    );
+    const originalSchedule = worklets.scheduleOnRN;
+    const schedule = jest
+      .spyOn(worklets, 'scheduleOnRN')
+      .mockImplementation((callback, ...args) => {
+        if (typeof callback === 'function' && matches(args)) {
+          queued.push(() => callback(...args));
+          return;
+        }
+        originalSchedule(callback, ...args);
+      });
+    return { queued, restore: () => schedule.mockRestore() };
+  }
+
+  it.each([false, true])(
+    'ignores an end already queued from UI before Back (gesture success: %s)',
+    async success => {
+      const listen = jest
+        .spyOn(BackHandler, 'addEventListener')
+        .mockReturnValue({ remove: jest.fn() });
+      // A successful short drag would otherwise snap back open.
+      const openCompletions: number[] = [];
+      const { queued, restore } = deferFromUI(args => {
+        if (args.length === 1 && typeof args[0] === 'number') {
+          openCompletions.push(args[0]);
+        }
+        return (
+          args.length === 3 &&
+          typeof args[0] === 'number' &&
+          args[1] === (success ? true : null) &&
+          args[2] === 0
+        );
+      });
+      try {
+        await renderSettled();
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        expect(mockPress).toHaveBeenCalledTimes(1);
+        expect(openCompletions).toHaveLength(1);
+        const opened = openCompletions[0]!;
+
+        const dismiss = screen.getByTestId('mock-active-pan').props
+          .gesture as MockPan;
+        const event = { translationY: 0.1, velocityY: 0 };
+        await act(() => {
+          dismiss.start?.();
+          dismiss.update?.(event);
+          dismiss.end?.(event, success);
+        });
+        expect(queued).toHaveLength(1);
+
+        const back = listen.mock.lastCall?.[1];
+        expect(back).toBeDefined();
+        await act(() => {
+          back?.({} as Parameters<NonNullable<typeof back>>[0]);
+        });
+        await act(queued[0]!);
+        await settle();
+
+        expect(screen.queryByTestId('passage-player')).toBeNull();
+        expect(mockPress).toHaveBeenCalledTimes(1);
+
+        openCompletions.length = 0;
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        // Only Back and the intentional reopen start another animation; a
+        // stale cancellation must not launch an invisible second close.
+        expect(openCompletions).toEqual([opened + 2]);
+        expect(mockPress).toHaveBeenCalledTimes(2);
+      } finally {
+        restore();
+        listen.mockRestore();
+      }
+    },
+  );
+
+  it('ignores a queued open completion after close and reopen', async () => {
+    await renderSettled();
+    // The tapped sheet queues its generation as its only completion argument.
+    const { queued: completions, restore } = deferFromUI(
+      args => args.length === 1 && typeof args[0] === 'number',
+    );
+    try {
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(completions).toHaveLength(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      await settle();
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(completions).toHaveLength(2);
+
+      await act(completions[0]!);
+      expect(mockPress).not.toHaveBeenCalled();
+      await act(completions[1]!);
+      expect(mockPress).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
   });
 
   it("opens the book page at this chapter from the title's sheet", async () => {
@@ -777,6 +1049,60 @@ describe('PassageScreen', () => {
       );
     }
 
+    it.each(['swipe', 'Next'])(
+      'keeps the player open while the real query loads the next passage (%s)',
+      async turn => {
+        mockUseRealPassage = true;
+        mockReadPassageAssignment.mockResolvedValue({
+          ...ready.assignment,
+          bookId: 41,
+          bookName: 'Mark',
+        });
+        const [first, second] = await mockPericopes();
+        let finishLoad: (() => void) | undefined;
+        mockPericopeForVerse.mockImplementation(async verse => {
+          if (verse !== 24) return first;
+          await new Promise<void>(resolve => {
+            finishLoad = resolve;
+          });
+          return second;
+        });
+        jest.useFakeTimers();
+        await render(
+          <QueryClientTestWrapper client={createTestQueryClient()}>
+            <PassageScreen />
+          </QueryClientTestWrapper>,
+        );
+        await screen.findByTestId('passage-listen');
+        await settle();
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        await fireEvent(
+          await screen.findByTestId('passage-pericope-pages'),
+          'layout',
+          { nativeEvent: { layout: { width: 300, height: 600 } } },
+        );
+        expect(screen.getByTestId('passage-script-text')).toBeTruthy();
+
+        if (turn === 'swipe') await swipeToNextPage();
+        else await fireEvent.press(screen.getByTestId('passage-key-next'));
+        await waitFor(() => expect(finishLoad).toBeDefined());
+
+        // The sheet is the same one, still open, without the old script.
+        expect(screen.getByTestId('passage-player')).toBeTruthy();
+        expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+        const page = within(screen.getByTestId('passage-pericope-page-24'));
+        expect(page.getByText('Loading passage…')).toBeTruthy();
+        expect(screen.queryByTestId('passage-script-text')).toBeNull();
+
+        await act(async () => finishLoad?.());
+        const script = await screen.findByTestId('passage-script-text');
+        expect(script).toHaveTextContent(/This is my blood/);
+        expect(screen.getByTestId('passage-player')).toBeTruthy();
+        expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('keeps the current page if saving starts during a swipe', async () => {
       await openPages('record');
       mockSession = { ...mockSession, state: 'saving' };
@@ -792,6 +1118,56 @@ describe('PassageScreen', () => {
       await screen.rerender(<PassageScreen />);
       await swipeToNextPage();
       expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+    });
+
+    it('keeps the current page while the recorder is starting', async () => {
+      let started!: () => void;
+      mockStart.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            started = resolve;
+          }),
+      );
+      await openPages('record');
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(false);
+      await swipeToNextPage();
+      expect(mockSetParams).not.toHaveBeenCalled();
+
+      await act(async () => started());
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(true);
+      await swipeToNextPage();
+      expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+    });
+
+    it('refuses a swipe that lands as the recorder starts, before the lock renders', async () => {
+      let started!: () => void;
+      await openPages('record');
+      // The handler as rendered before Record was pressed.
+      const { onMomentumScrollEnd } = screen.getByTestId(
+        'passage-pericope-pager',
+      ).props;
+      const swipe = () =>
+        onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 300 } } });
+      mockStart.mockImplementationOnce(() => {
+        swipe();
+        return new Promise<void>(resolve => {
+          started = resolve;
+        });
+      });
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      await act(async () => started());
+      expect(mockSetParams).not.toHaveBeenCalled();
     });
 
     it('finishes a pending delete in the old pericope before navigating', async () => {
@@ -822,7 +1198,99 @@ describe('PassageScreen', () => {
       expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
     });
 
+    describe('with a recovered take still to come back (#884)', () => {
+      const lastSession = () => mockSessionArgs.mock.calls.at(-1)?.[0];
+      const scrollEnabled = () =>
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled;
+
+      beforeEach(() => {
+        mockStoredMarkers = [
+          {
+            sessionKey: '5:23',
+            segments: ['file:///paused.aac'],
+            elapsedMs: 4000,
+            startedAt: '2026-11-01T10:00:00Z',
+            chapterAssignmentId: 5,
+            verseNumber: 23,
+            userId: 7,
+            capture: {
+              bibleTextId: 1022,
+              granularity: 'pericope',
+              startChapter: 14,
+              startVerse: 22,
+              endChapter: 14,
+              endVerse: 23,
+            },
+          },
+        ];
+        mockParams = {
+          ...baseParams,
+          anchorVerse: '23',
+          recoverSessionKey: '5:23',
+          recoverVerse: '23',
+        };
+        mockSession = { ...mockSession, takesLoaded: false };
+      });
+
+      it('stays on its pericope until the take is back and finished', async () => {
+        await openPages();
+        expect(scrollEnabled()).toBe(false);
+        await swipeToNextPage();
+        await fireEvent.press(screen.getByTestId('passage-key-next'));
+        expect(mockSetParams).not.toHaveBeenCalled();
+        expect(lastSession()).toMatchObject({ selectedVerse: 23 });
+
+        mockSession = {
+          ...mockSession,
+          takesLoaded: true,
+          state: 'paused',
+          captureActive: true,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(false);
+        expect(lastSession()).toMatchObject({ selectedVerse: 23 });
+
+        mockSession = {
+          ...mockSession,
+          state: 'recorded',
+          captureActive: false,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(true);
+        await swipeToNextPage();
+        expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+      });
+
+      it('lets go once the check finds no take to bring back', async () => {
+        await openPages();
+        expect(scrollEnabled()).toBe(false);
+
+        // Without a text id nothing was checked, though no takes are waiting.
+        mockSession = {
+          ...mockSession,
+          takesLoaded: true,
+          captureBibleTextId: null,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(false);
+
+        mockSession = { ...mockSession, captureBibleTextId: 1023 };
+        await screen.rerender(<PassageScreen />);
+        expect(lastSession()).toMatchObject({ selectedVerse: 22 });
+        expect(scrollEnabled()).toBe(true);
+        await swipeToNextPage();
+        expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+      });
+    });
+
     it('preserves note chips and the playing verse on the active page', async () => {
+      mockSource = {
+        ...mockSource,
+        verseTimestamps: [
+          { verse: 22, startSeconds: 0 },
+          { verse: 23, startSeconds: 6 },
+        ],
+      };
       await openPages();
       const page = within(screen.getByTestId('passage-pericope-page-22'));
       const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
@@ -862,7 +1330,32 @@ describe('PassageScreen', () => {
     });
   });
 
+  it('claims no verse playing in a pericope without verse timings (#884)', async () => {
+    mockSource = { ...mockSource, isPlaying: true, durationMs: 10000 };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-listen'));
+    const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
+      -1,
+    )?.[0] as { onPlayingVerseChange: (verse: number | null) => void };
+
+    await act(() => onPlayingVerseChange(22));
+
+    expect(screen.queryByTestId('passage-script-playing', hidden)).toBeNull();
+    // One track: bars, with no chip to light up as it plays.
+    expect(screen.getByTestId('passage-waveform-bar-0', hidden)).toBeTruthy();
+    expect(
+      screen.queryByTestId('passage-waveform-verse-22', hidden),
+    ).toBeNull();
+  });
+
   it('highlights the verse the source audio is on', async () => {
+    mockSource = {
+      ...mockSource,
+      verseTimestamps: [
+        { verse: 22, startSeconds: 0 },
+        { verse: 23, startSeconds: 6 },
+      ],
+    };
     await render(<PassageScreen />);
     const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
       -1,
@@ -987,6 +1480,75 @@ describe('PassageScreen', () => {
     await rerender(<PassageScreen />);
 
     expect(mockPauseSource).toHaveBeenCalledTimes(1);
+  });
+
+  describe('turning to a pericope that is still loading (#884)', () => {
+    // Verses 22–23 run 20s to 40s, where the next pericope starts.
+    const timings = [
+      { verse: 22, startSeconds: 20 },
+      { verse: 24, startSeconds: 40 },
+      { verse: 25, startSeconds: 50 },
+    ];
+
+    it('keeps Listen playing through the seek to its start', async () => {
+      const playing = {
+        ...mockSource,
+        isPlaying: true,
+        durationMs: 100000,
+        positionMs: 30000,
+        verseTimestamps: timings,
+      };
+      mockSource = playing;
+      const { rerender } = await render(<PassageScreen />);
+
+      mockTurning = true;
+      await rerender(<PassageScreen />);
+      expect(mockSessionArgs.mock.calls.at(-1)?.[0]).toMatchObject({
+        turning: true,
+      });
+      mockSource = { ...playing, positionMs: 40000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      mockTurning = false;
+      mockPassage = {
+        ...ready,
+        reference: 'Mark 14:24',
+        verses: [
+          {
+            chapterNumber: 14,
+            verseNumber: 24,
+            text: 'This is my blood',
+            recorded: null,
+          },
+        ],
+      };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      // The new passage still stops at its own end.
+      mockSource = { ...playing, positionMs: 50000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+    });
+
+    it("plays from its start, not back at the held passage's", async () => {
+      mockTurning = true;
+      mockSource = {
+        ...mockSource,
+        durationMs: 100000,
+        positionMs: 40000,
+        verseTimestamps: timings,
+      };
+      await render(<PassageScreen />);
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await act(async () => {
+        await fireEvent.press(screen.getByLabelText('Play source audio'));
+      });
+
+      expect(mockPlaySource).toHaveBeenCalledTimes(1);
+      expect(mockSeekSource).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps playing a replay while the position still reads the old end', async () => {
@@ -1809,10 +2371,23 @@ describe('PassageScreen', () => {
 
     await fireEvent.press(screen.getByTestId('passage-sync'));
     expect(mockOpenSync).toHaveBeenCalledTimes(1);
+    // The passage hook owns the sync-completion reload, so the header does not.
     expect(mockUseHeaderSync.mock.calls.at(-1)?.[0]).toEqual({
-      onSyncComplete: expect.any(Function),
       guard: expect.any(Function),
     });
+  });
+
+  it('offers Retry and Go back when the passage could not be read', async () => {
+    mockPassage = { status: 'error' };
+
+    await render(<PassageScreen />);
+
+    expect(screen.getByText("This couldn't be loaded.")).toBeTruthy();
+    expect(screen.queryByTestId('passage-record')).toBeNull();
+    await fireEvent.press(screen.getByTestId('passage-error-retry'));
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('passage-error-back'));
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
@@ -2208,7 +2783,7 @@ describe('PassageScreen', () => {
     it('keeps the saved verse while the take is still loading', async () => {
       mockDraftingUnit = 'verse';
       mockStoredMarkers = [stored({ capture: passageCapture })];
-      mockSession = { ...sessionDefaults };
+      mockSession = { ...sessionDefaults, takesLoaded: false };
       await render(<PassageScreen />);
       await screen.rerender(<PassageScreen />);
 
@@ -2264,7 +2839,17 @@ describe('PassageScreen', () => {
   it('says why Record is off when a verse is at the take limit', async () => {
     mockSession = { ...mockSession, canRecordNewTake: false };
     await render(<PassageScreen />);
+
+    const layoutPosition = (testID: string) =>
+      StyleSheet.flatten(screen.getByTestId(testID, hidden).props.style)
+        .position;
+    expect(layoutPosition('passage-listen-layout')).not.toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).toBe('absolute');
+
     await fireEvent.press(screen.getByTestId('passage-record'));
+
+    expect(layoutPosition('passage-listen-layout')).toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).not.toBe('absolute');
 
     expect(
       screen.getByTestId('passage-key-record').props.accessibilityState,
@@ -3790,6 +4375,87 @@ describe('PassageScreen', () => {
     });
   });
 
+  it('keeps the recording controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it('keeps paused recovery controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockPassage.status).toBe('ready');
+
+    // Same-key ready refresh (as after a background SQLite refetch) must keep
+    // the paused recovery chrome mounted — not drop to loading/error.
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    expect(mockPassage.status).toBe('ready');
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['recording', 'Pause recording'],
+    ['paused', 'Resume recording'],
+  ])(
+    'keeps %s controls mounted when the real Passage query fails to refresh',
+    async (state, control) => {
+      mockUseRealPassage = true;
+      mockDraftingUnit = 'verse';
+      mockSession = { ...mockSession, state, captureActive: true };
+      mockReadPassageAssignment.mockResolvedValue({
+        ...ready.assignment,
+        bookId: 41,
+        bookName: 'Mark',
+        totalVerses: 1,
+      });
+      const client = createTestQueryClient();
+      await render(
+        <QueryClientTestWrapper client={client}>
+          <PassageScreen />
+        </QueryClientTestWrapper>,
+      );
+      await fireEvent.press(await screen.findByTestId('passage-record'));
+      expect(screen.getByLabelText(control)).toBeTruthy();
+
+      mockReadPassageAssignment.mockRejectedValueOnce(
+        new Error('SQLite read failed'),
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: queryKeys.passage.root });
+      });
+      expect(mockReadPassageAssignment).toHaveBeenCalledTimes(2);
+      expect(
+        client
+          .getQueriesData({ queryKey: queryKeys.passage.root })
+          .map(([key]) => client.getQueryState(key)?.status),
+      ).toEqual(['error']);
+      expect(screen.getByLabelText(control)).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    },
+  );
+
   it('asks before closing the player on a take in progress', async () => {
     mockSession = { ...mockSession, state: 'recording', captureActive: true };
     await render(<PassageScreen />);
@@ -3832,6 +4498,29 @@ describe('PassageScreen', () => {
     expect(mockPauseForLeave).not.toHaveBeenCalled();
     expect(mockResumeForLeave).not.toHaveBeenCalled();
     expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  it('pauses before asking when Close lands on a Resume still starting', async () => {
+    let finishPause!: (paused: boolean) => void;
+    mockPauseForLeave.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishPause = resolve;
+        }),
+    );
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    mockResumePending = true;
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(mockPauseForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    expect(screen.queryByTestId('passage-confirm')).toBeNull();
+
+    mockResumePending = false;
+    await act(async () => finishPause(true));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockResumeForLeave).toHaveBeenCalledWith(mockCaptureToken);
   });
 
   it('reserves one Close attempt while pause is pending', async () => {
@@ -3922,6 +4611,26 @@ describe('PassageScreen', () => {
 
     await view.unmount();
     expect(getRecordCaptureGate()).toBe(false);
+  });
+
+  it('pauses a live take while header Back asks, and Resume continues it (#884)', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await waitFor(() => expect(getRecordCaptureGate()).toBe(true));
+
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-back', hidden));
+    });
+    expect(mockPauseForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    const buttons = alert.mock.calls.at(-1)?.[2];
+    const resume = buttons?.find(button => button.text === 'Resume');
+    await act(async () => resume?.onPress?.());
+
+    expect(mockResumeForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    expect(mockDiscard).not.toHaveBeenCalled();
+    expect(mockBack).not.toHaveBeenCalled();
+    alert.mockRestore();
   });
 
   it('blocks account, settings and drawer exits from the shared gate', async () => {
