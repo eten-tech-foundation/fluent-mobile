@@ -51,6 +51,7 @@ reference/device fidelity remains unverified and is tracked separately in #738.
 | [AGENT_ONBOARDING.md](./AGENT_ONBOARDING.md) | operational | Agent / contributor onboarding map |
 | [ci.md](./ci.md) | operational | CI workflows / two clocks |
 | [guides/local-development-workflow.md](./guides/local-development-workflow.md) | operational | Hosted Dev vs local Docker API |
+| [guides/cold-start-baseline.md](./guides/cold-start-baseline.md) | operational | Measure cold start; SDK 58 baseline (#971) |
 | [guides/dependabot-process.md](./guides/dependabot-process.md) | current | Dependabot merge process |
 | [guides/dependabot-resolution-log.md](./guides/dependabot-resolution-log.md) | log | Dependabot resolution history |
 | [guides/expo-first-dependencies.md](./guides/expo-first-dependencies.md) | current | Prefer Expo SDK packages |
