@@ -23,6 +23,7 @@ Green CI ≠ fulfilled acceptance criteria ≠ successful device QA.
 | `test.yml` | `Unit Tests` | Jest (`npm test -- --ci`) |
 | `quality-gates.yml` | `TypeScript`, `expo-doctor`, `expo install --check`, `Docs Structure Check` | Typecheck + lockfile `expo-doctor` + **offline** `expo install --check` (`EXPO_OFFLINE=1`; see [Two clocks](#two-clocks--pr-ci-vs-scheduled-expo-health)) + docs layout guard |
 | `expo-sdk-align.yml` | `Align Expo SDK patches` | Weekly Monday + `workflow_dispatch`: online `expo install --fix` → full doctor → one rolling PR on `chore/expo-sdk-align` (#422) |
+| `dependabot-auto-merge.yml` | `Dependabot auto-merge` | Enables squash auto-merge for safe Dependabot tiers (#424). Never approves. Before enabling auto-merge it needs `main` to require `Lint & Format`, `Unit Tests`, `TypeScript`, `expo-doctor`, `expo install --check`, and `Action pins`, plus 1 approving review. Not a merge gate ([policy](guides/dependabot-process.md#auto-merge-policy)) |
 | `preview-build.yml` | Android EAS preview APK | Optional label `preview-build` — binary only (no OTA); **PR comment only** (debug). Does not move Project 4 or start QA |
 | `qa-handoff.yml` | Post-merge ticket handoff | **Needs QA? Yes** → comment + assign `@Roslin22` + `In QA`; **Needs QA? No** → `Done` + close linked issues ([guides/qa-process.md](guides/qa-process.md)) |
 | `nightly-preview.yml` | Nightly Android APK | Single 15:17 PT cron (trusted when GitHub delays ~3–5h; target late evening MT / early IST morning); deterministic Expo doctor + offline `expo:check` (same two-clock contract as Quality Gates — #549); Slack in same run (success / skip / gate fail / EAS fail); `workflow_dispatch`; install comments on recent handoffs |
@@ -77,7 +78,7 @@ Scheduled Expo CI (`expo-sdk-align.yml`) = online --fix + full doctor → one PR
 | Node | `.nvmrc` | Not floating `24` |
 | `npm run doctor` | Runs on every PR (Quality Gates `expo-doctor`) | Pinned CLI. `EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK=1` + `EXPO_DOCTOR_WARN_ON_NETWORK_ERRORS=1` on the PR job. Full online doctor (all checks) runs on the scheduled align job |
 | `expo install --check` | **Keep required**, offline | `EXPO_OFFLINE=1` / `npm run expo:check` validates against lockfile-pinned `bundledNativeModules.json`. Online probe: `npm run expo:check:latest`. Freshness PR: `expo-sdk-align.yml` (#422) |
-| Dependabot vs Expo `--fix` | Dependabot for non-Expo JS | Ownership split: [#424](https://github.com/eten-tech-foundation/fluent-mobile/issues/424). Merge queue: [#423](https://github.com/eten-tech-foundation/fluent-mobile/issues/423) |
+| Dependabot vs Expo `--fix` | Dependabot for non-Expo JS | [Ownership split](guides/dependabot-process.md#ownership-split) completed via [#424](https://github.com/eten-tech-foundation/fluent-mobile/issues/424): Dependabot ignores Expo/RN-coupled packages and `expo-sdk-align.yml` owns them. Safe tiers: `dependabot-auto-merge.yml`. Merge queue (still open): [#423](https://github.com/eten-tech-foundation/fluent-mobile/issues/423) |
 | SDK / RN line bump | Human ticket | Never the scheduled align bot |
 
 **Bot PR credentials:** `expo-sdk-align.yml` must open PRs with a GitHub App (`EXPO_SDK_ALIGN_APP_ID` + `EXPO_SDK_ALIGN_APP_PRIVATE_KEY`) or fine-grained PAT (`EXPO_SDK_ALIGN_TOKEN` — Contents write + Pull requests write). `GITHUB_TOKEN`-authored PRs do not trigger `pull_request` workflows, so required checks (e.g. `PR Description`) never post — see the guardrail below. Documented in [`.github/README.md`](../.github/README.md).
@@ -98,7 +99,7 @@ Scheduled Expo CI (`expo-sdk-align.yml`) = online --fix + full doctor → one PR
 **Stale / follow-up flags (maintainers — no settings changed by this doc):**
 
 - Prior docs claimed code-owner review was required and that Action pins would become required after landing on `main` (#405). Live read 2026-10-28: code-owner review is **off**; Action pins runs but is **not** required.
-- Adding lint/test/typecheck/Action pins as required checks remains an aspirational maintainer decision (see guardrail below).
+- Adding lint/test/typecheck/Action pins as required checks remains an aspirational maintainer decision (see guardrail below). `dependabot-auto-merge.yml` stays off until all six checks in the "Not required in GitHub" row are required (the 1 approving review already is), because auto-merge waits only for required checks.
 
 **PR review policy (CODEOWNERS file):** `.github/CODEOWNERS` — `@mattrace-gloo`, `@B3RN153`, `@JonathanSeehagen` (requests reviews; ruleset does not currently *require* code-owner approval).
 
@@ -116,7 +117,8 @@ When updating GitHub settings, target these **required status checks** in additi
    - `Action pins`
    - `Lint & Format`
    - `Unit Tests`
-   - `TypeScript` (and Expo health jobs when treated as required)
+   - `TypeScript`
+   - `expo-doctor` and `expo install --check` (also needed before `dependabot-auto-merge.yml` can enable auto-merge)
 
 The `PR Description` check must post on every PR (no workflow-level `paths:` filter) so required-check waiting never deadlocks — see guardrail below.
 
