@@ -40,6 +40,9 @@ Observer grant plus project membership opens `observer-draft`, and a failed
 grant check does not open the editor. A chapter with no project does not open
 the editor. Roles: [roles and permissions](../../product-behavior/roles-and-permissions.md).
 
+Send is also on the book page's chapter header (`book-chapter-<id>-send`) and,
+once a chapter can go, on a Home card (`home-ready-to-send-<id>`).
+
 The passage title sheet (`passage-title-sheet`) holds the book link, Send
 when this account may send (`passage-send`), Translation Questions, and
 Everyone's takes when another account has takes here. The Resources card is

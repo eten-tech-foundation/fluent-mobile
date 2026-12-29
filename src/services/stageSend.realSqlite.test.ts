@@ -90,6 +90,18 @@ async function status(): Promise<string> {
   return String(rows[0]?.status);
 }
 
+/** Fails only the statements containing `sql`; the rest reach SQLite. */
+function failQuery(sql: string) {
+  const real = mockDb.execute;
+  const failed = jest.fn();
+  jest.spyOn(mockDb, 'execute').mockImplementation(async (query, params) => {
+    if (!query.includes(sql)) return real(query, params);
+    failed();
+    throw new Error('disk');
+  });
+  return failed;
+}
+
 async function queueRows(): Promise<number> {
   const { rows } = await mockDb.execute(
     'SELECT COUNT(*) AS n FROM stage_advance_queue',
@@ -270,6 +282,37 @@ describe('Stage send against real SQLite (#908, #909)', () => {
     expect(check?.hasConflict).toBe(true);
   });
 
+  it('fails the check and the send, writing nothing, when the chapter read fails', async () => {
+    const spy = jest
+      .spyOn(queries, 'getChapterAssignmentById')
+      .mockRejectedValue(new Error('disk'));
+
+    await expect(
+      readStageSend({
+        chapterAssignmentId: 7,
+        userId: 4,
+        draftingUnit: 'verse',
+      }),
+    ).rejects.toThrow('disk');
+    await expect(send()).rejects.toThrow('disk');
+    spy.mockRestore();
+    expect(await status()).toBe('draft');
+    expect(await queueRows()).toBe(0);
+  });
+
+  it('fails the check, rather than refusing, when only the completeness read fails', async () => {
+    const failed = failQuery('AS recorded');
+
+    await expect(
+      readStageSend({
+        chapterAssignmentId: 7,
+        userId: 4,
+        draftingUnit: 'verse',
+      }),
+    ).rejects.toThrow('disk');
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
   it("drains with the queue owner's own token", async () => {
     mockGet.mockResolvedValue(server('draft'));
     mockSubmit.mockResolvedValue(server('peer_check'));
@@ -368,6 +411,22 @@ describe('Stage send against real SQLite (#908, #909)', () => {
       await mockDb.execute('DELETE FROM recordings');
       expect(await check('pericope')).toBeNull();
     });
+
+    it.each([
+      ['verse text', 'FROM bible_texts\n      WHERE bible_id = ?'],
+      ['pericope', 'FROM pericope_verses pv'],
+      ['take coverage', 'SELECT r.granularity'],
+      ['ungrouped verse', 'SELECT bt.verse_number'],
+    ])('fails the check when only the %s read fails', async (_name, sql) => {
+      // With no pericopes every verse is ungrouped, so all four reads run.
+      await mockDb.execute('DELETE FROM pericope_verses');
+      const failed = failQuery(sql);
+
+      await expect(check('pericope')).rejects.toThrow(
+        'Chapter completeness read failed',
+      );
+      expect(failed).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('after Drafting (#909)', () => {
@@ -431,6 +490,46 @@ describe('Stage send against real SQLite (#908, #909)', () => {
         expect(await offered(userId)).toBe(next);
       },
     );
+
+    it('reads recording completeness only while drafting', async () => {
+      const byVerse = jest.spyOn(queries, 'isChapterFullyRecordedVerseMode');
+      const byPericope = jest.spyOn(
+        queries,
+        'isChapterFullyRecordedPericopeMode',
+      );
+      await mockDb.execute(`
+        INSERT INTO pericope_sets (id, name) VALUES (1, 'Set');
+        UPDATE projects SET pericope_set_id = 1 WHERE id = 100;
+      `);
+      const checkBoth = async () => {
+        for (const draftingUnit of ['verse', 'pericope'] as const) {
+          await readStageSend({
+            chapterAssignmentId: 7,
+            userId: 5,
+            draftingUnit,
+          });
+        }
+      };
+
+      await checkBoth();
+      expect(byVerse).toHaveBeenCalledTimes(1);
+      expect(byPericope).toHaveBeenCalledTimes(1);
+
+      byVerse.mockClear();
+      byPericope.mockClear();
+      for (const stage of [
+        'peer_check',
+        'community_review',
+        'linguist_check',
+        'theological_check',
+        'consultant_check',
+      ]) {
+        await atStage(stage);
+        await checkBoth();
+      }
+      expect(byVerse).not.toHaveBeenCalled();
+      expect(byPericope).not.toHaveBeenCalled();
+    });
 
     it.each([
       // [peer checker, user, offered next stage] with no Translator grant

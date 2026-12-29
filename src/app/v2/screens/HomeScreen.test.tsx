@@ -47,6 +47,28 @@ let mockIsFocused = true;
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
   useIsFocused: () => mockIsFocused,
+  useFocusEffect: (effect: () => void | (() => void)) =>
+    require('react').useEffect(effect, [effect]),
+}));
+
+const mockReadStageSend = jest.fn();
+const mockSendChapter = jest.fn();
+jest.mock('../../../services/stageSend', () => ({
+  StageSendBlockedError: class extends Error {},
+  readStageSend: (...args: unknown[]) => mockReadStageSend(...args),
+  sendChapterToStage: (...args: unknown[]) => mockSendChapter(...args),
+}));
+
+jest.mock('../../../db/queries', () => ({
+  getChapterAssignmentById: async () => null,
+  hasPendingStageAdvance: async () => false,
+  getSelectedTakeCoverages: async () => [
+    { startChapter: 14, startVerse: 1, endChapter: 14, endVerse: 20 },
+  ],
+}));
+
+jest.mock('../../../hooks/useDraftingUnit', () => ({
+  useDraftingUnit: () => ({ draftingUnit: 'verse' }),
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -58,6 +80,8 @@ jest.mock('../../../services/storage', () => ({
     getItemSync: jest.fn(),
     setItemSync: jest.fn(),
   },
+  getActiveUserGeneration: () => 0,
+  getUserIdSync: () => '7',
 }));
 
 jest.mock('../../../hooks/useHaptics', () => ({
@@ -755,6 +779,51 @@ describe('Next HomeScreen', () => {
 
       expect(screen.queryByTestId('home-changes-requested')).toBeNull();
     });
+  });
+
+  it('puts a chapter ready to send above Books, and re-reads Home once sent', async () => {
+    mockChapters = [
+      {
+        ...chapter(1, 'Mark', 14),
+        assignmentStatus: 'draft',
+        assignedUserId: 7,
+        listAccess: 'assigned',
+        downloadedVerses: 20,
+      } as MyWorkChapter,
+    ];
+    mockReadStageSend.mockResolvedValue({
+      visibility: {
+        visible: true,
+        disabled: false,
+        destination: {
+          nextStatus: 'peer_check',
+          buttonLabel: 'Send to Peer Check',
+          destinationLabel: 'Peer Check',
+        },
+      },
+      hasConflict: false,
+      hasUnuploadableTakes: false,
+    });
+    mockSendChapter.mockImplementation(async () => {
+      mockReadStageSend.mockResolvedValue(null);
+      return 'queued';
+    });
+    await render(<HomeScreen />);
+
+    const card = await screen.findByTestId('home-ready-to-send-1');
+    const order = testIdsInOrder(screen.toJSON());
+    expect(order.indexOf('home-ready-to-send')).toBeLessThan(
+      order.indexOf('home-books'),
+    );
+
+    await fireEvent.press(card);
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('home-send-confirm-confirm'));
+    });
+    expect(mockSendChapter).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockRefreshBooks).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('home-ready-to-send')).toBeNull();
   });
 
   it('lists the books and opens one at its first chapter', async () => {

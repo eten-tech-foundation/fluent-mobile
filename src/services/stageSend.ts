@@ -18,7 +18,11 @@ import {
   type StageAdvanceStatus,
   type StageAdvanceVisibility,
 } from '../utils/stageAdvancement';
-import { isStageAhead } from '../utils/workflowStage';
+import {
+  getWorkflowStage,
+  isPastDraft,
+  isStageAhead,
+} from '../utils/workflowStage';
 import { authToken } from './authToken';
 import type { DraftingUnit } from './draftingUnitPreference';
 import { getCredentials } from './keychain';
@@ -42,6 +46,7 @@ export type StageSendCheck = {
  * stage gate (role, a fully recorded chapter while drafting, conflict,
  * takes that can't upload), read fresh for the whole chapter. Null when the
  * gate offers no send, e.g. a Complete chapter or one not on this phone.
+ * Throws when the chapter can't be read, so a failure isn't taken for a no.
  */
 export async function readStageSend(params: {
   chapterAssignmentId: number;
@@ -49,33 +54,33 @@ export async function readStageSend(params: {
   draftingUnit: DraftingUnit;
 }): Promise<StageSendCheck | null> {
   const { chapterAssignmentId, userId, draftingUnit } = params;
-  let chapter;
-  try {
-    chapter = await getChapterAssignmentById(chapterAssignmentId);
-  } catch (error) {
-    log.warn('Stage send check could not read the chapter', { error });
-    return null;
-  }
+  const chapter = await getChapterAssignmentById(chapterAssignmentId);
   if (!chapter) return null;
   const { bibleId, bookId, chapterNumber, projectId, projectUnitId } = chapter;
+  // Only a draft waits on its recordings; later stages skip those reads.
+  const drafting = !isPastDraft(getWorkflowStage(chapter.status));
   const pericopeSetId =
-    draftingUnit === 'pericope' && projectId !== null
+    drafting && draftingUnit === 'pericope' && projectId !== null
       ? await getProjectPericopeSetId(projectId)
       : null;
   const [complete, hasUnuploadableTakes, conflict] = await Promise.all([
-    pericopeSetId !== null
+    !drafting
+      ? false
+      : pericopeSetId !== null
       ? isChapterFullyRecordedPericopeMode(
           bibleId,
           bookId,
           chapterNumber,
           pericopeSetId,
           projectUnitId,
+          { throwOnError: true },
         )
       : isChapterFullyRecordedVerseMode(
           bibleId,
           bookId,
           chapterNumber,
           projectUnitId,
+          { throwOnError: true },
         ),
     chapterHasUnuploadableSelectedTakes(bibleId, bookId, chapterNumber),
     getChapterHasConflict(chapterAssignmentId),

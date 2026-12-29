@@ -37,6 +37,7 @@ import { AccountsSheet } from './home/AccountsSheet';
 import { Books } from './home/Books';
 import { ChangesRequested } from './home/ChangesRequested';
 import { NextUp } from './home/NextUp';
+import { ReadyToSend } from './home/ReadyToSend';
 
 const PRESSED_OPACITY = 0.7;
 
@@ -54,9 +55,9 @@ const SYNC_SUMMARY: Record<SyncStatus, string> = {
 
 /**
  * Next Home, in place of Legacy's My Work and Milestones tabs: a card when
- * a chapter comes back with changes to make (a dev-only sample for now), the
- * passage to record next and the few after it, then every book in my
- * milestones. Work with others shows only as counts on the books.
+ * a chapter comes back with changes to make (a dev-only sample for now) or
+ * can be sent on, every book in my milestones, then the passage to record next
+ * and the few after it. Work with others shows only as counts on the books.
  */
 export default function HomeScreen() {
   const { postLoginSyncActive, userSwitchEpoch } = useAuthSession();
@@ -124,7 +125,7 @@ function HomeBody({
       setRefreshing(false);
     }
   }, [refresh, refreshBooks]);
-  const retryReads = useCallback(() => {
+  const rereadLists = useCallback(() => {
     void refresh();
     void refreshBooks();
   }, [refresh, refreshBooks]);
@@ -288,7 +289,7 @@ function HomeBody({
       <View style={styles.centered} testID="home-error">
         <Text style={styles.message}>Couldn’t load your work.</Text>
         <Pressable
-          onPress={retryReads}
+          onPress={rereadLists}
           accessibilityRole="button"
           hitSlop={theme.spacing.md}
           style={({ pressed }) => (pressed ? styles.pressed : undefined)}
@@ -310,6 +311,7 @@ function HomeBody({
     body = (
       <>
         <ChangesRequested chapters={chapters} onOpen={openPassage} />
+        <ReadyToSend chapters={chapters} onSent={rereadLists} />
         {/* Books come first: they are on screen as soon as they're read,
             while Next up's height waits on passages it loads after them. */}
         <Books books={books} onOpen={openBook} />

@@ -14,6 +14,7 @@ import {
   type BibleUnitVerse,
 } from '../utils/bibleTabUnits';
 import { logger } from '../utils/logger';
+import { isWholeChapter, wholeChapterKey } from './chapterSendCandidates';
 import { useDraftingUnit } from './useDraftingUnit';
 import { isPastDraft, isPastPeerCheck } from '../utils/workflowStage';
 
@@ -83,12 +84,7 @@ function recordedStatusOf(
   return recordedVerses >= totalVerses ? 'recorded' : 'partial';
 }
 
-const WHOLE_CHAPTER_KEY = 'chapter:';
 const LOADING: BookPassages = { status: 'loading' };
-
-function isWholeChapter(passage: BookPassage): boolean {
-  return passage.key.startsWith(WHOLE_CHAPTER_KEY);
-}
 
 /**
  * A chapter with no pericopes is one passage, tracked by verse counts.
@@ -102,7 +98,7 @@ export function wholeChapter(
     ? chapter.totalVerses
     : Math.max(chapter.completedVerses, localVerses);
   return {
-    key: `${WHOLE_CHAPTER_KEY}${chapter.id}`,
+    key: wholeChapterKey(chapter.id),
     title: null,
     reference: chapter.displayLabel,
     verses:

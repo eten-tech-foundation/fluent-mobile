@@ -187,8 +187,10 @@ and cannot be upgraded in place
    Observer screen (`observer-draft`). Losing the grant does not open the
    editor.
 3. A chapter whose project cannot be read does not open the editor.
-4. Send appears on the passage title sheet only for an account allowed to
-   send. The label names the next stage.
+4. Send appears on the passage title sheet, the book page's chapter header and
+   a Home "Ready to send" card only for an account allowed to send. The label
+   names the next stage. An unfinished draft of yours shows what's left on the
+   book page instead, and has no Home card.
 
 ### Accessibility
 

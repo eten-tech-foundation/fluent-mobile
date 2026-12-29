@@ -1052,6 +1052,7 @@ function mapProjectChapterRow(
 ): DBTypes.ProjectChapter {
   return {
     ...mapChapterRowCore(row, currentUserId),
+    assignmentStatus: row.status,
     workflowStage: getWorkflowStage(row.status) ?? 'not_started',
   };
 }
@@ -1816,6 +1817,7 @@ export async function getRecordedVerseNumbers(
   bookId: number,
   chapterNumber: number,
   projectUnitId?: number | null,
+  onError?: () => void,
 ): Promise<Set<number>> {
   const db = getDatabase();
   const userId = parseUserId();
@@ -1844,6 +1846,7 @@ export async function getRecordedVerseNumbers(
     return new Set(rows.map(r => r.verse_number));
   } catch (error) {
     log.error('Error fetching recorded verse numbers', { error });
+    onError?.();
     return new Set();
   }
 }
@@ -1909,6 +1912,7 @@ export async function getPericopesForChapter(
   bookId: number,
   chapterNumber: number,
   pericopeSetId: number,
+  onError?: () => void,
 ): Promise<PericopeGroupResult[]> {
   const db = getDatabase();
   try {
@@ -1975,6 +1979,7 @@ export async function getPericopesForChapter(
       chapterNumber,
       pericopeSetId,
     });
+    onError?.();
     return [];
   }
 }
@@ -2112,12 +2117,20 @@ export async function getPericopeForVerse(
   }
 }
 
-/** True when every verse in the chapter has a selected recording (verse mode) — #542. */
+function throwCompletenessReadError(): never {
+  throw new Error('Chapter completeness read failed');
+}
+
+/**
+ * True when every verse in the chapter has a selected recording (verse mode)
+ * — #542. A failed read is false unless `throwOnError` is set.
+ */
 export async function isChapterFullyRecordedVerseMode(
   bibleId: number,
   bookId: number,
   chapterNumber: number,
   projectUnitId?: number | null,
+  options?: { throwOnError?: boolean },
 ): Promise<boolean> {
   const db = getDatabase();
   const userId = parseUserId();
@@ -2149,6 +2162,7 @@ export async function isChapterFullyRecordedVerseMode(
     return Number(row.recorded) === Number(row.total);
   } catch (error) {
     log.error('Error checking chapter verse-mode completeness', { error });
+    if (options?.throwOnError) throw error;
     return false;
   }
 }
@@ -2162,6 +2176,7 @@ export async function isChapterFullyRecordedVerseMode(
  *  breaks, verses excluded from the harmony); those "ungrouped" verses must
  *  independently satisfy the same per-verse check as verse mode, or a
  *  chapter could report complete while a real verse has no take.
+ *  A failed read counts as empty unless `throwOnError` is set.
  */
 export async function isChapterFullyRecordedPericopeMode(
   bibleId: number,
@@ -2169,14 +2184,24 @@ export async function isChapterFullyRecordedPericopeMode(
   chapterNumber: number,
   pericopeSetId: number,
   projectUnitId?: number | null,
+  options?: { throwOnError?: boolean },
 ): Promise<boolean> {
-  const chapterVerses = await getBibleTexts(bibleId, bookId, chapterNumber);
+  const onError = options?.throwOnError
+    ? throwCompletenessReadError
+    : undefined;
+  const chapterVerses = await getBibleTexts(
+    bibleId,
+    bookId,
+    chapterNumber,
+    onError,
+  );
   if (chapterVerses.length === 0) return false;
 
   const pericopes = await getPericopesForChapter(
     bookId,
     chapterNumber,
     pericopeSetId,
+    onError,
   );
 
   const coveredVerseNumbers = new Set<number>();
@@ -2196,6 +2221,7 @@ export async function isChapterFullyRecordedPericopeMode(
     bibleId,
     bookId,
     projectUnitId,
+    onError,
   );
   const pericopesComplete = pericopes.every(
     pericope => unitRecordedStatus(pericope.verses, coverages) === 'recorded',
@@ -2209,6 +2235,7 @@ export async function isChapterFullyRecordedPericopeMode(
     bookId,
     chapterNumber,
     projectUnitId,
+    onError,
   );
   return ungroupedVerseNumbers.every(vn => recordedVerseNumbers.has(vn));
 }

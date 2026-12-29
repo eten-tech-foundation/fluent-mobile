@@ -129,6 +129,8 @@ export interface ProjectChapter {
   displayLabel: string;
   bookName: string;
   chapterNumber: number;
+  /** Raw `chapter_assignments.status`; `workflowStage` merges the later checks. */
+  assignmentStatus?: string;
   workflowStage: WorkflowBadgeStage | null;
   syncState: ChapterSyncState;
   ownershipState: ChapterOwnershipState;

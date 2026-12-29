@@ -51,7 +51,7 @@ Full table: [README QA evidence](./README.md#qa-device-evidence-assignment-484--
 | | |
 | --- | --- |
 | **Preconditions** | Open chapter; correct slot for stage |
-| **Expected** | Passage title sheet shows Send only for the allowed actor. The label names the next stage (for example Send to Community Review). Open peer: a non-drafter can send; the drafter cannot |
+| **Expected** | The passage title sheet, the book page's chapter header and a Home card show Send only for the allowed actor. The label names the next stage (for example Send to Community Review). Open peer: a non-drafter can send; the drafter cannot |
 | **Denied** | Drafter on open peer: no Send, capture blocked; non-assignee on PM-assigned peer: taken banner |
 | **Labels** | Inferred helpers + API policy (open peer). Mock: [stageAdvancement.test.ts](../../src/utils/stageAdvancement.test.ts), [chapterTakenStatus.test.ts](../../src/utils/chapterTakenStatus.test.ts). Stage map: [stageAdvancement.ts](../../src/utils/stageAdvancement.ts) |
 | **Open** | Should post-peer “any translator” require membership check in UI? |
