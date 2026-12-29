@@ -720,6 +720,32 @@ describe('run files', () => {
         150, 160,
       ]);
       expect(runs.map(run => run.amStart.totalTimeMs)).toEqual([null, 812]);
+      expect(process.stderr.write.mock.calls).toEqual([
+        [
+          '[cold-start] run-01.logcat.txt has no amstart file; launch state not verified\n',
+        ],
+      ]);
+    });
+
+    it.each([
+      ['a hot launch', 'Status: ok\nLaunchState: HOT\n', 'LaunchState: COLD'],
+      ['a warm launch', 'Status: ok\nLaunchState: WARM\n', 'LaunchState: COLD'],
+      [
+        'an unknown launch state',
+        'Status: ok\nLaunchState: UNKNOWN (0)\n',
+        'LaunchState: COLD',
+      ],
+      ['no launch state', 'Status: ok\nTotalTime: 90\n', 'LaunchState: COLD'],
+      ['a timeout', 'Status: timeout\nLaunchState: COLD\n', 'Status: ok'],
+      ['no output', '', 'Status: ok'],
+    ])('rejects a saved run with %s', (_name, amStart, expected) => {
+      writeLog('01', 150);
+      fs.writeFileSync(path.join(dir, 'run-01.amstart.txt'), AM_START_OK);
+      writeLog('02', 20);
+      fs.writeFileSync(path.join(dir, 'run-02.amstart.txt'), amStart);
+      expect(() => loadRunsFromDir(dir)).toThrow(
+        `run-02.amstart.txt: am start did not report "${expected}"`,
+      );
     });
 
     it('sorts runs by number, not by name', () => {
@@ -807,6 +833,20 @@ describe('run files', () => {
       expect(() =>
         runMeasurements(parseCliArgs(['--out-dir', dir]), device),
       ).toThrow('am start did not report "Status: ok"');
+      expect(device.sleep.mock.calls).toEqual([[500]]);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
+    it.each([
+      ['hot', 'Status: ok\nLaunchState: HOT\nTotalTime: 90\n'],
+      ['warm', 'Status: ok\nLaunchState: WARM\nTotalTime: 200\n'],
+      ['unknown', 'Status: ok\nLaunchState: UNKNOWN (0)\nTotalTime: 90\n'],
+      ['missing', 'Status: ok\nTotalTime: 90\n'],
+    ])('saves nothing when the launch state is %s', (_name, amStart) => {
+      const device = fakeDevice({ amStart });
+      expect(() =>
+        runMeasurements(parseCliArgs(['--out-dir', dir]), device),
+      ).toThrow('am start did not report "LaunchState: COLD"');
       expect(device.sleep.mock.calls).toEqual([[500]]);
       expect(fs.readdirSync(dir)).toEqual([]);
     });

@@ -48,6 +48,12 @@ a device:
 node ./scripts/measure-cold-start.cjs --parse <dir>
 ```
 
+Only cold launches are summarized. The script stops with an error if `am start -W`
+does not report both `Status: ok` and `LaunchState: COLD`; a missing or unknown
+launch state counts as not cold. `--parse` applies the same check to each saved
+`run-*.amstart.txt`. A saved log without that file, such as a manual capture, is
+still included, with a warning that its launch state was not verified.
+
 A `kind: "loading"` first commit is a spinner, so it is left out of the content
 intervals and the Next up count. Blank time is reported only when the splash hide
 reason is `home:*` or `fallback`.
@@ -74,24 +80,43 @@ adb -s <serial> logcat -d -v epoch | grep "\[StartupTrace\]"
 
 ### Network scenarios
 
-Set the network before the runs, and restore it afterwards.
+1. Set up one scenario.
+
+Slow network setup (emulator only):
 
 ```bash
-# Slow network (emulator only)
 adb -s <serial> emu network speed edge
-adb -s <serial> emu network speed full # restore
+```
 
-# Offline
+Offline setup:
+
+```bash
 adb -s <serial> shell svc wifi disable && adb -s <serial> shell svc data disable
-adb -s <serial> shell svc wifi enable && adb -s <serial> shell svc data enable # restore
+```
+
+2. [Run the script](#3-run-the-script) and wait for every run to finish.
+3. Restore the network. Run the matching block **only after the measurements**.
+
+Restore after slow network:
+
+```bash
+adb -s <serial> emu network speed full
+```
+
+Restore after offline:
+
+```bash
+adb -s <serial> shell svc wifi enable && adb -s <serial> shell svc data enable
 ```
 
 ### Privacy
 
 - Tracing is off by default; `EXPO_PUBLIC_STARTUP_TRACE=1` enables it. Never
   enable it in production.
-- From logcat, the script saves only `[StartupTrace]` lines: no tokens, emails, or
-  verse text. It also saves the `am start -W` launch timing output.
+- From logcat, the script saves every line containing `[StartupTrace]`, whatever
+  its source or content. It also saves the `am start -W` launch timing output.
+- Inspect saved output for tokens, emails, verse text, and other private data
+  before sharing it. This includes the manual first-login dump.
 
 ## SDK 58 baseline (2026-12-28)
 

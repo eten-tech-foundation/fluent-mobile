@@ -101,11 +101,17 @@ function parseStartupTraceLog(log) {
   return { marks, rawCount };
 }
 
-/** Throws unless `am start -W` reports that the activity launched. */
-function assertAmStartOk(output) {
-  if (!output.includes('Error:') && /^Status:[ \t]*ok\b/m.test(output)) return;
+/**
+ * Throws unless `am start -W` reports a successful cold launch. A missing or
+ * unknown LaunchState is rejected too: it cannot be shown to be cold.
+ */
+function assertColdStart(output) {
+  const isOk = !output.includes('Error:') && /^Status:[ \t]*ok\b/m.test(output);
+  if (isOk && parseAmStartOutput(output).launchState === 'COLD') return;
   throw new Error(
-    `am start did not report "Status: ok": ${output.trim() || '(no output)'}`,
+    `am start did not report "${isOk ? 'LaunchState: COLD' : 'Status: ok'}": ${
+      output.trim() || '(no output)'
+    }`,
   );
 }
 
@@ -371,6 +377,25 @@ function toRun(traceLog, amStartOutput) {
   };
 }
 
+/** Manual captures have no amstart file, so they load with a warning. */
+function readSavedAmStart(dir, number) {
+  const file = `run-${number}.amstart.txt`;
+  const filePath = path.join(dir, file);
+  if (!fs.existsSync(filePath)) {
+    process.stderr.write(
+      `[cold-start] run-${number}.logcat.txt has no amstart file; launch state not verified\n`,
+    );
+    return '';
+  }
+  const output = fs.readFileSync(filePath, 'utf8');
+  try {
+    assertColdStart(output);
+  } catch (error) {
+    throw new Error(`${file}: ${error.message}`);
+  }
+  return output;
+}
+
 function loadRunsFromDir(dir) {
   const files = fs
     .readdirSync(dir)
@@ -380,13 +405,12 @@ function loadRunsFromDir(dir) {
   if (files.length === 0) {
     throw new Error(`No run-*.logcat.txt files in ${dir}`);
   }
-  return files.map(([file, number]) => {
-    const amStartPath = path.join(dir, `run-${number}.amstart.txt`);
-    return toRun(
+  return files.map(([file, number]) =>
+    toRun(
       fs.readFileSync(path.join(dir, file), 'utf8'),
-      fs.existsSync(amStartPath) ? fs.readFileSync(amStartPath, 'utf8') : '',
-    );
-  });
+      readSavedAmStart(dir, number),
+    ),
+  );
 }
 
 function measureRun(args, index, { adb, wait }) {
@@ -402,7 +426,7 @@ function measureRun(args, index, { adb, wait }) {
     // Quoted so the device's shell does not expand `$` in a nested class name.
     `'${args.package}/${args.activity}'`,
   ]);
-  assertAmStartOk(amStartOutput);
+  assertColdStart(amStartOutput);
   wait(args.settleMs);
   const traceLog = filterStartupTraceLines(
     adb(['logcat', '-d', '-v', 'epoch']),
