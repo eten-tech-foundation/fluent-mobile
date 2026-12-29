@@ -86,10 +86,13 @@ To test from a PR before merge, add the **`nightly-preview`** label (forces a bu
 
 [`dependabot-auto-merge.yml`](workflows/dependabot-auto-merge.yml) runs [`dependabot-auto-merge-policy.cjs`](scripts/dependabot-auto-merge-policy.cjs) from the default branch and reads the PR through the API. It never checks out or runs PR code. Safe tiers are Actions SHA bumps and npm semver-patch bumps that are lockfile-only or `devDependencies`-only.
 
-It has no effect until maintainers do both of these in GitHub settings:
+It has no effect until maintainers do all of these in GitHub settings:
 
 1. Turn on **Allow auto-merge** for the repository.
 2. Require an approval and these checks on `main`: `Lint & Format`, `Unit Tests`, `TypeScript`, `expo-doctor`, `expo install --check`, `Action pins`.
+3. In the `main-protection` ruleset, add a **Require status checks to pass** rule with **Require branches to be up to date before merging** turned on. The rule must contain at least one status check, preferably the checks from step 2. The script ignores a strict rule with no checks.
+
+Use the ruleset for step 3 even if classic branch protection is already strict. Reading classic details needs "Administration" read, which `GITHUB_TOKEN` cannot have. When that read fails, the script warns and trusts only what the rulesets and branch data prove. An approval required only by classic protection has the same limit.
 
 It uses `GITHUB_TOKEN`, so there are no secrets to add. Policy and limits: [docs/guides/dependabot-process.md](../docs/guides/dependabot-process.md#auto-merge-policy).
 

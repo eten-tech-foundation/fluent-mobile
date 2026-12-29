@@ -288,8 +288,38 @@ function evaluatePolicy({ pr, commits, files, repository, readFile }) {
   }
 }
 
-/** Returns a reason when branch protection would not hold back a red PR. */
-function checkProtection(rules, branch) {
+const rulesRequireApproval = rules =>
+  rules.some(
+    rule =>
+      rule.type === 'pull_request' &&
+      rule.parameters?.required_approving_review_count >= 1,
+  );
+
+// A strict setting proves nothing unless its own source requires a check.
+const rulesRequireUpToDate = rules =>
+  rules.some(
+    rule =>
+      rule.type === 'required_status_checks' &&
+      rule.parameters?.strict_required_status_checks_policy === true &&
+      rule.parameters.required_status_checks?.length > 0,
+  );
+
+const classicRequiresUpToDate = classic => {
+  const settings = classic?.required_status_checks;
+  return (
+    settings?.strict === true &&
+    (settings.contexts?.length > 0 || settings.checks?.length > 0)
+  );
+};
+
+/**
+ * Returns a reason when branch protection would not hold back a red or stale PR.
+ *
+ * @param {object[]} rules active rules for the branch
+ * @param {object} branch REST branch; has classic contexts only
+ * @param {object | null} classic REST branch protection, or null when unknown
+ */
+function checkProtection(rules, branch, classic = null) {
   const ofType = type => rules.filter(rule => rule.type === type);
   const contexts = new Set([
     ...(branch.protection?.required_status_checks?.contexts ?? []),
@@ -301,10 +331,18 @@ function checkProtection(rules, branch) {
   if (missing.length > 0) {
     return `${BASE_BRANCH} does not require these checks: ${missing.join(', ')}`;
   }
-  const needsApproval = ofType('pull_request').some(
-    rule => rule.parameters?.required_approving_review_count >= 1,
-  );
-  return needsApproval ? null : `${BASE_BRANCH} does not require an approval`;
+  const needsApproval =
+    rulesRequireApproval(rules) ||
+    classic?.required_pull_request_reviews?.required_approving_review_count >=
+      1;
+  if (!needsApproval) {
+    return `${BASE_BRANCH} is not confirmed to require an approval`;
+  }
+  const needsUpToDate =
+    rulesRequireUpToDate(rules) || classicRequiresUpToDate(classic);
+  return needsUpToDate
+    ? null
+    : `${BASE_BRANCH} is not confirmed to require branches to be up to date`;
 }
 
 function gh(args) {
@@ -366,10 +404,21 @@ function main(env = process.env, runGh = gh) {
     return result;
   }
 
-  const gap = checkProtection(
-    list(`rules/branches/${BASE_BRANCH}?per_page=100`),
-    api(`branches/${BASE_BRANCH}`),
-  );
+  const rules = list(`rules/branches/${BASE_BRANCH}?per_page=100`);
+  const branch = api(`branches/${BASE_BRANCH}`);
+  let classic = null;
+  if (!rulesRequireApproval(rules) || !rulesRequireUpToDate(rules)) {
+    // Needs "Administration" read, which GITHUB_TOKEN cannot have. A failed
+    // read proves nothing, so classic details stay unknown.
+    try {
+      classic = api(`branches/${BASE_BRANCH}/protection`);
+    } catch (error) {
+      console.log(
+        `::warning::Cannot read classic branch protection: ${error.message}`,
+      );
+    }
+  }
+  const gap = checkProtection(rules, branch, classic);
   if (gap) {
     console.log(`::warning::Auto-merge not enabled: ${gap}`);
     return rejected(gap);

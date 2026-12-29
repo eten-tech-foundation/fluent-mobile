@@ -494,12 +494,41 @@ const approvalRule = {
   type: 'pull_request',
   parameters: { required_approving_review_count: 1 },
 };
-const checksRule = contexts => ({
+const checksRule = (contexts, strict = true) => ({
   type: 'required_status_checks',
-  parameters: { required_status_checks: contexts.map(context => ({ context })) },
+  parameters: {
+    strict_required_status_checks_policy: strict,
+    required_status_checks: contexts.map(context => ({ context })),
+  },
 });
+// GET branches/main: has the contexts, but neither `strict` nor reviews.
 const legacyBranch = contexts => ({
-  protection: { required_status_checks: { contexts } },
+  protection: {
+    required_status_checks: {
+      enforcement_level: 'non_admins',
+      contexts,
+      checks: contexts.map(context => ({ context, app_id: null })),
+    },
+  },
+});
+// GET branches/main/protection: GitHub omits a section that is not configured.
+const classicProtection = ({ strict, approvals } = {}) => ({
+  ...(strict !== undefined && {
+    required_status_checks: {
+      strict,
+      contexts: ['PR Description'],
+      checks: [{ context: 'PR Description', app_id: null }],
+    },
+  }),
+  ...(approvals !== undefined && {
+    required_pull_request_reviews: {
+      dismiss_stale_reviews: true,
+      require_code_owner_reviews: false,
+      require_last_push_approval: false,
+      required_approving_review_count: approvals,
+    },
+  }),
+  enforce_admins: { enabled: false },
 });
 
 describe('checkProtection', () => {
@@ -507,10 +536,109 @@ describe('checkProtection', () => {
     const viaRuleset = [approvalRule, checksRule(REQUIRED_CHECKS)];
     assert.equal(checkProtection(viaRuleset, {}), null);
     assert.equal(
-      checkProtection([approvalRule], legacyBranch(REQUIRED_CHECKS)),
+      checkProtection(
+        [approvalRule],
+        legacyBranch(REQUIRED_CHECKS),
+        classicProtection({ strict: true }),
+      ),
       null,
     );
   });
+
+  it('accepts an approval required only by classic protection', () => {
+    assert.equal(
+      checkProtection(
+        [checksRule(REQUIRED_CHECKS)],
+        {},
+        classicProtection({ approvals: 1 }),
+      ),
+      null,
+    );
+  });
+
+  const missingStrict = checksRule(REQUIRED_CHECKS);
+  delete missingStrict.parameters.strict_required_status_checks_policy;
+  const notStrict = [
+    ['a non-strict ruleset', checksRule(REQUIRED_CHECKS, false), null],
+    ['a ruleset without the strict setting', missingStrict, null],
+    [
+      'non-strict classic protection',
+      checksRule(REQUIRED_CHECKS, false),
+      classicProtection({ strict: false }),
+    ],
+    [
+      'classic protection without status checks',
+      checksRule(REQUIRED_CHECKS, false),
+      classicProtection({ approvals: 1 }),
+    ],
+  ];
+  for (const [name, rule, classic] of notStrict) {
+    it(`refuses ${name}`, () => {
+      assert.match(
+        checkProtection([approvalRule, rule], {}, classic) ?? 'accepted',
+        /up to date/,
+      );
+    });
+  }
+
+  const missingChecks = checksRule([]);
+  delete missingChecks.parameters.required_status_checks;
+  const strictWithoutChecks = [
+    ['a strict ruleset with an empty check list', [checksRule([])], null],
+    ['a strict ruleset without a check list', [missingChecks], null],
+    [
+      'strict classic protection with empty check lists',
+      [],
+      { required_status_checks: { strict: true, contexts: [], checks: [] } },
+    ],
+    [
+      'strict classic protection without check lists',
+      [],
+      { required_status_checks: { strict: true } },
+    ],
+  ];
+  for (const [name, extraRules, classic] of strictWithoutChecks) {
+    it(`refuses ${name} beside non-strict required checks`, () => {
+      const rules = [
+        approvalRule,
+        checksRule(REQUIRED_CHECKS, false),
+        ...extraRules,
+      ];
+      assert.match(
+        checkProtection(rules, {}, classic) ?? 'accepted',
+        /up to date/,
+      );
+    });
+  }
+
+  for (const key of ['contexts', 'checks']) {
+    it(`accepts strict classic protection with only ${key}`, () => {
+      const { [key]: required } = classicProtection({
+        strict: true,
+      }).required_status_checks;
+      assert.equal(
+        checkProtection(
+          [approvalRule, checksRule(REQUIRED_CHECKS, false)],
+          {},
+          { required_status_checks: { strict: true, [key]: required } },
+        ),
+        null,
+      );
+    });
+  }
+
+  const noApproval = [
+    ['zero classic approvals', classicProtection({ approvals: 0 })],
+    ['missing classic reviews', classicProtection({ strict: true })],
+  ];
+  for (const [name, classic] of noApproval) {
+    it(`refuses ${name}`, () => {
+      assert.match(
+        checkProtection([checksRule(REQUIRED_CHECKS)], {}, classic),
+        /approval/,
+      );
+    });
+  }
 
   it('refuses when only PR Description is required', () => {
     assert.match(
@@ -531,16 +659,27 @@ describe('main', () => {
   const env = { GITHUB_REPOSITORY: REPO, PR_NUMBER: '7' };
 
   /** Fake gh: serves API reads from `input` and records merge commands. */
-  function fakeGh(input, { contexts = REQUIRED_CHECKS, fail } = {}) {
+  function fakeGh(
+    input,
+    {
+      contexts = REQUIRED_CHECKS,
+      rules = [approvalRule],
+      classic = classicProtection({ strict: true }),
+      fail,
+      error = 'HTTP 502',
+    } = {},
+  ) {
     const merges = [];
+    const routes = [];
     const run = args => {
       if (args[0] === 'pr') {
         merges.push(args);
         return '';
       }
       const route = args.at(-1).replace(`repos/${REPO}/`, '');
+      routes.push(route);
       if (fail && route.startsWith(fail)) {
-        throw new Error('HTTP 502');
+        throw new Error(error);
       }
       const file = /^contents\/(.+)\?ref=(.+)$/.exec(route);
       if (file) {
@@ -554,13 +693,14 @@ describe('main', () => {
         [`compare/${BASE}...${HEAD}`]: {
           merge_base_commit: { sha: MERGE_BASE },
         },
-        'rules/branches/main?per_page=100': [[approvalRule]],
+        'rules/branches/main?per_page=100': [rules],
         'branches/main': legacyBranch(contexts),
+        'branches/main/protection': classic,
       };
       assert.ok(route in replies, `unexpected route ${route}`);
       return JSON.stringify(replies[route]);
     };
-    return { run, merges };
+    return { run, merges, routes };
   }
 
   const enabledByBot = {
@@ -599,6 +739,98 @@ describe('main', () => {
     });
     assert.equal(main(env, run).eligible, false);
     assert.deepEqual(merges, []);
+  });
+
+  it('enables auto-merge with classic-only review protection', () => {
+    const { run, merges } = fakeGh(lockfilePatch(), {
+      rules: [],
+      classic: classicProtection({ strict: true, approvals: 1 }),
+    });
+    assert.equal(main(env, run).eligible, true);
+    assert.equal(merges.length, 1);
+    assert.ok(merges[0].includes('--auto'));
+  });
+
+  it('reads classic protection when only the ruleset approval is missing', () => {
+    const { run, merges, routes } = fakeGh(lockfilePatch(), {
+      rules: [checksRule(REQUIRED_CHECKS)],
+      classic: classicProtection({ approvals: 1 }),
+    });
+    assert.equal(main(env, run).eligible, true);
+    assert.ok(routes.includes('branches/main/protection'));
+    assert.equal(merges.length, 1);
+    assert.ok(merges[0].includes('--auto'));
+  });
+
+  const classicGaps = [
+    ['zero approvals', { strict: true, approvals: 0 }, /approval/],
+    ['missing reviews', { strict: true }, /approval/],
+    ['non-strict checks', { strict: false, approvals: 1 }, /up to date/],
+    ['missing status checks', { approvals: 1 }, /up to date/],
+  ];
+  for (const [name, settings, reason] of classicGaps) {
+    it(`does nothing for classic-only protection with ${name}`, () => {
+      const { run, merges } = fakeGh(lockfilePatch(), {
+        rules: [],
+        classic: classicProtection(settings),
+      });
+      const result = main(env, run);
+      assert.equal(result.eligible, false);
+      assert.match(result.reason, reason);
+      assert.deepEqual(merges, []);
+    });
+  }
+
+  const readErrors = [
+    'gh: Resource not accessible by integration (HTTP 403)',
+    'gh: Branch not protected (HTTP 404)',
+    'HTTP 502',
+  ];
+  for (const error of readErrors) {
+    const unreadable = { fail: 'branches/main/protection', error };
+
+    it(`never infers strictness from: ${error}`, () => {
+      const { run, merges, routes } = fakeGh(lockfilePatch(), unreadable);
+      const logs = [];
+      const originalLog = console.log;
+      console.log = (...args) => logs.push(args.join(' '));
+      let result;
+      try {
+        result = main(env, run);
+      } finally {
+        console.log = originalLog;
+      }
+      assert.ok(routes.includes('branches/main/protection'));
+      assert.ok(
+        logs.some(line =>
+          line.includes('Cannot read classic branch protection'),
+        ),
+      );
+      assert.equal(result.eligible, false);
+      assert.match(result.reason, /up to date/);
+      assert.deepEqual(merges, []);
+    });
+
+    it(`never infers an approval from: ${error}`, () => {
+      const { run, merges } = fakeGh(lockfilePatch(), {
+        ...unreadable,
+        rules: [checksRule(REQUIRED_CHECKS)],
+      });
+      const result = main(env, run);
+      assert.equal(result.eligible, false);
+      assert.match(result.reason, /approval/);
+      assert.deepEqual(merges, []);
+    });
+  }
+
+  it('skips the classic read when rulesets prove both settings', () => {
+    const { run, merges, routes } = fakeGh(lockfilePatch(), {
+      rules: [approvalRule, checksRule(['PR Description'])],
+      fail: 'branches/main/protection',
+    });
+    assert.equal(main(env, run).eligible, true);
+    assert.equal(merges.length, 1);
+    assert.ok(!routes.includes('branches/main/protection'));
   });
 
   it('disables its earlier auto-merge even when evaluation fails', () => {
