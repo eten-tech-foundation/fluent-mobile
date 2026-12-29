@@ -51,11 +51,11 @@ In the before build, `cumEnvCopies` is `0` because one array serves as both the 
 
 ## Findings and limits
 
-**What this shows:** The bounded build performs reduced, bounded waveform bookkeeping while drawing correct waves.
+**What this shows:** The bounded build performs reduced, bounded waveform bookkeeping while drawing non-flat saved waves in the post-save screenshots.
 
 - In the after captures, `liveLen` stayed capped at 240 bars and `envLen` stayed at or below 241 bars in every logged sample, with `stride` doubling as the take grew (logged values: 1, 4, 8, 16, 32 at 10 min; up to 128 at 30 min). In the before captures, `liveLen` and `envLen` grew one bar per tick.
 - Cumulative element copies dropped by **6.6x** at 10 min (`13,862,745` vs `2,109,880`) and **18.9x** at 30 min (`124,070,628` vs `6,578,784`).
-- Every capture had 196 `passage-take-wave-bar-*` views — the take wave slot's bar count (`TakeCard` fits any take, including one with no levels, which draws flat bars), so 196 alone does not show the wave is correct. Wave-correctness evidence rests on:
+- Every capture had 196 `passage-take-wave-bar-*` views — the take wave slot's bar count (`TakeCard` fits any take, including one with no levels, which draws flat bars), so 196 alone does not show the wave is non-flat. Evidence that the saved waves were drawn and non-flat (without checking the displayed bars against the recorded audio samples) rests on:
   - Post-save screenshots showing a drawn, non-flat waveform for the saved take: before 30 min (5:19 PM MST, saved take v. 1 Take 3, `30:02`), after 10 min (5:50 PM MST, Take 4, `9:59`), and after 30 min (6:22 PM MST, Take 5, `30:01`). No post-save screenshot was kept for before 10 min.
   - Where a save event was logged, `savedLen` equaled `envLen` at stop (before 10 min `5,265`; after 10 min `164`; after 30 min `124`).
   - Every take had non-zero bars in its envelope at stop.
@@ -70,8 +70,8 @@ In the before build, `cumEnvCopies` is `0` because one array serves as both the 
 
 ## Reproduction outline
 
-1. Build two Android release APKs from `cb50e317` (after) and `cb50e317` with a local patch rewriting `src/hooks/useLiveLevels.ts` to keep every sample unbounded at stride 1 and disabling deleted-take pruning in `src/app/v2/screens/passage/useRecorder.ts` while keeping the other `#992` changes in `useRecorder.ts` (before), adding temporary `[WAVEFORM_BENCH]` logging in both files. Generate `android/` with `npm run prebuild` before assembling release APKs.
+1. Build two Android release APKs with `EXPO_PUBLIC_API_BASE_URL=https://qa.api.fluent.bible` (the captures used a QA account, and `.env.example` defaults to an emulator address): one from `cb50e317` (after) and one from `cb50e317` with a local patch rewriting `src/hooks/useLiveLevels.ts` to keep every sample unbounded at stride 1 and disabling deleted-take pruning in `src/app/v2/screens/passage/useRecorder.ts` while keeping the other `#992` changes in `useRecorder.ts` (before), adding temporary `[WAVEFORM_BENCH]` logging in both files. Generate `android/` with `npm run prebuild` before assembling release APKs.
 2. Connect the Android device over USB and keep the screen awake: `adb shell svc power stayon usb`.
 3. Install the before APK, sign in to the QA account, and navigate to Genesis 2, verse 1.
-4. For each target length (10 min, 30 min): clear `logcat`, capture baseline `adb shell dumpsys meminfo org.etentechfoundation.fluent`, record, capture pre-stop `meminfo`, finish the take, wait about 6 s, dump `[WAVEFORM_BENCH]` lines from `logcat`, capture `meminfo`, and count `passage-take-wave-bar-*` nodes via `uiautomator`.
+4. For each target length (10 min, 30 min): clear `logcat`, capture baseline `adb shell dumpsys meminfo org.etentechfoundation.fluent`, record, capture pre-stop `meminfo`, finish the take, wait until the `[WAVEFORM_BENCH]` save event appears in `logcat` (the after 30-minute save was logged about 7.5 s after stop, so a 6 s wait can miss it), then dump `[WAVEFORM_BENCH]` lines from `logcat`, capture `meminfo`, and count `passage-take-wave-bar-*` nodes via `uiautomator`.
 5. Replace the before APK with the after APK and repeat step 4.
