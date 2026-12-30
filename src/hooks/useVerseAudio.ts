@@ -150,7 +150,10 @@ export type UseVerseAudioArgs = {
   chapterAssignmentId?: number | null;
   /** Project unit for this chapter assignment — persisted on each take (#613). */
   projectUnitId?: number | null;
-  /** The chapter's current status, stored on each take at capture (#887). */
+  /**
+   * The chapter's status as the screen has it. A capture stores the one in
+   * SQLite; this is only the fallback when that can't be read (#887).
+   */
   chapterStatus?: string | null;
   userId?: number | null;
   /** When set, first recording on an unassigned chapter triggers claim (#268/#270). */
@@ -292,32 +295,50 @@ function toMarkerCapture(snapshot: CapturePersistSnapshot): PausedTakeCapture {
 }
 
 /**
- * Each covered chapter's status as a capture starts, for a unit that crosses
- * chapters (#887); undefined for one chapter, where `chapterStatus` is enough.
- * A failed read must not stop the recording: the other chapters stay unknown.
+ * The open chapter's status as a capture starts, plus each covered chapter's
+ * for a unit that crosses chapters (#887). Read from SQLite, because the
+ * passage on screen keeps its old status when a refresh fails after a sync.
+ * `chapterStatus` only fills in for the open chapter when SQLite has no answer.
+ * A failed read must not stop the recording: other chapters stay unknown.
  */
-async function chapterStatusesAtCapture(
-  unit: RecordingUnitCapture | null,
-  projectUnitId: number | null,
-  chapterNumber: number | undefined,
-  chapterStatus: string | null | undefined,
-): Promise<Record<string, string> | undefined> {
-  if (unit === null || unit.startChapter === unit.endChapter) return undefined;
+async function chapterStatusesAtCapture({
+  bibleTextId,
+  unit,
+  projectUnitId,
+  chapterNumber,
+  chapterStatus,
+}: {
+  bibleTextId: number;
+  unit: RecordingUnitCapture | null;
+  projectUnitId: number | null;
+  chapterNumber: number | undefined;
+  chapterStatus: string | null | undefined;
+}): Promise<
+  Pick<CapturePersistSnapshot, 'recordedStatus' | 'recordedChapterStatuses'>
+> {
+  const openChapter = chapterNumber ?? unit?.startChapter;
+  if (openChapter === undefined) return { recordedStatus: chapterStatus };
   let statuses: Record<string, string> = {};
   try {
     statuses = await getCoveredChapterStatuses({
-      bibleTextId: unit.anchorBibleTextId,
-      startChapter: unit.startChapter,
-      endChapter: unit.endChapter,
+      bibleTextId: unit?.anchorBibleTextId ?? bibleTextId,
+      startChapter: unit?.startChapter ?? openChapter,
+      endChapter: unit?.endChapter ?? openChapter,
       projectUnitId,
     });
   } catch (error) {
-    log.warn('Failed to read covered chapter statuses', { error });
+    log.warn('Failed to read chapter statuses at capture', { error });
   }
-  if (chapterNumber !== undefined && chapterStatus) {
-    statuses = { ...statuses, [chapterNumber]: chapterStatus };
+  const recordedStatus = statuses[openChapter] ?? chapterStatus;
+  if (unit === null || unit.startChapter === unit.endChapter) {
+    return { recordedStatus };
   }
-  return statuses;
+  return {
+    recordedStatus,
+    recordedChapterStatuses: recordedStatus
+      ? { ...statuses, [openChapter]: recordedStatus }
+      : statuses,
+  };
 }
 
 function defaultReassertTake(id: string): Promise<boolean> {
@@ -992,12 +1013,13 @@ export function useVerseAudio({
       ) {
         return;
       }
-      const recordedChapterStatuses = await chapterStatusesAtCapture(
-        recordingUnit,
+      const statusesAtCapture = await chapterStatusesAtCapture({
+        bibleTextId,
+        unit: recordingUnit,
         projectUnitId,
         chapterNumber,
         chapterStatus,
-      );
+      });
       // Stop review playback first so re-record from `playing` can transition
       // and so audio mode is free for the mic (see createRecordingEngine).
       try {
@@ -1024,8 +1046,7 @@ export function useVerseAudio({
         startVerse: recordingUnit?.startVerse ?? verseNumber ?? 0,
         endChapter: recordingUnit?.endChapter ?? chapterNumber ?? 0,
         endVerse: recordingUnit?.endVerse ?? verseNumber ?? 0,
-        recordedStatus: chapterStatus,
-        recordedChapterStatuses,
+        ...statusesAtCapture,
       };
       log.debug('starting capture', {
         draftingUnit,

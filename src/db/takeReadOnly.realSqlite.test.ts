@@ -303,6 +303,37 @@ describe('read-only takes against real SQLite (#887)', () => {
     expect(await getReadOnlyTakeIdsAmong([])).toEqual([]);
   });
 
+  describe('the status read as a single-chapter capture starts', () => {
+    const read = (projectUnitId: number | null, chapter = 1, verseId = 11) =>
+      getCoveredChapterStatuses({
+        bibleTextId: verseId,
+        startChapter: chapter,
+        endChapter: chapter,
+        projectUnitId,
+      });
+
+    it('comes from this project unit, including a send still queued offline', async () => {
+      await setChapter('community_review', null, 9);
+      await updateChapterAssignmentStatusLocally(
+        7,
+        'peer_check',
+        undefined,
+        DRAFTER,
+      );
+      expect(await hasPendingStageAdvance(7)).toBe(true);
+
+      expect(await read(580)).toEqual({ 1: 'peer_check' });
+      expect(await read(581)).toEqual({ 1: 'community_review' });
+    });
+
+    it('is only guessed without a project unit when one unit has the chapter', async () => {
+      await setChapter('peer_check', null, 8);
+      expect(await read(null, 2, 21)).toEqual({ 2: 'peer_check' });
+      // Units 580 and 581 share chapter 1.
+      expect(await read(null)).toEqual({});
+    });
+  });
+
   describe('a passage across chapters', () => {
     it.each([
       // [chapter 1, chapter 2] at capture

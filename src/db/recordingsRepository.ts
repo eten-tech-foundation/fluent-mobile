@@ -910,8 +910,9 @@ export async function clearRecordingDeletion(id: string): Promise<void> {
 
 /**
  * Current status of each chapter from `startChapter` to `endChapter`, keyed by
- * chapter number, in the take's project unit. Stored with a take that crosses
- * chapters (#887). A chapter with no assignment here is left out.
+ * chapter number, in the take's project unit. Read as each capture starts and
+ * stored with the take (#887). A chapter with no assignment here is left out,
+ * as is every chapter when the take has no unit and several units share it.
  */
 export async function getCoveredChapterStatuses(capture: {
   bibleTextId: number;
