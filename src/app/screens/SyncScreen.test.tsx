@@ -23,6 +23,8 @@ const mockHasPendingChapterClaimsForUser = jest.fn();
 const mockGetActiveUserId = jest.fn();
 
 let mockPageStatus = 'pending';
+/** Return mockPageStatus as is, even when retry work would make it pending. */
+let mockForcePageStatus = false;
 let mockCellularBlocked = false;
 let mockIsOnline = true;
 let mockIsLinkOnline = true;
@@ -146,6 +148,7 @@ jest.mock('../../hooks/useHeldRecordings', () => ({
 jest.mock('../../hooks/useUploadSessionState', () => ({
   useUploadSessionState: (opts?: { hasClaimsOrSyncRetryWork?: boolean }) => ({
     pageStatus:
+      !mockForcePageStatus &&
       opts?.hasClaimsOrSyncRetryWork &&
       (mockPageStatus === 'uploadComplete' || mockPageStatus === 'allComplete')
         ? 'pending'
@@ -237,6 +240,7 @@ describe('SyncScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPageStatus = 'pending';
+    mockForcePageStatus = false;
     mockCellularBlocked = false;
     mockIsOnline = true;
     mockIsLinkOnline = true;
@@ -704,6 +708,166 @@ describe('SyncScreen', () => {
     expect(screen.getByTestId('sync-metadata-error')).toHaveTextContent(
       'Sync failed: chapter claims',
     );
+  });
+
+  describe('metadata error with no upload work (#670)', () => {
+    const noUploads = {
+      hasPendingUploads: false,
+      pendingCount: 0,
+      pendingChapterCount: 0,
+    };
+
+    beforeEach(() => {
+      mockStateType = 'error';
+      mockDisplayText = 'Sync failed: bible texts';
+      mockPendingUploads = { ...mockPendingUploads, ...noUploads };
+    });
+
+    it.each([
+      ['pending', false],
+      ['uploadComplete', false],
+      ['allComplete', false],
+      ['allComplete', true],
+    ])(
+      'shows Updates available instead of all synced (%s, forced: %s)',
+      async (pageStatus, forced) => {
+        mockPageStatus = pageStatus;
+        mockForcePageStatus = forced;
+        await render(<SyncScreen />);
+
+        expect(screen.getByText('Updates available')).toBeTruthy();
+        expect(screen.queryByText('Online · all synced')).toBeNull();
+        expect(
+          screen.queryByText('All work has been uploaded to Fluent.'),
+        ).toBeNull();
+        expect(screen.queryByText('All synced')).toBeNull();
+        expect(screen.getByTestId('sync-status-cloud').props.status).toBe(
+          'online_needs_sync',
+        );
+        expect(screen.getByTestId('sync-metadata-error')).toHaveTextContent(
+          'Sync failed: bible texts',
+        );
+        if (!forced) {
+          expect(screen.getByTestId('sync-action-sync-now')).not.toBeDisabled();
+        }
+      },
+    );
+
+    it('keeps the offline copy', async () => {
+      mockIsOnline = false;
+      mockIsLinkOnline = false;
+      await render(<SyncScreen />);
+
+      expect(screen.getByText('Offline · nothing pending')).toBeTruthy();
+      expect(
+        screen.getByText('No connection to Fluent. Nothing waiting to upload.'),
+      ).toBeTruthy();
+      expect(screen.queryByText('Updates available')).toBeNull();
+      expect(screen.getByTestId('sync-metadata-error')).toBeTruthy();
+    });
+
+    it.each([
+      [
+        'pending uploads',
+        { hasPendingUploads: true, pendingCount: 1, pendingChapterCount: 1 },
+        'Online · upload pending',
+        'online_pending',
+      ],
+      [
+        'failed uploads',
+        { hasFailedUploads: true, failedCount: 1, pendingChapterCount: 1 },
+        '1 upload failed. Open Sync page to retry.',
+        'online_failed',
+      ],
+      [
+        'unuploadable pending',
+        { hasUnuploadablePending: true, unuploadableCount: 1 },
+        "Online · some takes can't upload",
+        'online_synced',
+      ],
+      [
+        'unknown counts',
+        { countsUnknown: true },
+        "Couldn't check pending uploads",
+        'online_pending',
+      ],
+    ])(
+      'keeps the current copy and icon for %s',
+      async (_label, uploads, copy, icon) => {
+        mockPendingUploads = { ...mockPendingUploads, ...uploads };
+        await render(<SyncScreen />);
+
+        expect(screen.getByText(copy)).toBeTruthy();
+        expect(screen.queryByText('Updates available')).toBeNull();
+        expect(screen.getByTestId('sync-status-cloud').props.status).toBe(icon);
+      },
+    );
+
+    it.each([
+      ['uploading', 'syncing', false, 'Uploading your recordings to Fluent.'],
+      ['metadata sync', 'pending', true, 'Syncing project data with Fluent.'],
+      ['paused', 'paused', false, 'Upload will stay paused until you resume.'],
+    ])(
+      'keeps the current copy while %s',
+      async (_label, pageStatus, metadataActive, copy) => {
+        mockPageStatus = pageStatus;
+        mockMetadataSyncActive = metadataActive;
+        await render(<SyncScreen />);
+
+        expect(screen.getByText(copy)).toBeTruthy();
+        expect(screen.queryByText('Updates available')).toBeNull();
+        expect(screen.getByTestId('sync-status-cloud').props.status).toBe(
+          'online_syncing',
+        );
+      },
+    );
+
+    it('keeps the held copy and icon when held recordings are present', async () => {
+      mockHeldRecordings = [
+        {
+          id: 'held-1',
+          reason: 'removed',
+          projectId: 100,
+          projectName: 'Alpha',
+          bookId: 1,
+          bookName: 'Genesis',
+          chapterNumber: 1,
+          verseNumber: 5,
+          granularity: 'verse',
+          startChapter: null,
+          startVerse: null,
+          endChapter: null,
+          endVerse: null,
+          takeNumber: 1,
+          localFilePath: 'file:///mock-document/held-1.m4a',
+          durationMs: 2000,
+        },
+      ];
+      await render(<SyncScreen />);
+
+      expect(screen.getByText('Online · recordings held')).toBeTruthy();
+      expect(screen.queryByText('Updates available')).toBeNull();
+      expect(screen.getByTestId('sync-status-cloud').props.status).toBe(
+        'online_pending',
+      );
+    });
+
+    it('still shows all synced without a metadata error', async () => {
+      mockStateType = 'normal';
+      mockDisplayText = 'Last synced: Just now';
+      mockPageStatus = 'allComplete';
+      await render(<SyncScreen />);
+
+      expect(screen.getByText('Online · all synced')).toBeTruthy();
+      expect(
+        screen.getByText('All work has been uploaded to Fluent.'),
+      ).toBeTruthy();
+      expect(screen.getByText('All synced')).toBeTruthy();
+      expect(screen.queryByText('Updates available')).toBeNull();
+      expect(screen.getByTestId('sync-status-cloud').props.status).toBe(
+        'online_synced',
+      );
+    });
   });
 
   it('shows sanitized upload_error when selected takes have failed', async () => {
