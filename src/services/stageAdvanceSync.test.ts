@@ -211,7 +211,7 @@ describe('syncPendingStageAdvances', () => {
         failed: 0,
       });
 
-      expect(setPeerChecker).toHaveBeenCalledWith(7, 5);
+      expect(setPeerChecker).toHaveBeenCalledWith(7, 5, 'peer_check');
       expect(order).toEqual(['peer-checker', 'delete']);
       expect(submitAssignment).not.toHaveBeenCalled();
     });

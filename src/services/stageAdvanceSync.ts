@@ -176,6 +176,7 @@ async function drainStageAdvances(
           await setChapterAssignmentPeerChecker(
             row.chapterAssignmentId,
             serverPeerCheckerId,
+            toStatus,
           );
           log.info('Took the peer checker from the server', {
             chapterAssignmentId: row.chapterAssignmentId,

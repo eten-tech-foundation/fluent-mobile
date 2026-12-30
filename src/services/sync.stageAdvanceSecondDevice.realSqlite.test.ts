@@ -64,7 +64,10 @@ jest.mock('./api', () => ({
 import type { DB } from '@op-engineering/op-sqlite';
 import { setDatabase } from '../db/db';
 import { runMigrations } from '../db/migrations';
-import { updateChapterAssignmentStatusLocally } from '../db/repository';
+import {
+  setChapterAssignmentPeerChecker,
+  updateChapterAssignmentStatusLocally,
+} from '../db/repository';
 import { createRealSqliteDb, isNodeSqliteAvailable } from '../test/realSqlite';
 import { FluentAPI } from './api';
 import { setUserLastSyncedAt, setUserSync } from './storage';
@@ -238,6 +241,31 @@ describeReal('Two offline advances to Community Review (second device)', () => {
 
     // Later syncs keep the server's value.
     await sync.syncAllUsers();
+    expect(await localChapter()).toEqual({
+      status: 'community_review',
+      peer: 5,
+    });
+  });
+
+  it('keeps the local peer checker when the local stage no longer matches the target', async () => {
+    await secondDeviceAdvancedOffline();
+    await db.execute(
+      `UPDATE chapter_assignments SET status = 'peer_check' WHERE id = 10`,
+    );
+
+    await setChapterAssignmentPeerChecker(10, 5, 'community_review');
+
+    expect(await localChapter()).toEqual({
+      status: 'peer_check',
+      peer: 6,
+    });
+  });
+
+  it('writes the server peer checker when the local stage matches the target', async () => {
+    await secondDeviceAdvancedOffline();
+
+    await setChapterAssignmentPeerChecker(10, 5, 'community_review');
+
     expect(await localChapter()).toEqual({
       status: 'community_review',
       peer: 5,
