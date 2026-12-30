@@ -2416,6 +2416,8 @@ type FullSyncEntry = {
   kind: FullSyncKind;
   /** User ids this pass covers, captured when the pass was enqueued. */
   userIds: ReadonlySet<string>;
+  /** False while the pass waits for an earlier one; true once its fetches begin. */
+  started: boolean;
   promise: Promise<void>;
 };
 
@@ -2452,7 +2454,9 @@ function isSubset(
 /**
  * Join only a duplicate Sync Now / incremental pass whose user set is already
  * covered. Login / add-account (`syncAllData(false)`) is never joined — it must
- * run `syncUser` / `insertUser` for the new account.
+ * run `syncUser` / `insertUser` for the new account. A Sync Now that already
+ * started fetching is not joined, because the server may have changed since
+ * (a PM resolved a conflict); one still waiting to start is joined (#1097).
  */
 function canJoinFullSync(
   existing: FullSyncEntry,
@@ -2461,6 +2465,7 @@ function canJoinFullSync(
 ): boolean {
   if (kind === 'login' || existing.kind === 'login') return false;
   if (kind === 'users' && existing.kind !== 'users') return false;
+  if (kind === 'users' && existing.started) return false;
   return isSubset(userIds, existing.userIds);
 }
 
@@ -2489,11 +2494,17 @@ function runFullSyncSingleFlight(
   const entry: FullSyncEntry = {
     kind,
     userIds,
-    promise: start.then(run).finally(() => {
-      if (latestFullSync === entry) {
-        latestFullSync = null;
-      }
-    }),
+    started: false,
+    promise: start
+      .then(() => {
+        entry.started = true;
+        return run();
+      })
+      .finally(() => {
+        if (latestFullSync === entry) {
+          latestFullSync = null;
+        }
+      }),
   };
   latestFullSync = entry;
   return entry.promise;
@@ -2593,32 +2604,66 @@ export async function syncAllUsers(): Promise<void> {
           });
         }
 
+        // Only the active account's failures decide how the whole sync ends.
+        const recordUserFailure = (
+          userId: string,
+          error: unknown,
+          message: string,
+        ) => {
+          if (isAuthError(error)) {
+            if (userId === currentActiveUserId) {
+              activeUserSyncOk = false;
+              activeUserAuthFailed = true;
+            } else {
+              log.warn('Expired session credentials for user', { userId });
+            }
+          } else if (userId === currentActiveUserId) {
+            activeUserSyncOk = false;
+            if (firstNonAuthSyncError === undefined) {
+              firstNonAuthSyncError = error;
+            }
+          }
+          log.error(message, { userId, error: getErrorMessage(error) });
+        };
+
         for (const { userId, userIdNum, token } of usersWithCreds) {
           try {
             await syncPendingChapterClaimsForUser(userIdNum, token);
           } catch (error) {
-            if (isAuthError(error)) {
-              if (userId === currentActiveUserId) {
-                activeUserSyncOk = false;
-                activeUserAuthFailed = true;
-              } else {
-                log.warn('Expired session credentials for user', { userId });
-              }
-            } else if (userId === currentActiveUserId) {
-              activeUserSyncOk = false;
-              if (firstNonAuthSyncError === undefined) {
-                firstNonAuthSyncError = error;
-              }
-            }
-            log.error('Claim sync failed for user', {
-              userId,
-              error: getErrorMessage(error),
-            });
+            recordUserFailure(userId, error, 'Claim sync failed for user');
           }
         }
 
-        await masterPromise;
-        await syncPericopeSets(activeCreds?.token);
+        // Base data and pericope-set failures are recorded and do not stop the
+        // assignment pull; the steps that depend on them are skipped below.
+        const recordSyncFailure = (error: unknown) => {
+          activeUserSyncOk = false;
+          if (isAuthError(error)) {
+            activeUserAuthFailed = true;
+          } else if (firstNonAuthSyncError === undefined) {
+            firstNonAuthSyncError = error;
+          }
+        };
+        let baseDataFailed = false;
+        let pericopeSetsFailed = false;
+        try {
+          await masterPromise;
+        } catch (error) {
+          baseDataFailed = true;
+          recordSyncFailure(error);
+          log.error('Base data sync failed', {
+            error: getErrorMessage(error),
+          });
+        }
+        try {
+          await syncPericopeSets(activeCreds?.token);
+        } catch (error) {
+          pericopeSetsFailed = true;
+          recordSyncFailure(error);
+          log.error('Pericope set sync failed', {
+            error: getErrorMessage(error),
+          });
+        }
 
         for (const { userId, userIdNum, token } of usersWithCreds) {
           log.info('Syncing user', { userId });
@@ -2628,10 +2673,19 @@ export async function syncAllUsers(): Promise<void> {
             ? userLastSyncedAt
             : undefined;
 
+          // Permissions, projects and milestones. The assignment pull does not
+          // use them: `syncChapterAssignmentsForUser` only needs the project,
+          // project unit, bible and book rows already in SQLite (it skips a row
+          // whose parents are missing), so a failure here must not skip it (#1097).
           try {
             await refreshUserOrgGrants(userId, token);
             await syncProjects(userIdNum, token);
             await syncRequiredMilestones(userIdNum, token);
+          } catch (error) {
+            recordUserFailure(userId, error, 'Project sync failed for user');
+          }
+
+          try {
             const { syncedAt, partialSkipWarning } =
               await syncChapterAssignmentsForUser(
                 userIdNum,
@@ -2651,23 +2705,7 @@ export async function syncAllUsers(): Promise<void> {
             }
             usersCoveredForText.push(userId);
           } catch (error) {
-            if (isAuthError(error)) {
-              if (userId === currentActiveUserId) {
-                activeUserSyncOk = false;
-                activeUserAuthFailed = true;
-              } else {
-                log.warn('Expired session credentials for user', { userId });
-              }
-            } else if (userId === currentActiveUserId) {
-              activeUserSyncOk = false;
-              if (firstNonAuthSyncError === undefined) {
-                firstNonAuthSyncError = error;
-              }
-            }
-            log.error('Sync failed for user', {
-              userId,
-              error: getErrorMessage(error),
-            });
+            recordUserFailure(userId, error, 'Sync failed for user');
           }
         }
 
@@ -2677,12 +2715,15 @@ export async function syncAllUsers(): Promise<void> {
         const bibleTextUpdatedAfter =
           oldestBibleTextCursor(usersCoveredForText);
 
-        await syncPericopes();
+        // Pericopes need the pericope sets; Bible text needs the base data.
+        if (!baseDataFailed && !pericopeSetsFailed) {
+          await syncPericopes();
+        }
         const eligibleUserIds = usersCoveredForText
           .map(id => Number(id))
           .filter(id => Number.isFinite(id));
         const { syncedAt: bibleTextSyncedAt } =
-          usersCoveredForText.length > 0
+          usersCoveredForText.length > 0 && !baseDataFailed
             ? await syncBibleTexts(bibleTextUpdatedAfter, { eligibleUserIds })
             : {};
         if (bibleTextSyncedAt) {

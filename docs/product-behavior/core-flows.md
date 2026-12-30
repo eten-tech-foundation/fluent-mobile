@@ -82,7 +82,7 @@ Full table: [README QA evidence](./README.md#qa-device-evidence-assignment-484--
 | | |
 | --- | --- |
 | **Preconditions** | Pending takes and/or claims; connectivity |
-| **Expected** | Home sync status → Sync screen; Sync Now uploads; audio `hasConflict` ≠ claim `hasClaimConflict` |
+| **Expected** | Home sync status → Sync screen; Sync Now uploads and still pulls assignments when base data, projects or milestones fail (it then ends with the first error); a tap while a Sync Now is already fetching does a new pull after it ([sync.syncNow.realSqlite.test.ts](../../src/services/sync.syncNow.realSqlite.test.ts)); audio `hasConflict` ≠ claim `hasClaimConflict` |
 | **Denied** | 401 sets reauth; the background metadata refresh then skips the network until an online sign-in (manual Sync and uploads still try, and report the 401). It does not wipe cached grants. 403 projects → fail, not empty success ([sync.auth.test.ts](../../src/services/sync.auth.test.ts)) |
 | **Offline** | Queue uploads/claims; reconnect |
 | **Known deviation (QA)** | [#721](https://github.com/eten-tech-foundation/fluent-mobile/issues/721) — Sync one-press failed to open Sync screen (**before** tabs 484 PASS). Bug, not role cause. Agent debug ≠ Nightly signoff |

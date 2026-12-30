@@ -3214,7 +3214,7 @@ describe('syncAllUsers auth handling', () => {
     expect(syncEvents.emitSyncComplete).toHaveBeenCalled();
   });
 
-  it('enforces single-flight across overlapping syncAllUsers calls', async () => {
+  it('does not join a syncAllUsers call that arrives after another has started fetching', async () => {
     let resolveProjects: (value: unknown) => void = () => undefined;
     (getKnownUserIds as jest.Mock).mockReturnValue(['2']);
     (getCredentials as jest.Mock).mockResolvedValue({ token: 'user-2-token' });
@@ -3230,15 +3230,44 @@ describe('syncAllUsers auth handling', () => {
       expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
     });
 
+    // The first pass already started fetching, so the tap does not join it:
+    // it waits and then does a fetch of its own, never overlapping the first.
     const second = syncAllUsers();
     expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
 
     resolveProjects({ data: [] });
     await Promise.all([first, second]);
 
-    expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
-    expect(syncEvents.emitSyncStart).toHaveBeenCalledTimes(1);
-    expect(syncEvents.emitSyncComplete).toHaveBeenCalledTimes(1);
+    expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(2);
+    expect(syncEvents.emitSyncStart).toHaveBeenCalledTimes(2);
+    expect(syncEvents.emitSyncComplete).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins a syncAllUsers call into one still waiting to start', async () => {
+    let resolveProjects: (value: unknown) => void = () => undefined;
+    (getKnownUserIds as jest.Mock).mockReturnValue(['2']);
+    (getCredentials as jest.Mock).mockResolvedValue({ token: 'user-2-token' });
+    (FluentAPI.getUserProjects as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveProjects = resolve;
+        }),
+    );
+
+    const first = syncAllUsers();
+    await waitFor(() => {
+      expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(1);
+    });
+
+    // Two quick taps: the second joins the first one's waiting follow-up.
+    const second = syncAllUsers();
+    const third = syncAllUsers();
+
+    resolveProjects({ data: [] });
+    await Promise.all([first, second, third]);
+
+    expect(FluentAPI.getUserProjects).toHaveBeenCalledTimes(2);
+    expect(syncEvents.emitSyncStart).toHaveBeenCalledTimes(2);
   });
 
   it('joins syncAllData into an in-flight syncAllUsers pass', async () => {
