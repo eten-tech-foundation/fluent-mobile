@@ -2302,8 +2302,11 @@ describe('recordingSync', () => {
         new Error('local uploaded marker unavailable'),
       );
       await syncPendingRecordings('pass-token', { delay });
+      // Simulate a receipt from before the field existed: drop it from the stored JSON.
+      expect(mockReceipts.get('rec-1')).toHaveProperty('storedAsAlternate');
+      delete mockReceipts.get('rec-1')?.storedAsAlternate;
 
-      // The take now holds the primary, but the receipt says it was sent normally.
+      // The take now holds the primary, but the receipt has no record of how it was sent.
       mockGetPendingRecordings.mockResolvedValue([
         pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
       ]);

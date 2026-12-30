@@ -128,7 +128,7 @@ describe('useAlternateNotices (#1098)', () => {
     );
   });
 
-  it('drops the notices of the previous account when it resolves after a switch', async () => {
+  it('drops a result that resolves after the account changed', async () => {
     let resolveA: (value: AlternateNotice[]) => void = () => {};
     mockGetAlternateNotices.mockImplementationOnce(
       () => new Promise<AlternateNotice[]>(resolve => (resolveA = resolve)),
@@ -150,6 +150,20 @@ describe('useAlternateNotices (#1098)', () => {
     await act(async () => {
       resolveA([notice(1)]);
     });
+
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it('shows no notices of the previous account on the render after a switch', async () => {
+    rows = [notice(1)];
+    const { result, rerender } = await renderHook(
+      ({ key }: { key: number }) => useAlternateNotices(key),
+      { initialProps: { key: 0 } },
+    );
+    await waitFor(() => expect(result.current.notices).toHaveLength(1));
+
+    mockActiveUserId = '8';
+    await rerender({ key: 0 });
 
     expect(result.current.notices).toEqual([]);
   });
