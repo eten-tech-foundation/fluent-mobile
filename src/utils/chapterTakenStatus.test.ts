@@ -29,18 +29,22 @@ describe('isChapterTakenByOther', () => {
     ).toBe(false);
   });
 
-  it('returns false when current user is the Peer Checker and someone else is Drafter', () => {
-    expect(
-      isChapterTakenByOther(
-        {
-          ...baseChapter,
-          assignedUserId: 99,
-          peerCheckerId: currentUserId,
-        },
-        currentUserId,
-      ),
-    ).toBe(false);
-  });
+  it.each(['draft', 'not_started', ''])(
+    'returns true in %p when current user is only the Peer Checker and someone else is Drafter (S5: the claim loser)',
+    status => {
+      expect(
+        isChapterTakenByOther(
+          {
+            ...baseChapter,
+            status,
+            assignedUserId: 99,
+            peerCheckerId: currentUserId,
+          },
+          currentUserId,
+        ),
+      ).toBe(true);
+    },
+  );
 
   it('returns true when another Drafter is assigned and current user holds no slot', () => {
     expect(
@@ -51,10 +55,56 @@ describe('isChapterTakenByOther', () => {
     ).toBe(true);
   });
 
-  it('returns true when only another Peer Checker is assigned', () => {
+  it.each(['draft', 'not_started', ''])(
+    'returns false in %p when the chapter has no Drafter and another person is the Peer Checker (the chapter can still be claimed)',
+    status => {
+      expect(
+        isChapterTakenByOther(
+          { ...baseChapter, status, peerCheckerId: 99 },
+          currentUserId,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(['draft', 'not_started', ''])(
+    'returns false in %p when the chapter has no Drafter and current user is the Peer Checker',
+    status => {
+      expect(
+        isChapterTakenByOther(
+          { ...baseChapter, status, peerCheckerId: currentUserId },
+          currentUserId,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each(['draft', 'not_started', ''])(
+    'returns false in %p when current user is the Drafter, whoever the Peer Checker is',
+    status => {
+      expect(
+        isChapterTakenByOther(
+          {
+            ...baseChapter,
+            status,
+            assignedUserId: currentUserId,
+            peerCheckerId: 99,
+          },
+          currentUserId,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it('ignores case and spaces in the stage, as before', () => {
     expect(
       isChapterTakenByOther(
-        { ...baseChapter, peerCheckerId: 99 },
+        {
+          ...baseChapter,
+          status: ' Draft ',
+          assignedUserId: 99,
+          peerCheckerId: currentUserId,
+        },
         currentUserId,
       ),
     ).toBe(true);

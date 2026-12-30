@@ -1,7 +1,10 @@
 import type { ChapterAssignmentData } from '../types/db/types';
 import { ASSIGNEE_GATED_STATUSES } from './stageAdvancement';
 
-/** True when someone else holds an exclusive assignee slot the current user does not. */
+/**
+ * True when someone else holds an exclusive assignee slot the current user
+ * does not (the drafter slot only, before Peer Check).
+ */
 export function isChapterTakenByOther(
   chapterData: ChapterAssignmentData,
   currentUserId: number | null,
@@ -17,11 +20,17 @@ export function isChapterTakenByOther(
   if (!ASSIGNEE_GATED_STATUSES.has(status)) {
     return false;
   }
+  // Not started and Draft belong to the drafter alone: a PM-set peer checker is
+  // not a participant yet (so the claim loser in S5 stays blocked), and no
+  // drafter means the chapter is still claimable.
+  if (status === '' || status === 'not_started' || status === 'draft') {
+    return (
+      typeof chapterData.assignedUserId === 'number' &&
+      chapterData.assignedUserId !== currentUserId
+    );
+  }
   // Unassigned Peer Check is open: drafter slot must not banner other peers.
-  if (
-    status === 'peer_check' &&
-    typeof chapterData.peerCheckerId !== 'number'
-  ) {
+  if (typeof chapterData.peerCheckerId !== 'number') {
     return false;
   }
 
