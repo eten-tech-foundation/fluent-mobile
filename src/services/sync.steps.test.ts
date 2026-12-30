@@ -1310,6 +1310,9 @@ describe('sync step orchestration', () => {
   describe('syncChapterAssignments', () => {
     it('inserts assignments and user projects for fetched rows', async () => {
       mockDbCount(3);
+      (
+        jest.requireMock('../db/repository').selectExistingIds as jest.Mock
+      ).mockResolvedValue(new Set([5]));
       const pullRevision = getChapterAssignmentPullRevision();
       (FluentAPI.getChapterAssignments as jest.Mock).mockImplementation(
         async () => {

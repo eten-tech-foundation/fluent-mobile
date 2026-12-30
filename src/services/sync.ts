@@ -1282,11 +1282,12 @@ export async function syncChapterAssignments(
               .filter(id => Number.isFinite(id) && id > 0),
           ),
         ];
-        // Warm: never INSERT user_projects for projects withheld by parent seed
-        // (FK). Strict login keeps prior all-candidate behavior.
-        const membershipProjectIds = bestEffort
-          ? [...(await selectExistingIds('projects', candidateProjectIds))]
-          : candidateProjectIds;
+        // Never INSERT user_projects for a project that is not in SQLite (FK):
+        // withheld by the parent seed (warm), or missing because the projects
+        // step of this Sync Now failed (#1097).
+        const membershipProjectIds = [
+          ...(await selectExistingIds('projects', candidateProjectIds)),
+        ];
         if (membershipProjectIds.length > 0) {
           await insertUserProjects(userId, membershipProjectIds);
         }
@@ -2676,7 +2677,8 @@ export async function syncAllUsers(): Promise<void> {
           // Permissions, projects and milestones. The assignment pull does not
           // use them: `syncChapterAssignmentsForUser` only needs the project,
           // project unit, bible and book rows already in SQLite (it skips a row
-          // whose parents are missing), so a failure here must not skip it (#1097).
+          // whose parents are missing, and adds the account's membership only for
+          // projects that are stored), so a failure here must not skip it (#1097).
           try {
             await refreshUserOrgGrants(userId, token);
             await syncProjects(userIdNum, token);

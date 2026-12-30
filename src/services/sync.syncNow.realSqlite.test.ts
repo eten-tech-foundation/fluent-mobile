@@ -130,7 +130,7 @@ beforeEach(async () => {
   jest.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
     setImmediate(fn);
     return 0;
-  }) as never);
+  }) as unknown as typeof setTimeout);
   db = createRealSqliteDb();
   await runMigrations(db);
   setDatabase(db);
@@ -305,6 +305,35 @@ describeReal('Sync Now fetches assignments when an earlier step fails', () => {
     expect(await syncNow()).toBe('ok');
 
     expect(await localChapter()).toEqual({ owner: 7, conflict: 0 });
+  });
+
+  it('keeps the chapters of a project already stored when the pull also returns one that is not', async () => {
+    pmResolved();
+    api.getUserProjects.mockRejectedValue(new Error('projects down'));
+    api.getChapterAssignments.mockImplementation(async () => ({
+      syncedAt: T1,
+      data: [
+        chapterRow(),
+        {
+          ...chapterRow(),
+          chapterAssignmentId: 20,
+          projectId: 2,
+          projectUnitId: 22,
+          chapterNumber: 5,
+        },
+      ],
+    }));
+
+    expect(await syncNow()).toBe('error: projects down');
+
+    expect(await localChapter()).toEqual({ owner: 7, conflict: 0 });
+    // The membership of the missing project is not inserted, so the account's
+    // own chapter work still runs and the cursor stays where it was.
+    expect(api.getUserChapterAssignments).toHaveBeenCalled();
+    const members = await db.execute(
+      'SELECT project_id AS p FROM user_projects WHERE user_id = 7 ORDER BY project_id',
+    );
+    expect(members.rows.map(r => (r as { p: number }).p)).toEqual([1]);
   });
 
   it('keeps the first error when permissions, projects and assignments all fail', async () => {
