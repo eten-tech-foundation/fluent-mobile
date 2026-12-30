@@ -1310,9 +1310,12 @@ describe('sync step orchestration', () => {
   describe('syncChapterAssignments', () => {
     it('inserts assignments and user projects for fetched rows', async () => {
       mockDbCount(3);
+      // Earlier tests leave a fixed set on this mock: every stored project.
       (
         jest.requireMock('../db/repository').selectExistingIds as jest.Mock
-      ).mockResolvedValue(new Set([5]));
+      ).mockImplementation(
+        async (_table: string, ids: number[]) => new Set(ids),
+      );
       const pullRevision = getChapterAssignmentPullRevision();
       (FluentAPI.getChapterAssignments as jest.Mock).mockImplementation(
         async () => {
