@@ -732,6 +732,22 @@ describe('recordingSync', () => {
     expect(result).toMatchObject({ uploaded: 3, failed: 0 });
   });
 
+  it('asks for the alternate notice only on a take sent as an S6 alternate (#1098)', async () => {
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({ id: 'held', isSelected: true, holdPrimary: true }),
+      pendingRecording({ id: 'normal', isSelected: true, holdPrimary: false }),
+      pendingRecording({ id: 'alt', isSelected: false }),
+    ]);
+
+    await syncPendingRecordings('tok-1', { delay });
+
+    const optionsOf = (id: string) =>
+      mockMarkRecordingUploaded.mock.calls.find(call => call[0] === id)?.[6];
+    expect(optionsOf('held')).toEqual({ alternateNotice: true });
+    expect(optionsOf('normal')).toBeUndefined();
+    expect(optionsOf('alt')).toBeUndefined();
+  });
+
   it('uses takeId for a stored-only take and ignores the unit conflict status (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({ id: 'alt', isSelected: false }),
@@ -2224,6 +2240,82 @@ describe('recordingSync', () => {
         expect.any(Object),
       );
       expect(mockReceipts.has('rec-1')).toBe(false);
+    });
+
+    it('still asks for the alternate notice when the S6 marker is written from the receipt', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
+      ]);
+      mockMarkRecordingUploaded.mockRejectedValueOnce(
+        new Error('local uploaded marker unavailable'),
+      );
+
+      await syncPendingRecordings('pass-token', { delay });
+      __resetRecordingSyncForTests();
+      await syncPendingRecordings('pass-token', { delay });
+
+      expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockMarkRecordingUploaded).toHaveBeenLastCalledWith(
+        'rec-1',
+        expect.any(String),
+        2,
+        9,
+        0,
+        expect.any(Object),
+        { alternateNotice: true },
+      );
+    });
+
+    it('asks for the alternate notice from the receipt, not the take current holdPrimary (#1098)', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
+      ]);
+      mockMarkRecordingUploaded.mockRejectedValueOnce(
+        new Error('local uploaded marker unavailable'),
+      );
+      await syncPendingRecordings('pass-token', { delay });
+
+      // The chapter moved on before the retry: the take no longer holds the primary.
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: false }),
+      ]);
+      __resetRecordingSyncForTests();
+      await syncPendingRecordings('pass-token', { delay });
+
+      expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockMarkRecordingUploaded).toHaveBeenLastCalledWith(
+        'rec-1',
+        expect.any(String),
+        2,
+        9,
+        0,
+        expect.any(Object),
+        { alternateNotice: true },
+      );
+    });
+
+    it('sends no alternate notice from a receipt written before storedAsAlternate existed (#1098)', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: false }),
+      ]);
+      mockMarkRecordingUploaded.mockRejectedValueOnce(
+        new Error('local uploaded marker unavailable'),
+      );
+      await syncPendingRecordings('pass-token', { delay });
+      // Simulate a receipt from before the field existed: drop it from the stored JSON.
+      expect(mockReceipts.get('rec-1')).toHaveProperty('storedAsAlternate');
+      delete mockReceipts.get('rec-1')?.storedAsAlternate;
+
+      // The take now holds the primary, but the receipt has no record of how it was sent.
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
+      ]);
+      __resetRecordingSyncForTests();
+      await syncPendingRecordings('pass-token', { delay });
+
+      expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockMarkRecordingUploaded).toHaveBeenCalledTimes(2);
+      expect(mockMarkRecordingUploaded.mock.calls[1][6]).toBeUndefined();
     });
 
     it.each(['marker-failed', 'marker-committed-before-clear'])(

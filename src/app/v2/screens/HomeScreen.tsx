@@ -17,6 +17,7 @@ import { ScreenHeader, useScrolled } from '../../../components/ui/ScreenHeader';
 import { SyncStatusButton } from '../../../components/ui/SyncStatusButton';
 import { HOME_EMPTY_MESSAGE } from '../../../constants/messages';
 import { useActiveAccountSummary } from '../../../hooks/useActiveAccountSummary';
+import { useAlternateNotices } from '../../../hooks/useAlternateNotices';
 import { useHomeBooks } from '../../../hooks/useHomeBooks';
 import { useHomeSyncState } from '../../../hooks/useHomeSyncState';
 import { useMyWorkChapters } from '../../../hooks/useMyWorkChapters';
@@ -31,6 +32,7 @@ import {
   getAccountDisplayName,
   getAccountInitials,
 } from '../../../utils/accountDisplay';
+import { alternateNoticeMessage } from '../../../utils/alternateNotice';
 import { markStartup } from '../../../utils/startupTrace';
 import type { SyncStatus } from '../../../utils/syncStatusState';
 import { AccountsSheet } from './home/AccountsSheet';
@@ -99,6 +101,8 @@ function HomeBody({
     noteSyncOpened,
   } = useHomeSyncState({ postLoginSyncActive, userSwitchEpoch });
   const account = useActiveAccountSummary(userSwitchEpoch);
+  const { notices: alternateNotices, dismiss: dismissAlternateNotice } =
+    useAlternateNotices(refreshKey);
   const {
     chapters,
     loading,
@@ -374,6 +378,18 @@ function HomeBody({
             testID="home-reauth"
           />
         ) : null}
+        {alternateNotices.map(notice => (
+          <Banner
+            key={notice.chapterAssignmentId}
+            message={alternateNoticeMessage(notice)}
+            actionLabel="OK"
+            onAction={() => {
+              void dismissAlternateNotice(notice);
+            }}
+            style={styles.banner}
+            testID={`home-alternate-notice-${notice.chapterAssignmentId}`}
+          />
+        ))}
         <View style={styles.heading}>
           <Text style={styles.title} accessibilityRole="header">
             My work

@@ -10,6 +10,7 @@ import HomeScreen from './HomeScreen';
 import { getByHostType } from '../../../test/hostElements';
 import { hrefs } from '../../../navigation/hrefs';
 import type { NextUp } from '../../../hooks/useNextUp';
+import type { AlternateNotice } from '../../../db/repositories/alternateNoticesRepository';
 import type { HomeBookSummary, MyWorkChapter } from '../../../types/db/types';
 import type { SyncStatus } from '../../../utils/syncStatusState';
 
@@ -134,6 +135,15 @@ jest.mock('../../../hooks/useMyWorkChapters', () => ({
   }),
 }));
 
+let mockAlternateNotices: AlternateNotice[] = [];
+const mockDismissAlternateNotice = jest.fn();
+jest.mock('../../../hooks/useAlternateNotices', () => ({
+  useAlternateNotices: () => ({
+    notices: mockAlternateNotices,
+    dismiss: mockDismissAlternateNotice,
+  }),
+}));
+
 jest.mock('../../../hooks/useHomeBooks', () => ({
   useHomeBooks: () => ({
     books: mockBooks,
@@ -199,6 +209,7 @@ describe('Next HomeScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSession = { ...sessionDefaults };
+    mockAlternateNotices = [];
     mockChapters = [chapter(1, 'Mark', 14), chapter(2, 'Mark', 15)];
     mockChaptersLoading = false;
     mockBooks = [MARK];
@@ -297,6 +308,37 @@ describe('Next HomeScreen', () => {
 
     await fireEvent.press(screen.getByRole('button', { name: 'Sign in' }));
     expect(mockPush).toHaveBeenCalledWith(hrefs.reauth({ returnTo: 'home' }));
+  });
+
+  it('tells the person that takes were saved as alternates, and only dismisses the message (#1098)', async () => {
+    mockAlternateNotices = [
+      {
+        chapterAssignmentId: 5,
+        bookName: 'Mark',
+        chapterNumber: 3,
+        status: 'peer_check',
+        takeCount: 5,
+        takeIds: ['a', 'b', 'c', 'd', 'e'],
+      },
+    ];
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByText(
+        '5 recordings were saved as alternates, because Mark 3 is already in Peer Check.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/discard/i)).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'OK' }));
+    expect(mockDismissAlternateNotice).toHaveBeenCalledWith(
+      mockAlternateNotices[0],
+    );
+  });
+
+  it('shows no alternate message when there is none (#1098)', async () => {
+    await render(<HomeScreen />);
+    expect(screen.queryByTestId(/home-alternate-notice/)).toBeNull();
   });
 
   it('shows the syncing state until the first sync settles', async () => {

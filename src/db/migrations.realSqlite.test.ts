@@ -209,6 +209,40 @@ async function seedAssignmentGraph(db: DB): Promise<void> {
       expect(after.rows[0]).toEqual({ id: null });
     });
 
+    it('adds recordings.alternate_notice in v28 and leaves existing takes without a notice (#1098)', async () => {
+      db = createRealSqliteDb();
+      await runMigrations(
+        db,
+        migrations.filter(step => step.version <= 27),
+      );
+      // The baseline schema already carries the column; drop it to stand in
+      // for a device that installed before v28.
+      await db.execute('ALTER TABLE recordings DROP COLUMN alternate_notice');
+      await expect(columnNames(db, 'recordings')).resolves.not.toContain(
+        'alternate_notice',
+      );
+      await seedAssignmentGraph(db);
+      await db.execute(
+        `INSERT INTO bible_texts (id, bible_id, book_id, chapter_number, verse_number, text)
+         VALUES (42, 1, 1, 1, 1, 'x')`,
+      );
+      await db.execute(
+        `INSERT INTO recordings (id, bible_text_id, local_file_path, created_at, updated_at)
+         VALUES ('old', 42, 'file:///old.m4a', '2024-01-01', '2024-01-01')`,
+      );
+
+      await runMigrations(db);
+
+      await expect(columnNames(db, 'recordings')).resolves.toContain(
+        'alternate_notice',
+      );
+      const row = await db.execute(
+        `SELECT alternate_notice AS notice, upload_intent_version AS version
+         FROM recordings WHERE id = 'old'`,
+      );
+      expect(row.rows[0]).toEqual({ notice: null, version: 0 });
+    });
+
     it('keeps a chapter_assignments row through rebuildTable', async () => {
       db = createRealSqliteDb();
       await runMigrations(

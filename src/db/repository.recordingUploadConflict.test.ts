@@ -208,11 +208,13 @@ function createRecordingConflictTestDb() {
     }
 
     if (sql.startsWith("UPDATE recordings SET sync_status = 'uploaded'")) {
-      const [blobKey, versionToken, serverTakeId, updatedAt, id] = params as [
+      // params: blobKey, versionToken, serverTakeId, updatedAt, notice flag, id
+      const [blobKey, versionToken, serverTakeId, updatedAt, , id] = params as [
         string,
         number,
         number | null,
         string,
+        number,
         string,
       ];
       const row = recordings.find(r => r.id === id);
