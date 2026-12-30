@@ -49,7 +49,16 @@ type UploadReceiptBase = {
 
 /** `kind` mirrors the marker that still has to be written locally. */
 export type UploadReceipt =
-  | (UploadReceiptBase & { kind: 'uploaded'; blobKey: string })
+  | (UploadReceiptBase & {
+      kind: 'uploaded';
+      blobKey: string;
+      /**
+       * The take was sent as an S6 alternate (activate=false), so its
+       * one-time notice is still owed. Absent in receipts written before this
+       * field existed, which reads as false.
+       */
+      storedAsAlternate?: boolean;
+    })
   | (UploadReceiptBase & { kind: 'conflicted'; blobKey?: undefined });
 
 export function uploadReceiptKey(recordingId: string): string {
@@ -155,9 +164,19 @@ function parseReceipt(raw: string, recordingId: string): UploadReceipt | null {
     acceptedAt: r.acceptedAt,
   };
   if (r.kind === 'uploaded') {
-    return typeof r.blobKey === 'string' && r.blobKey.length > 0
-      ? { ...base, kind: 'uploaded', blobKey: r.blobKey }
-      : null;
+    if (typeof r.blobKey !== 'string' || r.blobKey.length === 0) return null;
+    if (
+      r.storedAsAlternate !== undefined &&
+      typeof r.storedAsAlternate !== 'boolean'
+    ) {
+      return null;
+    }
+    return {
+      ...base,
+      kind: 'uploaded',
+      blobKey: r.blobKey,
+      ...(r.storedAsAlternate === true ? { storedAsAlternate: true } : {}),
+    };
   }
   if (r.kind === 'conflicted') return { ...base, kind: 'conflicted' };
   return null;

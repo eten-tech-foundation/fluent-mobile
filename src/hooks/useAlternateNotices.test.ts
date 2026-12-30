@@ -128,6 +128,66 @@ describe('useAlternateNotices (#1098)', () => {
     );
   });
 
+  it('drops the notices of the previous account when it resolves after a switch', async () => {
+    let resolveA: (value: AlternateNotice[]) => void = () => {};
+    mockGetAlternateNotices.mockImplementationOnce(
+      () => new Promise<AlternateNotice[]>(resolve => (resolveA = resolve)),
+    );
+    const { result } = await renderHook(() => useAlternateNotices(0));
+    await waitFor(() =>
+      expect(mockGetAlternateNotices).toHaveBeenCalledWith(7),
+    );
+
+    mockActiveUserId = '8';
+    rows = [];
+    await act(async () => {
+      uploadListener?.({ type: 'complete' });
+    });
+    await waitFor(() =>
+      expect(mockGetAlternateNotices).toHaveBeenCalledWith(8),
+    );
+
+    await act(async () => {
+      resolveA([notice(1)]);
+    });
+
+    expect(result.current.notices).toEqual([]);
+  });
+
+  it('drops the rows of an older load that resolves after a newer one', async () => {
+    // Each load waits for its own resolver, so the test picks the order.
+    const pending: Array<(value: AlternateNotice[]) => void> = [];
+    mockGetAlternateNotices.mockImplementation(
+      () => new Promise<AlternateNotice[]>(resolve => pending.push(resolve)),
+    );
+    const { result } = await renderHook(() => useAlternateNotices(0));
+    // Mount runs two loads (focus and refreshKey); the second is the newer one.
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    await act(async () => {
+      pending[1]([notice(2)]);
+    });
+    await waitFor(() => expect(result.current.notices).toHaveLength(1));
+    await act(async () => {
+      pending[0]([notice(1)]);
+    });
+
+    expect(result.current.notices.map(n => n.chapterAssignmentId)).toEqual([2]);
+  });
+
+  it('hides a dismissed notice at once, before the store write finishes', async () => {
+    rows = [notice(1), notice(2)];
+    const { result } = await renderHook(() => useAlternateNotices(0));
+    await waitFor(() => expect(result.current.notices).toHaveLength(2));
+    mockDismissAlternateNotices.mockReturnValue(new Promise<void>(() => {}));
+
+    await act(async () => {
+      void result.current.dismiss(notice(1));
+    });
+
+    expect(result.current.notices.map(n => n.chapterAssignmentId)).toEqual([2]);
+  });
+
   it('shows nothing without an active account', async () => {
     mockActiveUserId = null;
 

@@ -67,6 +67,26 @@ describe('uploadReceipts (#886)', () => {
     expect(readUploadReceipt('rec-1')).toEqual(receipt);
   });
 
+  it('round-trips an uploaded receipt that was stored as an alternate', () => {
+    const alternate: UploadReceipt = { ...receipt, storedAsAlternate: true };
+    expect(persistUploadReceipt(alternate)).toBe(true);
+    expect(readUploadReceipt('rec-1')).toEqual(alternate);
+  });
+
+  it('reads a receipt without storedAsAlternate as not stored as an alternate', () => {
+    mockKv.set(uploadReceiptKey('rec-1'), JSON.stringify(receipt));
+    expect(readUploadReceipt('rec-1')).toEqual(receipt);
+  });
+
+  it('rejects a receipt whose storedAsAlternate is not a boolean', () => {
+    mockKv.set(
+      uploadReceiptKey('rec-1'),
+      JSON.stringify({ ...receipt, storedAsAlternate: 'yes' }),
+    );
+    expect(readUploadReceipt('rec-1')).toBeNull();
+    expect(mockKv.has(`${UNBOUND_UPLOAD_RECEIPT_KEY_PREFIX}rec-1`)).toBe(true);
+  });
+
   it('round-trips a conflicted receipt without a blob key', () => {
     const { blobKey: _blobKey, ...rest } = receipt;
     const conflicted: UploadReceipt = {

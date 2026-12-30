@@ -2266,6 +2266,55 @@ describe('recordingSync', () => {
       );
     });
 
+    it('asks for the alternate notice from the receipt, not the take current holdPrimary (#1098)', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
+      ]);
+      mockMarkRecordingUploaded.mockRejectedValueOnce(
+        new Error('local uploaded marker unavailable'),
+      );
+      await syncPendingRecordings('pass-token', { delay });
+
+      // The chapter moved on before the retry: the take no longer holds the primary.
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: false }),
+      ]);
+      __resetRecordingSyncForTests();
+      await syncPendingRecordings('pass-token', { delay });
+
+      expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockMarkRecordingUploaded).toHaveBeenLastCalledWith(
+        'rec-1',
+        expect.any(String),
+        2,
+        9,
+        0,
+        expect.any(Object),
+        { alternateNotice: true },
+      );
+    });
+
+    it('sends no alternate notice from a receipt written before storedAsAlternate existed (#1098)', async () => {
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: false }),
+      ]);
+      mockMarkRecordingUploaded.mockRejectedValueOnce(
+        new Error('local uploaded marker unavailable'),
+      );
+      await syncPendingRecordings('pass-token', { delay });
+
+      // The take now holds the primary, but the receipt says it was sent normally.
+      mockGetPendingRecordings.mockResolvedValue([
+        pendingRecording({ id: 'rec-1', isSelected: true, holdPrimary: true }),
+      ]);
+      __resetRecordingSyncForTests();
+      await syncPendingRecordings('pass-token', { delay });
+
+      expect(mockUploadVerseAudio).toHaveBeenCalledTimes(1);
+      expect(mockMarkRecordingUploaded).toHaveBeenCalledTimes(2);
+      expect(mockMarkRecordingUploaded.mock.calls[1][6]).toBeUndefined();
+    });
+
     it.each(['marker-failed', 'marker-committed-before-clear'])(
       'does not consume a newer selection after %s',
       async crashPoint => {

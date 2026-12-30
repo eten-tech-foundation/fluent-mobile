@@ -87,6 +87,25 @@ describeReal('alternate notices (S6)', () => {
       await uploadedAsAlternate('alt');
       await expect(noticeOf('alt')).resolves.toBe(1);
     });
+
+    it('clears an untold notice when the take later uploads normally', async () => {
+      await seedTake('retake', { bibleTextId: 42 });
+      await uploadedAsAlternate('retake');
+      await markRecordingUploaded('retake', 'blob', 2, 501);
+
+      await expect(noticeOf('retake')).resolves.toBeNull();
+      await expect(getAlternateNotices(ME)).resolves.toEqual([]);
+    });
+
+    it('keeps a notice already told (0) when the take later uploads normally', async () => {
+      await seedTake('told', { bibleTextId: 42 });
+      await uploadedAsAlternate('told');
+      const [seen] = await getAlternateNotices(ME);
+      await dismissAlternateNotices(ME, seen.takeIds);
+      await markRecordingUploaded('told', 'blob', 2, 501);
+
+      await expect(noticeOf('told')).resolves.toBe(0);
+    });
   });
 
   describe('getAlternateNotices', () => {

@@ -469,8 +469,11 @@ async function reconcileFromUploadReceipt(
         receipt.uploadIntentVersion,
         receipt.acceptedScope,
         // The take that was accepted as an S6 alternate still gets its notice
-        // when only the local marker was lost.
-        ...(recording.holdPrimary ? [{ alternateNotice: true }] : []),
+        // when only the local marker was lost. Use what the receipt recorded
+        // when the take was sent, not the take's current holdPrimary.
+        ...(receipt.storedAsAlternate === true
+          ? [{ alternateNotice: true }]
+          : []),
       );
     }
   } catch (error) {
@@ -740,6 +743,9 @@ async function uploadOneRecording(
     // Persist the receipt to KV first so a failed SQLite marker can be
     // reconciled later without replaying the PUT (#886).
     didAcceptCleanResponse = true;
+    // An S6 take is stored as an alternate: tell the person who recorded it.
+    // Takes that upload normally carry no notice, and no extra argument.
+    const storedAsAlternate = recording.holdPrimary === true;
     receiptPersisted = persistUploadReceipt({
       recordingId: recording.id,
       uploadIntentVersion: intentVersion,
@@ -750,10 +756,9 @@ async function uploadOneRecording(
       serverTakeId,
       blobKey,
       acceptedAt: new Date().toISOString(),
+      storedAsAlternate,
     });
-    // An S6 take is stored as an alternate: tell the person who recorded it.
-    // Takes that upload normally carry no notice, and no extra argument.
-    const alternateNoticeArgs = recording.holdPrimary
+    const alternateNoticeArgs = storedAsAlternate
       ? [{ alternateNotice: true }]
       : [];
     const applied = await markRecordingUploaded(
