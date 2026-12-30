@@ -1,5 +1,5 @@
 # Resources sections expand/collapse chrome.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - drafting

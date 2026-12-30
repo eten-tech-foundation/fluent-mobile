@@ -1,5 +1,5 @@
 # Settings → Log out → login screen. Confirms unsynced-work alert when shown.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - tapOn:
     id: 'home-settings-button'

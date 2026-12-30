@@ -148,6 +148,11 @@ stay in [qa-multi-account-nightly.md](qa-multi-account-nightly.md).
 On a device that already has an older Fluent install (a stored
 `pref_ui_version`, a `/verse-detail` link, or a paused take):
 
+This needs an older install with the same app ID,
+`org.etentechfoundation.fluent`. A `com.eten.fluent` install is a separate app
+and cannot be upgraded in place
+([package identity](../../.eas/README.md#android-package-identity)).
+
 1. Install the nightly over that install.
 2. Open Settings from the Home avatar → **Accounts on this device** →
    **Settings**. Confirm there is no **UI version** row. Drafting unit,

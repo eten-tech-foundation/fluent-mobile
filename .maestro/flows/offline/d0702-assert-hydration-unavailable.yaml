@@ -3,7 +3,7 @@
 # Download disabled, total 0 B, footer-hint present, no resources section in tree.
 # Scroll to message/footer first (hint lives with footer), then negative resources.
 # NEVER tap Download / Pause / Resume / Cancel.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session
