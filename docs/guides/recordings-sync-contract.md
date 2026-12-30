@@ -65,8 +65,8 @@ JSON matching `verseAudioResponseSchema`: `id`, `projectUnitId`, `bibleTextId`, 
 
 An activating `PUT` is not idempotent across a lost response, and the API has no operation id. The worker keeps a per-generation operation in KV (`upload_op:{recordingId}`) with the `baseVersionToken` captured once for that `upload_intent_version`. The token is `null` when none was known locally; the client never invents `0`.
 
-- **200:** `takeId === activeTakeId` → uploaded. `takeId` stored but another take active (main's stale-duplicate no-op) → **needs attention**, never success. `conflictStatus: 'conflict'` → conflicted. HTTP 200 alone is never success.
-- **200 without `takeId`** (APIs before `takeId` was returned): uploaded only when the active take's `contentHash` is a SHA-256 hex equal to the local file's hash. A missing active take, a legacy (prefixed) hash or a mismatch → needs attention. Legacy hashes are never treated as verified.
+- **200:** `takeId === activeTakeId` → uploaded. `takeId` stored but another take active, with no `conflictStatus: 'conflict'`, is the server's alternate (a take without the turn, or a stale-duplicate no-op) → uploaded (#1094): the take leaves the queue and is not resent. `conflictStatus: 'conflict'` → conflicted. A 200 with no active take is not an alternate: it takes the unverified path below.
+- **200 without `takeId`** (APIs before `takeId` was returned) **or without an active take**: uploaded only when the active take's `contentHash` is a SHA-256 hex equal to the local file's hash. A missing active take, a legacy (prefixed) hash or a mismatch → needs attention. Legacy hashes are never treated as verified.
 - **Lost response, timeout, 5xx (including the terminal `503`) or 409:** the next attempt calls `GET /verse-audio/{projectUnitId}/{bibleTextId}` (range units by start `bibleTextId`) and matches the local file's SHA-256 against `takes[].contentHash`:
   - matched take active → uploaded;
   - matched take not active and `versionToken` unchanged → replay with the original token;

@@ -60,10 +60,11 @@ export function takeIdFromVerseAudioResponse(
  * - `activated`: the returned take is the unit's active take.
  * - `conflicted`: the unit is in conflict (existing conflict handling).
  * - `stored_not_active`: the bytes are stored as `takeId`, but another take
- *   stayed active (e.g. a stale precondition on duplicate bytes is a 200
- *   no-op). Not a successful activation.
- * - `unverified`: no `takeId` (pre-#465 API), so activation cannot be
- *   distinguished from storage; callers keep the legacy treatment.
+ *   stayed active and the unit is not in conflict. The server kept the take as
+ *   an alternate: stored, not a selection. The upload worker treats it as
+ *   uploaded (#1094).
+ * - `unverified`: no `takeId` (pre-#465 API) or no active take, so activation
+ *   cannot be distinguished from storage; callers keep the legacy treatment.
  */
 export type ActivationResponseState =
   | 'activated'
@@ -75,7 +76,13 @@ export function activationStateFromResponse(
   response: VerseAudioResponse,
 ): ActivationResponseState {
   if (response.conflictStatus === 'conflict') return 'conflicted';
-  if (!isFiniteNumber(response.takeId)) return 'unverified';
+  // No active take to compare with: the response cannot show an alternate.
+  if (
+    !isFiniteNumber(response.takeId) ||
+    !isFiniteNumber(response.activeTakeId)
+  ) {
+    return 'unverified';
+  }
   return response.activeTakeId === response.takeId
     ? 'activated'
     : 'stored_not_active';

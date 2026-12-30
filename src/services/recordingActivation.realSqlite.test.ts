@@ -2,7 +2,8 @@
  * Activation upload state machine through the real worker and real SQLite
  * persistence (#886). The fake server applies fluent-api `main` verse-audio
  * semantics for single-verse uploads: content-hash dedupe per unit, a stale
- * precondition on duplicate bytes is a 200 no-op, a stale precondition on new
+ * precondition on duplicate bytes is a 200 no-op (the worker counts that as an
+ * uploaded alternate, #1094), a stale precondition on new
  * bytes keeps both takes and flags a conflict, and a missing precondition
  * replaces the active take.
  */
@@ -472,7 +473,7 @@ describe('activation upload reconciliation (real worker + SQLite, #886)', () => 
     });
   });
 
-  it('a 200 returning the matched non-active take is not reported as an activation', async () => {
+  it('a 200 storing the matched non-active take with no conflict counts as uploaded (#1094)', async () => {
     await seedKnownUnit();
     // This device's bytes reached the server earlier as a stored-only take.
     await mockServer.put({
@@ -485,19 +486,18 @@ describe('activation upload reconciliation (real worker + SQLite, #886)', () => 
     mockServer.puts = [];
 
     await pass();
+    await pass();
 
-    // Stale precondition on duplicate bytes: server 200 no-op.
+    // Server 200 without a conflict: stored, another take stays active. The
+    // take leaves the queue; the second pass sends nothing.
     expect(mockServer.puts).toHaveLength(1);
     expect(mockServer.unit).toMatchObject({ activeTakeId: newerId });
     expect(await row()).toMatchObject({
-      sync_status: 'failed',
-      upload_error: ACTIVATION_OTHER_TAKE_ACTIVE_MESSAGE,
-      blob_key: null,
+      sync_status: 'uploaded',
+      server_take_id: storedId,
+      upload_error: null,
     });
-    expect(readUploadOperation('mine', 0)).toMatchObject({
-      phase: 'unresolved',
-      serverTakeId: storedId,
-    });
+    expect(readUploadOperation('mine', 0)).toBeNull();
   });
 
   it('exact matching take already active after a lost ack: reconciles locally without a replay', async () => {

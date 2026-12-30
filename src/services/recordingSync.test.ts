@@ -1340,6 +1340,67 @@ describe('recordingSync', () => {
     }
   });
 
+  describe('activating 200 stored as an alternate with no conflict', () => {
+    it.each([
+      ['a selected take', { isSelected: true, isCanonical: false }],
+      ['a canonical take', { isSelected: false, isCanonical: true }],
+    ])(
+      'marks %s uploaded when another take stays active and there is no conflict',
+      async (_label, flags) => {
+        mockGetPendingRecordings.mockResolvedValue([pendingRecording(flags)]);
+        mockUploadVerseAudio.mockResolvedValue(
+          successResponse({ takeId: 9, activeTakeId: 30 }),
+        );
+
+        const result = await syncPendingRecordings('tok-1', { delay });
+
+        expect(result).toEqual({
+          uploaded: 1,
+          conflicted: 0,
+          failed: 0,
+          deferred: 0,
+          deletionsFailed: 0,
+        });
+        expect(mockMarkRecordingUploaded).toHaveBeenCalledWith(
+          'rec-1',
+          expect.any(String),
+          2,
+          9,
+          0,
+          expect.anything(),
+        );
+        expect(mockMarkRecordingFailed).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not treat a response with no active take as an alternate', async () => {
+      mockUploadVerseAudio.mockResolvedValue(
+        successResponse({ takeId: 9, activeTakeId: null, takes: [] }),
+      );
+
+      const result = await syncPendingRecordings('tok-1', { delay });
+
+      expect(result).toMatchObject({ uploaded: 0, failed: 1 });
+      expect(mockMarkRecordingUploaded).not.toHaveBeenCalled();
+    });
+
+    it('still goes to conflicted when the alternate comes back with a conflict', async () => {
+      mockUploadVerseAudio.mockResolvedValue(
+        successResponse({
+          takeId: 9,
+          activeTakeId: 30,
+          conflictStatus: 'conflict',
+        }),
+      );
+
+      const result = await syncPendingRecordings('tok-1', { delay });
+
+      expect(result).toMatchObject({ uploaded: 0, conflicted: 1, failed: 0 });
+      expect(mockMarkRecordingFailed).not.toHaveBeenCalled();
+      expect(mockMarkRecordingUploaded).not.toHaveBeenCalled();
+    });
+  });
+
   describe('activating 200 without takeId (pre-#465 API)', () => {
     const take = (id: number, contentHash: string) => ({
       id,
