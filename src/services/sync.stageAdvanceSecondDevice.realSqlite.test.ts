@@ -261,14 +261,22 @@ describeReal('Two offline advances to Community Review (second device)', () => {
     });
   });
 
-  it('writes the server peer checker when the local stage matches the target', async () => {
+  it('does not overwrite the local peer checker when a newer local advance lands during the drain GET', async () => {
     await secondDeviceAdvancedOffline();
+    // While the drain's GET is in flight, this device moves the chapter on to
+    // a different stage. The server answer that follows is stale for it.
+    api.getChapterAssignment.mockImplementationOnce(async () => {
+      await db.execute(
+        `UPDATE chapter_assignments SET status = 'peer_check' WHERE id = 10`,
+      );
+      return { ...serverRow, id: 10 };
+    });
 
-    await setChapterAssignmentPeerChecker(10, 5, 'community_review');
+    await sync.syncAllUsers();
 
     expect(await localChapter()).toEqual({
-      status: 'community_review',
-      peer: 5,
+      status: 'peer_check',
+      peer: 6,
     });
   });
 });

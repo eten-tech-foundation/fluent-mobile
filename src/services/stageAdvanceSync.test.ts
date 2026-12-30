@@ -216,6 +216,17 @@ describe('syncPendingStageAdvances', () => {
       expect(submitAssignment).not.toHaveBeenCalled();
     });
 
+    it('passes the normalized to-status when the queued status has case and spaces', async () => {
+      listPending.mockResolvedValue([
+        { ...draftToPeerCheck, toStatus: ' Peer_Check ' },
+      ]);
+      getAssignment.mockResolvedValue({ ...serverAtTarget, peerCheckerId: 5 });
+
+      await syncPendingStageAdvances(9);
+
+      expect(setPeerChecker).toHaveBeenCalledWith(7, 5, 'peer_check');
+    });
+
     it('leaves the local peer checker alone when the server does not send one', async () => {
       getAssignment.mockResolvedValue(serverAtTarget);
 

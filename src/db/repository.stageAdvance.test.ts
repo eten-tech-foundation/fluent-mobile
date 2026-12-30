@@ -272,31 +272,4 @@ describe('setChapterAssignmentPeerChecker', () => {
       },
     ]);
   });
-
-  it('applies only while the local status still equals the expected status', async () => {
-    const statements: { sql: string; params: unknown[] }[] = [];
-    setDatabase({
-      execute: async () => {
-        throw new Error('write outside transaction');
-      },
-      transaction: async (
-        fn: (tx: {
-          execute: (sql: string, params?: unknown[]) => Promise<unknown>;
-        }) => Promise<void>,
-      ) => {
-        await fn({
-          execute: async (sql: string, params: unknown[] = []) => {
-            statements.push({ sql, params });
-            return { rows: [] };
-          },
-        });
-      },
-    } as never);
-
-    await setChapterAssignmentPeerChecker(7, 5, 'peer_check');
-
-    expect(statements).toHaveLength(1);
-    expect(statements[0].sql).toContain('AND status = ?');
-    expect(statements[0].params[2]).toBe('peer_check');
-  });
 });
