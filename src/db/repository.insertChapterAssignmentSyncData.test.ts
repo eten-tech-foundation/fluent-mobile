@@ -185,13 +185,18 @@ function createSyncTestDb() {
           total_verses: params[10] as number,
           completed_verses: params[11] as number,
           has_conflict: params[12] as number,
+          claim_conflict_user_id: params[13] as number | null,
         };
-        const updateHasConflict = Number(params[13] ?? 0) === 1;
+        const updateHasConflict = Number(params[14] ?? 0) === 1;
+        const updateClaimConflictUserId = Number(params[15] ?? 0) === 1;
         const existing = tables
           .get('chapter_assignments')
           ?.rows.find(r => r.id === row.id);
         if (existing && !updateHasConflict) {
           row.has_conflict = existing.has_conflict ?? 0;
+        }
+        if (existing && !updateClaimConflictUserId) {
+          row.claim_conflict_user_id = existing.claim_conflict_user_id ?? null;
         }
         const preservesQueuedStage =
           /stage_advance_queue/i.test(sql) &&

@@ -228,4 +228,35 @@ describeReal('applyChapterClaimResponse (real SQLite)', () => {
     ]);
     expect(users.rows).toHaveLength(0);
   });
+
+  it('loser: stores who lost the claim from the response (#1094)', async () => {
+    await applyChapterClaimResponse(10, {
+      assignedUserId: MARIA,
+      status: 'draft',
+      claimConflictUserId: JOAO,
+    });
+
+    expect(await row(db)).toMatchObject({
+      assigned_user_id: MARIA,
+      claim_conflict_user_id: JOAO,
+    });
+  });
+
+  it.each([null, undefined, 0, -1, Number.NaN])(
+    'keeps the stored loser when the response carries %p',
+    async value => {
+      await db.execute(
+        'UPDATE chapter_assignments SET claim_conflict_user_id = ? WHERE id = 10',
+        [JOAO],
+      );
+
+      await applyChapterClaimResponse(10, {
+        assignedUserId: MARIA,
+        status: 'draft',
+        claimConflictUserId: value,
+      });
+
+      expect(await row(db)).toMatchObject({ claim_conflict_user_id: JOAO });
+    },
+  );
 });

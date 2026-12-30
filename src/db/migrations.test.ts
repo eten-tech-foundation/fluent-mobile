@@ -1456,7 +1456,7 @@ describe('recording server take id + delete queue migration (#716)', () => {
     expect(await columnExists(db, 'recordings', 'server_take_id')).toBe(true);
     expect(db._tables.has('recording_deletions')).toBe(true);
     await expect(getUserVersion(db)).resolves.toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(26);
+    expect(CURRENT_SCHEMA_VERSION).toBe(27);
   });
 });
 

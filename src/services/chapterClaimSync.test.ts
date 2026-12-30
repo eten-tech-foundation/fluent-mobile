@@ -164,6 +164,30 @@ describe('syncChapterClaim', () => {
   });
 });
 
+describe('syncChapterClaim claim conflict loser (#1094)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('hands the loser from the response to the local store', async () => {
+    mockFluentClaim.mockResolvedValue({
+      chapterAssignmentId: 3,
+      assignedUserId: 9,
+      status: 'draft',
+      hasClaimConflict: true,
+      claimConflictUserId: 7,
+    });
+
+    await syncChapterClaim(3, 7);
+
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+      assignedUserId: 9,
+      status: 'draft',
+      claimConflictUserId: 7,
+    });
+  });
+});
+
 describe('syncPendingChapterClaims', () => {
   beforeEach(() => {
     jest.clearAllMocks();

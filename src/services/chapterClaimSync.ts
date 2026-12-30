@@ -77,6 +77,7 @@ export async function syncChapterClaim(
   const stored = {
     assignedUserId: response.assignedUserId,
     status: response.status,
+    claimConflictUserId: response.claimConflictUserId,
   };
   if (response.hasClaimConflict) {
     // The flag goes first so a failed owner/stage write cannot lose it. The

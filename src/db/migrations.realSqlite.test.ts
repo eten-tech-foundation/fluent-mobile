@@ -181,6 +181,34 @@ async function seedAssignmentGraph(db: DB): Promise<void> {
       expect(row.rows[0]).toEqual({ mark: null, version: 0 });
     });
 
+    it('adds chapter_assignments.claim_conflict_user_id in v27 and leaves existing rows unknown (#1094)', async () => {
+      db = createRealSqliteDb();
+      await runMigrations(
+        db,
+        migrations.filter(step => step.version <= 26),
+      );
+      await expect(
+        columnNames(db, 'chapter_assignments'),
+      ).resolves.not.toContain('claim_conflict_user_id');
+      await seedAssignmentGraph(db);
+      await db.execute(
+        `INSERT INTO chapter_assignments (
+          id, project_unit_id, bible_id, book_id, chapter_number,
+          assigned_user_id, status, updated_at
+        ) VALUES (42, 10, 1, 1, 1, 5, 'draft', '2024-01-01')`,
+      );
+
+      await runMigrations(db);
+
+      await expect(columnNames(db, 'chapter_assignments')).resolves.toContain(
+        'claim_conflict_user_id',
+      );
+      const after = await db.execute(
+        'SELECT claim_conflict_user_id AS id FROM chapter_assignments WHERE id = 42',
+      );
+      expect(after.rows[0]).toEqual({ id: null });
+    });
+
     it('keeps a chapter_assignments row through rebuildTable', async () => {
       db = createRealSqliteDb();
       await runMigrations(

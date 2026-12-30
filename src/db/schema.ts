@@ -88,6 +88,8 @@ export const createTableQueries: string[] = [
       total_verses     INTEGER NOT NULL DEFAULT 0,
       completed_verses INTEGER NOT NULL DEFAULT 0,
       has_conflict     INTEGER NOT NULL DEFAULT 0,
+      -- first account that lost the claim; no FK, it may be unknown here (#1094)
+      claim_conflict_user_id INTEGER,
       UNIQUE (project_unit_id, bible_id, book_id, chapter_number)
     );`,
 

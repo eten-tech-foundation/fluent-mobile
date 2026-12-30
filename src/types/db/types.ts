@@ -239,6 +239,11 @@ export interface ChapterAssignment {
    * omitted the field — preserve the existing SQLite value on upsert.
    */
   hasConflict?: boolean;
+  /**
+   * First account that lost the claim race, from the API (#1094). `undefined`
+   * means the payload omitted it (keep the stored value); `null` clears it.
+   */
+  claimConflictUserId?: number | null;
 }
 
 export interface Verse {

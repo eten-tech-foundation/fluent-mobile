@@ -138,8 +138,15 @@ export async function getRecordingOwnerIds(
  * not the take's owner. fluent-api lets a translator PUT drafting audio only
  * as the chapter's drafter, and removing a user from a project clears their
  * assignments while re-adding them does not restore those. Uploading then
- * would be denied as a masked 404 (#855). Needs `bt` and `pu` in scope; the
- * one placeholder binds the active account for legacy rows.
+ * would be denied as a masked 404 (#855).
+ *
+ * An account that lost a claim race is not a mismatch in Draft (#1094): the
+ * chapter records it as `claim_conflict_user_id`, and the API takes its audio
+ * as an alternate with a conflict for the PM instead of denying it. In Not
+ * started the API denies every upload, so the loser stays held there.
+ *
+ * Needs `bt` and `pu` in scope. It has two placeholders, both the active
+ * account for legacy rows: callers bind it twice.
  */
 function drafterMismatchSql(recordingAlias: string): string {
   return `EXISTS (
@@ -150,6 +157,10 @@ function drafterMismatchSql(recordingAlias: string): string {
     AND ca.book_id = bt.book_id
     AND ca.chapter_number = bt.chapter_number
     AND ca.status IN ('not_started', 'draft')
+    AND (
+      ca.status != 'draft'
+      OR ca.claim_conflict_user_id IS NOT COALESCE(${recordingAlias}.recorded_by_user_id, ?)
+    )
     AND (
       ca.assigned_user_id IS NULL
       OR ca.assigned_user_id != COALESCE(${recordingAlias}.recorded_by_user_id, ?)
@@ -196,7 +207,8 @@ const ASSIGNMENT_FINGERPRINT_SQL = `COALESCE((
  *   claim it (the same offline claim a first recording makes). They stay held
  *   until the claim lands; the session that pushes it asks for a follow-up.
  * - `held` rows become `pending` once their owner is a member again and, for a
- *   chapter still in drafting, is its drafter. Otherwise they stay held: a
+ *   chapter still in drafting, is its drafter or the account that lost its
+ *   claim race (#1094). Otherwise they stay held: a
  *   manager reassigning the chapter releases them on a later pass. A take the
  *   server already denied waits until its chapter assignment changes.
  * - `pending` / `failed` rows whose owner is not a member become `held`
@@ -384,6 +396,7 @@ export async function reconcileHeldRecordings(
           activeUserId,
           activeUserId,
           activeUserId,
+          activeUserId,
           ...verifiedOwnerIds,
         ],
       );
@@ -502,7 +515,7 @@ export async function getHeldRecordings(
          AND COALESCE(r.recorded_by_user_id, ?) = ?
        ORDER BY p.name, bt.book_id, bt.chapter_number, bt.verse_number,
                 r.created_at`,
-      [userId, userId, userId, userId, userId],
+      [userId, userId, userId, userId, userId, userId],
     );
 
     const toNullableInt = (value: unknown): number | null => {
