@@ -6,6 +6,7 @@ import {
   deleteRecordingTake,
   getCoveredChapterStatuses,
   getReadOnlyTakeIds,
+  getReadOnlyTakeIdsAmong,
   selectRecordingTake,
   setCanonicalTake,
 } from './recordingsRepository';
@@ -88,9 +89,25 @@ async function recordAcross(id: string, userId: number) {
 /** What the passage player hides the delete action on. */
 const readOnlyInUi = (userId: number) => getReadOnlyTakeIds(1, 1, 580, userId);
 
-async function deleteAs(userId: number, id: string): Promise<boolean> {
+/** Why a delete did or didn't happen, as the hook and the player see it. */
+async function deleteResultAs(userId: number, id: string) {
   mockActiveUser = String(userId);
   return deleteRecordingTake(id);
+}
+
+const deleteAs = async (userId: number, id: string): Promise<boolean> =>
+  (await deleteResultAs(userId, id)) === 'deleted';
+
+/** Record with no project unit, as takes from before #613 are stored. */
+async function recordWithoutUnit(id: string, userId: number) {
+  mockActiveUser = String(userId);
+  await addRecordingTake({
+    id,
+    bibleTextId: 11,
+    projectUnitId: null,
+    localFilePath: `file:///${id}.m4a`,
+    recordedStatus: await chapterStatus(),
+  });
 }
 
 async function takes(): Promise<Record<string, unknown>[]> {
@@ -238,6 +255,54 @@ describe('read-only takes against real SQLite (#887)', () => {
     expect(await readOnlyInUi(DRAFTER)).toEqual(['mine']);
   });
 
+  describe('a take with no project unit, on a chapter two units share', () => {
+    it.each([
+      ['the first unit', 7],
+      ['the second unit', 9],
+    ])('is kept once %s moves', async (_unit, assignmentId) => {
+      await recordWithoutUnit('no-unit', DRAFTER);
+      expect(await readOnlyInUi(DRAFTER)).toEqual([]);
+
+      await setChapter('peer_check', CHECKER, assignmentId);
+
+      expect(await readOnlyInUi(DRAFTER)).toEqual(['no-unit']);
+      expect(await getReadOnlyTakeIds(1, 1, 581, DRAFTER)).toEqual(['no-unit']);
+      await expect(deleteResultAs(DRAFTER, 'no-unit')).resolves.toBe(
+        'read-only',
+      );
+      expect(await takeIds()).toEqual(['no-unit']);
+    });
+
+    it('is deleted while neither unit has moved', async () => {
+      await recordWithoutUnit('no-unit', DRAFTER);
+      await expect(deleteAs(DRAFTER, 'no-unit')).resolves.toBe(true);
+      expect(await takeIds()).toEqual([]);
+    });
+  });
+
+  it('says why a delete did not happen', async () => {
+    await record('mine', DRAFTER);
+    await setChapter('peer_check', CHECKER);
+
+    await expect(deleteResultAs(DRAFTER, 'mine')).resolves.toBe('read-only');
+    // Another account learns only that it isn't theirs, whatever the status.
+    await expect(deleteResultAs(CHECKER, 'mine')).resolves.toBe('not-owned');
+    await expect(deleteResultAs(DRAFTER, 'gone')).resolves.toBe('missing');
+    expect(await takeIds()).toEqual(['mine']);
+  });
+
+  it('finds the read-only takes among the ids it is given', async () => {
+    await record('old', DRAFTER);
+    await record('other-old', DRAFTER, 12);
+    await setChapter('peer_check', CHECKER);
+    await record('new', CHECKER);
+
+    expect(await getReadOnlyTakeIdsAmong(['old', 'new', 'gone'])).toEqual([
+      'old',
+    ]);
+    expect(await getReadOnlyTakeIdsAmong([])).toEqual([]);
+  });
+
   describe('a passage across chapters', () => {
     it.each([
       // [chapter 1, chapter 2] at capture
@@ -300,8 +365,9 @@ describe('read-only takes against real SQLite (#887)', () => {
       ['not_started', null, DRAFTER, 'draft'],
       ['draft', null, DRAFTER, 'draft'],
       ['peer_check', CHECKER, DRAFTER, null],
-      ['peer_check', CHECKER, CHECKER, 'peer_check'],
-      ['peer_check', null, CHECKER, 'peer_check'],
+      // A pull can reassign the chapter, so neither role says when it was made.
+      ['peer_check', CHECKER, CHECKER, null],
+      ['peer_check', null, CHECKER, null],
       ['community_review', CHECKER, CHECKER, null],
       ['community_review', CHECKER, DRAFTER, null],
       // Recorded at an open Peer Check that someone else then sent, becoming
@@ -317,6 +383,27 @@ describe('read-only takes against real SQLite (#887)', () => {
 
         expect((await takes())[0]?.recorded_status).toBe(stage);
         await expect(deleteAs(recordedBy, 'old')).resolves.toBe(stage !== null);
+      },
+    );
+
+    it.each([
+      ['no checker', null],
+      ['the first drafter as checker', DRAFTER],
+    ])(
+      'keeps a Draft take after its chapter is reassigned and sent, with %s',
+      async (_case, checker) => {
+        await record('old', DRAFTER);
+        await mockDb.execute(
+          'UPDATE chapter_assignments SET assigned_user_id = ? WHERE id = 7',
+          [THIRD],
+        );
+        await setChapter('peer_check', checker);
+        await upgrade();
+
+        expect((await takes())[0]?.recorded_status).toBeNull();
+        expect(await readOnlyInUi(DRAFTER)).toEqual(['old']);
+        await expect(deleteAs(DRAFTER, 'old')).resolves.toBe(false);
+        expect(await takeIds()).toEqual(['old']);
       },
     );
 

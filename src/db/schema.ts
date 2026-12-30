@@ -133,7 +133,9 @@ export const createTableQueries: string[] = [
    * `recorded_status` is the chapter's stage at capture (#887); a take is
    * read-only once the chapter leaves it. A take across chapters also stores
    * each one's status in `recorded_chapter_statuses`, as JSON by chapter
-   * number, since they can be at different stages.
+   * number, since they can be at different stages. `recorded_status` is only
+   * valid while that is NULL: for a take across chapters it holds the status of
+   * whichever chapter was open at capture, not always the anchor's.
    */
   `CREATE TABLE IF NOT EXISTS recordings (
       id                    TEXT PRIMARY KEY,

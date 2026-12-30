@@ -1,16 +1,33 @@
 import { AccessibilityInfo, Alert } from 'react-native';
 import { act, renderHook } from '@testing-library/react-native';
 import {
+  RECORD_MAX_IN_PASSAGE_TAKES,
+  RECORD_MAX_IN_PASSAGE_TAKES_READ_ONLY,
+  RECORD_MAX_IN_PASSAGE_TAKES_SOME_READ_ONLY,
+  RECORD_MAX_TAKES,
+  RECORD_MAX_TAKES_READ_ONLY,
+  RECORD_MAX_TAKES_SOME_READ_ONLY,
+  RECORD_MAX_VERSE_TAKES,
+  RECORD_MAX_VERSE_TAKES_READ_ONLY,
+  RECORD_MAX_VERSE_TAKES_SOME_READ_ONLY,
+  RECORD_MAX_VERSE_TAKES_VERSES_READ_ONLY,
+  RECORD_MAX_WITH_PASSAGE_TAKES,
+  RECORD_MAX_WITH_PASSAGE_TAKES_OWN_READ_ONLY,
+  RECORD_MAX_WITH_PASSAGE_TAKES_READ_ONLY,
+  RECORD_MAX_WITH_PASSAGE_TAKES_SOME_READ_ONLY,
   TAKE_DELETE_REFUSED_MESSAGE,
   TAKE_DELETE_REFUSED_TITLE,
 } from '../../../../constants/messages';
 import { LIVE_LEVEL_BARS } from '../../../../hooks/useLiveLevels';
 import { UNDO_MS } from '../../../../hooks/usePendingDelete';
+import type { DeleteTakeResult } from '../../../../db/repository';
+import type { RecordingUnitCapture } from '../../../../utils/recordingRange';
 import type { Ready } from './ready';
 import { useRecorder } from './useRecorder';
 
 type Take = {
   id: string;
+  bibleTextId?: number;
   takeNumber: number;
   granularity: string;
   isSelected: boolean;
@@ -37,7 +54,11 @@ const mockSession = {
   takes: [] as Take[],
   allTakes: null as Take[] | null,
   stageLocked: false,
-  deleteTake: jest.fn(async (_id: string): Promise<boolean> => true),
+  deleteTake: jest.fn(
+    async (_id: string): Promise<DeleteTakeResult | undefined> => 'deleted',
+  ),
+  canRecordNewTake: true,
+  activeRecordingUnit: null as RecordingUnitCapture | null,
   db: 0,
   meter: null as null | (() => number),
 };
@@ -62,7 +83,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
       get allTakes() {
         return mockSession.allTakes ?? mockSession.takes;
       },
-      canRecordNewTake: true,
+      get canRecordNewTake() {
+        return mockSession.canRecordNewTake;
+      },
       pausePlayback: jest.fn(async () => undefined),
       discardCapture: jest.fn(async () => undefined),
       playTake: jest.fn(async () => undefined),
@@ -92,7 +115,9 @@ jest.mock('../../../../hooks/useRecordSession', () => ({
     drafterCaptureBlocked: false,
     captureDisabled: false,
     pericopeUnavailable: false,
-    activeRecordingUnit: null,
+    get activeRecordingUnit() {
+      return mockSession.activeRecordingUnit;
+    },
     ensureMic: jest.fn(async () => true),
     resetCapture: jest.fn(),
     captureBibleTextId: 1,
@@ -159,6 +184,8 @@ describe('useRecorder take envelopes', () => {
     mockSession.takes = [];
     mockSession.allTakes = null;
     mockSession.stageLocked = false;
+    mockSession.canRecordNewTake = true;
+    mockSession.activeRecordingUnit = null;
     mockSelectTake.mockClear();
     mockSetCanonical.mockClear();
     mockBlockReplacement.mockClear();
@@ -171,20 +198,23 @@ describe('useRecorder take envelopes', () => {
     jest.useRealTimers();
   });
 
-  function renderRecorder() {
+  function renderRecorder(
+    unit: 'verse' | 'pericope' = 'pericope',
+    initial: Ready = passage,
+  ) {
     return renderHook(
       (props: { passage: Ready }) =>
         useRecorder({
           passage: props.passage,
           userId: 7,
-          unit: 'pericope',
+          unit,
           expanded: true,
           showing: true,
           focused: true,
           downloading: false,
           onReload: jest.fn(),
         }),
-      { initialProps: { passage } },
+      { initialProps: { passage: initial } },
     );
   }
 
@@ -271,17 +301,44 @@ describe('useRecorder take envelopes', () => {
     expect(result.current.footer.take.levels).toEqual(saved);
   });
 
-  it('keeps the wave and says so when the delete is refused (#887)', async () => {
+  it.each([
+    // useVerseAudio reports a delete that threw itself, and resolves undefined.
+    ['fails', undefined, true],
+    ["is another account's", 'not-owned', true],
+    ['finds the take already gone', 'missing', false],
+  ] as const)(
+    'raises no alert when the delete %s, and keeps the wave only with the take',
+    async (_case, outcome, kept) => {
+      const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+      const { result } = await recordAndSave('a', 1);
+      const saved = result.current.footer.take.levels.slice();
+      expect(saved.length).toBeGreaterThan(0);
+      mockSession.deleteTake.mockResolvedValueOnce(outcome);
+
+      await act(() => result.current.fan.onDelete?.('a'));
+      await act(async () => {
+        jest.advanceTimersByTime(UNDO_MS);
+      });
+
+      expect(mockSession.deleteTake).toHaveBeenCalledWith('a');
+      expect(alert).not.toHaveBeenCalled();
+      expect(result.current.footer.take.levels).toEqual(kept ? saved : []);
+      alert.mockRestore();
+    },
+  );
+
+  it('keeps the wave and says so once when the delete is refused (#887)', async () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     const announce = jest
       .spyOn(AccessibilityInfo, 'announceForAccessibility')
       .mockImplementation(() => {});
     const { result } = await recordAndSave('a', 1);
     const saved = result.current.footer.take.levels.slice();
-    mockSession.deleteTake.mockResolvedValueOnce(false);
+    mockSession.deleteTake.mockResolvedValueOnce('read-only');
 
     await act(() => result.current.fan.onDelete?.('a'));
     expect(alert).not.toHaveBeenCalled();
+    announce.mockClear();
     await act(async () => {
       jest.advanceTimersByTime(UNDO_MS);
     });
@@ -291,9 +348,8 @@ describe('useRecorder take envelopes', () => {
       TAKE_DELETE_REFUSED_TITLE,
       TAKE_DELETE_REFUSED_MESSAGE,
     );
-    expect(announce).toHaveBeenLastCalledWith(
-      `${TAKE_DELETE_REFUSED_TITLE}. ${TAKE_DELETE_REFUSED_MESSAGE}`,
-    );
+    // TalkBack reads the alert itself.
+    expect(announce).not.toHaveBeenCalled();
     expect(saved.length).toBeGreaterThan(0);
     expect(result.current.footer.take.levels).toEqual(saved);
     alert.mockRestore();
@@ -455,6 +511,149 @@ describe('useRecorder take envelopes', () => {
         jest.advanceTimersByTime(UNDO_MS);
       });
       expect(mockSession.deleteTake).toHaveBeenCalledWith('a');
+    });
+  });
+
+  describe('why Record is off at the take limit (#887)', () => {
+    const own = (n: number): Take => ({
+      ...take(`own${n}`, n),
+      bibleTextId: 1,
+      granularity: 'verse',
+      startChapter: 2,
+      startVerse: 1,
+      endChapter: 2,
+      endVerse: 1,
+    });
+    const over = (n: number): Take => ({
+      ...own(n),
+      id: `over${n}`,
+      granularity: 'pericope',
+    });
+    const five = [1, 2, 3, 4, 5];
+    const allOwn = five.map(n => `own${n}`);
+    const allOver = five.map(n => `over${n}`);
+
+    async function reason(
+      unit: 'verse' | 'pericope',
+      takes: Take[],
+      readOnlyTakeIds: string[],
+    ) {
+      mockSession.takes = takes;
+      mockSession.canRecordNewTake = false;
+      mockSession.activeRecordingUnit =
+        unit === 'verse'
+          ? null
+          : {
+              granularity: 'pericope',
+              startChapter: 2,
+              startVerse: 1,
+              endChapter: 2,
+              endVerse: 2,
+              anchorBibleTextId: 1,
+              coveredViews: [
+                { bibleTextId: 1, chapterNumber: 2, verseNumber: 1 },
+                { bibleTextId: 2, chapterNumber: 2, verseNumber: 2 },
+              ],
+            };
+      const { result } = await renderRecorder(unit, {
+        ...passage,
+        readOnlyTakeIds,
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      return result.current.footer.blockedReason;
+    }
+
+    it.each([
+      ['another verse has', ['elsewhere'], RECORD_MAX_TAKES],
+      ['some are', ['over1'], RECORD_MAX_TAKES_SOME_READ_ONLY],
+      ['all are', allOver, RECORD_MAX_TAKES_READ_ONLY],
+    ])('5 passage takes, when %s read-only', async (_c, readOnly, message) => {
+      await expect(reason('pericope', five.map(over), readOnly)).resolves.toBe(
+        message,
+      );
+    });
+
+    it.each([
+      ['none are', [], RECORD_MAX_TAKES],
+      ['some are', ['own1'], RECORD_MAX_TAKES_SOME_READ_ONLY],
+      ['all are', allOwn, RECORD_MAX_TAKES_READ_ONLY],
+    ])("5 takes of a verse's own, when %s", async (_c, readOnly, message) => {
+      await expect(reason('verse', five.map(own), readOnly)).resolves.toBe(
+        message,
+      );
+    });
+
+    it.each([
+      ['none are', [], RECORD_MAX_IN_PASSAGE_TAKES],
+      ['some are', ['over1'], RECORD_MAX_IN_PASSAGE_TAKES_SOME_READ_ONLY],
+      ['all are', allOver, RECORD_MAX_IN_PASSAGE_TAKES_READ_ONLY],
+    ])('a verse in 5 passage takes, when %s', async (_c, readOnly, message) => {
+      await expect(reason('verse', five.map(over), readOnly)).resolves.toBe(
+        message,
+      );
+    });
+
+    it.each([
+      ['none are', [], RECORD_MAX_WITH_PASSAGE_TAKES],
+      ['one own is', ['own1'], RECORD_MAX_WITH_PASSAGE_TAKES_SOME_READ_ONLY],
+      [
+        'only passage takes can go',
+        ['own1', 'own2'],
+        RECORD_MAX_WITH_PASSAGE_TAKES_OWN_READ_ONLY,
+      ],
+      [
+        'all are',
+        ['own1', 'own2', 'over3', 'over4', 'over5'],
+        RECORD_MAX_WITH_PASSAGE_TAKES_READ_ONLY,
+      ],
+    ])('2 own and 3 passage takes, when %s', async (_c, readOnly, message) => {
+      await expect(
+        reason('verse', [own(1), own(2), over(3), over(4), over(5)], readOnly),
+      ).resolves.toBe(message);
+    });
+
+    it.each([
+      ['none are', [], RECORD_MAX_VERSE_TAKES],
+      ['one on a verse with room is', ['room'], RECORD_MAX_VERSE_TAKES],
+      ['some are', ['own1'], RECORD_MAX_VERSE_TAKES_SOME_READ_ONLY],
+      [
+        'only a passage take can go',
+        ['own1', 'own2', 'own3', 'own4'],
+        RECORD_MAX_VERSE_TAKES_VERSES_READ_ONLY,
+      ],
+      [
+        'all are',
+        ['own1', 'own2', 'own3', 'own4', 'over5'],
+        RECORD_MAX_VERSE_TAKES_READ_ONLY,
+      ],
+    ])('a full verse in a passage, when %s', async (_c, readOnly, message) => {
+      const room = { ...own(1), id: 'room', bibleTextId: 2 };
+      await expect(
+        reason(
+          'pericope',
+          [own(1), own(2), own(3), own(4), over(5), room],
+          readOnly,
+        ),
+      ).resolves.toBe(message);
+    });
+
+    it.each([
+      ['only the first is', allOwn],
+      ['only the second is', five.map(n => `next${n}`)],
+    ])('two full verses in a passage, when %s read-only', async (_c, ids) => {
+      const next = five.map(n => ({
+        ...own(n),
+        id: `next${n}`,
+        bibleTextId: 2,
+        startVerse: 2,
+        endVerse: 2,
+      }));
+      // Room on one verse isn't enough: the other still has none.
+      await expect(
+        reason('pericope', [...five.map(own), ...next], ids),
+      ).resolves.toBe(RECORD_MAX_VERSE_TAKES_READ_ONLY);
     });
   });
 

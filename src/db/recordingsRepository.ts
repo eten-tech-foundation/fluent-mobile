@@ -954,6 +954,10 @@ export async function getCoveredChapterStatuses(capture: {
  * offers: a take is read-only once any chapter it covers has left the stage
  * that chapter was in at capture. A send still queued offline has already moved
  * the local status. `where` filters `r` (recordings) and `bt` (its verse).
+ *
+ * A take is checked in its own project unit only. One with no unit could belong
+ * to any unit assigned the chapter, so it is read-only once any of them moved.
+ * Uploads never guess there; see `uploadProjectUnitSql`.
  */
 async function findReadOnlyTakeIds(
   executor: Pick<Transaction, 'execute'>,
@@ -971,9 +975,8 @@ async function findReadOnlyTakeIds(
       AND assigned.book_id = bt.book_id
       AND (assigned.chapter_number = bt.chapter_number
         OR assigned.chapter_number BETWEEN r.start_chapter AND r.end_chapter)
-     WHERE assigned.project_unit_id = (${uploadProjectUnitSql(
-       'r.project_unit_id',
-     )})
+     WHERE (COALESCE(r.project_unit_id, 0) <= 0
+         OR assigned.project_unit_id = r.project_unit_id)
        AND ${where}`,
     params,
   );
@@ -1024,6 +1027,30 @@ export async function getReadOnlyTakeIds(
   );
 }
 
+/** Which of these takes are read-only (#887). Same rule as the delete. */
+export async function getReadOnlyTakeIdsAmong(
+  ids: readonly string[],
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+  return findReadOnlyTakeIds(
+    getDatabase(),
+    `r.id IN (${ids.map(() => '?').join(', ')})`,
+    [...ids],
+  );
+}
+
+/**
+ * What a delete did. Only `deleted` changed anything: `missing` has no row,
+ * `not-owned` is another account's take, and `read-only` is a take whose
+ * chapter moved on (#887). Callers may remove the audio file only when the row
+ * is gone, so for `deleted` and `missing`.
+ */
+export type DeleteTakeResult =
+  | 'deleted'
+  | 'missing'
+  | 'not-owned'
+  | 'read-only';
+
 /**
  * Delete a take by id. If it was selected, promote the highest remaining
  * `take_number` for that verse + owner (or leave none latest if empty) and
@@ -1042,16 +1069,15 @@ export async function getReadOnlyTakeIds(
  * Also no-ops on a read-only take: one covering a chapter that has left the
  * stage it was in at capture (#887). Checked in the same transaction as the
  * delete, so a delete still waiting on its undo can't land after the chapter
- * was sent.
- * Resolves false whenever nothing was deleted.
+ * was sent. The result is decided in that transaction too.
  */
 export async function deleteRecordingTake(
   id: string,
   options: { receiptServerTakeId?: number | null } = {},
-): Promise<boolean> {
+): Promise<DeleteTakeResult> {
   const db = getDatabase();
   const now = new Date().toISOString();
-  let applied = false;
+  let outcome = 'missing' as DeleteTakeResult;
 
   await db.transaction(async (tx: Transaction) => {
     const existing = await tx.execute(
@@ -1088,6 +1114,7 @@ export async function deleteRecordingTake(
         recordedByUserId: row.recorded_by_user_id,
         activeUserId,
       });
+      outcome = 'not-owned';
       return;
     }
 
@@ -1097,6 +1124,7 @@ export async function deleteRecordingTake(
 
     if ((await findReadOnlyTakeIds(tx, 'r.id = ?', [id])).length > 0) {
       log.warn('Ignored delete on read-only take', { id });
+      outcome = 'read-only';
       return;
     }
 
@@ -1151,7 +1179,7 @@ export async function deleteRecordingTake(
     }
 
     await tx.execute(`DELETE FROM recordings WHERE id = ?`, [id]);
-    applied = true;
+    outcome = 'deleted';
 
     if (!wasSelected) {
       return;
@@ -1230,11 +1258,11 @@ export async function deleteRecordingTake(
     }
   });
 
-  if (applied) {
+  if (outcome === 'deleted') {
     log.info('Recording take deleted', { id });
     // Deleting a pending/failed take must drop the pending/failed header
     // state everywhere immediately (#530 A.1/A.2).
     emitRecordingDataChanged();
   }
-  return applied;
+  return outcome;
 }

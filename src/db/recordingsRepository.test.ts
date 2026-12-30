@@ -1300,7 +1300,7 @@ describe('recordingsRepository multi-take', () => {
       projectUnitId: 473,
     });
 
-    await expect(deleteRecordingTake('u473-new')).resolves.toBe(true);
+    await expect(deleteRecordingTake('u473-new')).resolves.toBe('deleted');
 
     const rows = __getRecordingRows();
     // Promote the highest remaining take in unit 473 — not unit 12's higher
@@ -1310,8 +1310,8 @@ describe('recordingsRepository multi-take', () => {
     expect(rows.find(r => r.id === 'u12-1')?.is_selected).toBe(0);
   });
 
-  it('reports false when the delete does not apply', async () => {
-    await expect(deleteRecordingTake('missing-row')).resolves.toBe(false);
+  it('reports a missing take when the delete does not apply', async () => {
+    await expect(deleteRecordingTake('missing-row')).resolves.toBe('missing');
   });
 
   it('attributes new takes to the active user', async () => {
@@ -1872,7 +1872,7 @@ describe('server take delete queue (#716)', () => {
     // Row is still pending (server_take_id null) but the server accepted it.
     await expect(
       deleteRecordingTake('q-receipt', { receiptServerTakeId: 77 }),
-    ).resolves.toBe(true);
+    ).resolves.toBe('deleted');
 
     await expect(getPendingRecordingDeletions()).resolves.toEqual([
       {

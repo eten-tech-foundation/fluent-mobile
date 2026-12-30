@@ -61,8 +61,8 @@ Full table: [README QA evidence](./README.md#qa-device-evidence-assignment-484--
 | | |
 | --- | --- |
 | **Preconditions** | Mic granted; not complete-locked; not drafter-blocked on open peer |
-| **Expected** | Passage **Record** → stop → play → delete. The **Official** toggle selects the take that uploads (`isSelected` / `selectedTake` still name that take in data). Upload via Sync / worker |
-| **Denied / empty** | Complete lock; mic denied; unuploadable takes disable advance |
+| **Expected** | Passage **Record** → stop → play → delete. The **Official** toggle selects the take that uploads (`isSelected` / `selectedTake` still name that take in data). Upload via Sync / worker. A take is read-only once any chapter it covers leaves the status it was recorded in: it still plays and can be made official, but can't be deleted (#887) |
+| **Denied / empty** | Complete lock; mic denied; unuploadable takes disable advance. Read-only takes still count toward the 5-take limit, so a verse full of them can't be recorded again, and the message doesn't ask for a delete (#887) |
 | **Offline** | Offline claim enqueue; reconnect upload/claim ([recordings-sync-contract.md](../guides/recordings-sync-contract.md)) |
 | **Labels** | Inferred. Upload wire: `PUT /verse-audio/...` (API-doc/mobile contract). Claim 404: [useVerseAudio.offlineClaim.test.ts](../../src/hooks/useVerseAudio.offlineClaim.test.ts) |
 

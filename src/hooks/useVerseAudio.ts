@@ -5,11 +5,13 @@ import {
   findOfficialAtOtherAnchor,
   getAllTakesForVerse,
   getCoveredChapterStatuses,
+  getReadOnlyTakeIdsAmong,
   getRecordingById,
   getTakesForVerse,
   selectRecordingTake,
   setCanonicalTake,
   verseHasMultipleRecorders,
+  type DeleteTakeResult,
 } from '../db/repository';
 import type { Recording, RecordingWithOwner } from '../types/db/types';
 import {
@@ -64,7 +66,14 @@ import {
 } from '../services/pausedTakes';
 import { isPausedTakeForeign } from '../services/pausedTakeOwner';
 import { decideRecovery } from '../services/pausedTakeRecovery';
-import { RECORD_FOREIGN_PAUSED_TAKE } from '../constants/messages';
+import { readOnlyShare, takesAtFullVerses } from '../utils/takeLimit';
+import {
+  RECORD_FOREIGN_PAUSED_TAKE,
+  TAKE_LIMIT_DELETE_ONE,
+  TAKE_LIMIT_REACHED,
+  TAKE_LIMIT_READ_ONLY,
+  TAKE_LIMIT_SOME_READ_ONLY,
+} from '../constants/messages';
 
 export type { RecordingUnitCapture };
 
@@ -118,8 +127,10 @@ export type VerseAudioPersistDeps = {
   loadAllTakes?: (bibleTextId: number) => Promise<RecordingWithOwner[]>;
   checkMultipleRecorders?: (bibleTextId: number) => Promise<boolean>;
   countTakesAtView?: (view: VerseViewRef) => Promise<number>;
-  /** Resolves false when the delete was refused and the take is still there. */
-  deleteTake?: (id: string) => Promise<boolean | void>;
+  /** Resolves what the delete did. */
+  deleteTake?: (id: string) => Promise<DeleteTakeResult>;
+  /** Which of these takes can't be deleted, for the limit's message (#887). */
+  findReadOnlyTakes?: (ids: string[]) => Promise<string[]>;
   selectTake?: (id: string) => Promise<void>;
   /** Re-choosing a selected take whose upload failed (#886). */
   reassertTake?: (id: string) => Promise<boolean>;
@@ -340,6 +351,7 @@ export function useVerseAudio({
   checkMultipleRecorders,
   countTakesAtView: countTakesAtViewArg,
   deleteTake: deleteTakeFn = deleteRecordingTakeWithUploadState,
+  findReadOnlyTakes = getReadOnlyTakeIdsAmong,
   selectTake: selectTakeFn = selectRecordingTake,
   reassertTake: reassertTakeFn = defaultReassertTake,
   designateCanonical: designateCanonicalFn = setCanonicalTake,
@@ -894,9 +906,42 @@ export function useVerseAudio({
     };
   }, [bibleTextId, loadTakesFn, refreshAllTakes]);
 
+  /**
+   * What to say at the take limit. Read-only takes count toward it but can't be
+   * deleted (#887). When that can't be read, it suggests nothing.
+   */
+  const takeLimitMessage = useCallback(
+    async (id: number): Promise<string> => {
+      try {
+        const rows = await loadTakesFn(id);
+        const readOnly = new Set(await findReadOnlyTakes(rows.map(t => t.id)));
+        const full =
+          draftingUnit === 'pericope'
+            ? takesAtFullVerses(rows, recordingUnit?.coveredViews ?? [])
+            : [rows];
+        return {
+          none: TAKE_LIMIT_DELETE_ONE,
+          some: TAKE_LIMIT_SOME_READ_ONLY,
+          blocked: TAKE_LIMIT_READ_ONLY,
+        }[readOnlyShare(full, takeId => readOnly.has(takeId))];
+      } catch (error) {
+        log.warn('Failed to read which takes are read-only', { error });
+        return TAKE_LIMIT_REACHED;
+      }
+    },
+    [draftingUnit, findReadOnlyTakes, loadTakesFn, recordingUnit],
+  );
+
   const start = useCallback(async () => {
     if (bibleTextId === null) return;
     const startTakesLoadKey = takesLoadKey;
+    const reportTakeLimit = async () => {
+      const message = await takeLimitMessage(bibleTextId);
+      // The verse can change during the read; the message isn't about that one.
+      if (takesLoadKeyRef.current === startTakesLoadKey) {
+        setErrorMessage(message);
+      }
+    };
     if (!takesLoadedRef.current) return;
     // The last take is still saving; the reducer would drop this START and
     // leave the mic running with nothing on screen.
@@ -933,15 +978,11 @@ export function useVerseAudio({
         return;
       }
       if (counts.some(c => c >= MAX_RECORDING_TAKES)) {
-        setErrorMessage(
-          'Maximum of 5 takes reached. Delete a take before recording another.',
-        );
+        await reportTakeLimit();
         return;
       }
     } else if (!canRecordNewTake) {
-      setErrorMessage(
-        'Maximum of 5 takes reached. Delete a take before recording another.',
-      );
+      await reportTakeLimit();
       return;
     }
     try {
@@ -1017,6 +1058,7 @@ export function useVerseAudio({
     recordingUnit,
     sessionKey,
     state,
+    takeLimitMessage,
     takesLoadKey,
     userId,
     verseNumber,
@@ -1799,13 +1841,13 @@ export function useVerseAudio({
   ]);
 
   /**
-   * Resolves false when the delete was refused and the take is still there, so
-   * the caller can say so (#887). Undefined when it failed, which is reported
-   * here as an audio error.
+   * Resolves what the delete did, so the caller can say when a read-only take
+   * was kept (#887). Undefined when it failed with the take still there, which
+   * is reported here as an audio error.
    */
   const deleteTake = useCallback(
-    async (id: string): Promise<boolean | undefined> => {
-      let deleted: boolean | undefined;
+    async (id: string): Promise<DeleteTakeResult | undefined> => {
+      let result: DeleteTakeResult | undefined;
       // Bound to the query this callback was built for, not the current one: a
       // retained callback (a confirmation can outlive the verse) would
       // otherwise read the new key while still using the old verse's loader.
@@ -1828,10 +1870,12 @@ export function useVerseAudio({
           setPlayingTakeId(null);
           setLoadedTakeId(null);
         }
-        // A refused delete (#887) keeps its row, so its audio must stay too.
-        deleted = (await deleteTakeFn(id)) !== false;
-        if (deleted) notifyPendingUploads();
-        if (deleted && target?.localFilePath) {
+        result = await deleteTakeFn(id);
+        if (result === 'deleted') notifyPendingUploads();
+        // A read-only take (#887) or another account's keeps its row, so its
+        // audio must stay too. A missing row leaves only the file to remove.
+        const rowGone = result === 'deleted' || result === 'missing';
+        if (rowGone && target?.localFilePath) {
           await deleteFile(target.localFilePath).catch(() => {
             // best-effort — DB row is already gone, don't block the UI on a stray file
           });
@@ -1840,7 +1884,7 @@ export function useVerseAudio({
         // The query changed or was re-activated while this ran: the active
         // query loads its own rows, so these must not replace them or mark that
         // list loaded. The delete itself is already done.
-        if (!isCurrent()) return deleted;
+        if (!isCurrent()) return result;
         setTakes(rows);
         // Ready only once this key's own load, paused-take check included, has
         // settled; while that is still running it marks the list ready itself.
@@ -1852,7 +1896,7 @@ export function useVerseAudio({
         if (bibleTextId !== null) {
           await refreshAllTakes(bibleTextId);
         }
-        if (!isCurrent()) return deleted;
+        if (!isCurrent()) return result;
         // Another take still playing keeps playing; REHYDRATE would drop
         // the state to recorded under it.
         if (!(state === 'playing' && loadedTakeId !== id)) {
@@ -1876,14 +1920,14 @@ export function useVerseAudio({
           log.warn('deleteTake failed for a verse that is no longer active', {
             message: error instanceof Error ? error.message : String(error),
           });
-          return deleted;
+          return result;
         }
         const message =
           error instanceof Error ? error.message : 'delete failed';
         setErrorMessage(message);
         dispatch({ type: 'ERROR', message });
       }
-      return deleted;
+      return result;
     },
     [
       bibleTextId,
