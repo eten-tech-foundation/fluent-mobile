@@ -1647,6 +1647,25 @@ export async function setChapterAssignmentStatus(
   });
 }
 
+/**
+ * Write the peer checker the server reports, nothing else. Used when a queued
+ * advance is dropped because another device already sent the chapter to that
+ * stage: the server's peer checker wins, and the status and `updated_at` stay
+ * as they were so the next pull still replaces the row.
+ */
+export async function setChapterAssignmentPeerChecker(
+  chapterAssignmentId: number,
+  peerCheckerId: number,
+): Promise<void> {
+  const db = getDatabase();
+  await db.transaction(async (tx: Transaction) => {
+    await tx.execute(
+      `UPDATE chapter_assignments SET peer_checker_id = ? WHERE id = ?`,
+      [peerCheckerId, chapterAssignmentId],
+    );
+  });
+}
+
 export async function markRecordingUploaded(
   id: string,
   blobKey: string,

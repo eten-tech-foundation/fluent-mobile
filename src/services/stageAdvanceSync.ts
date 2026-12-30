@@ -4,7 +4,10 @@ import {
   type PendingStageAdvance,
 } from '../db/stageAdvanceQueueRepository';
 import { assignmentHasPendingUploads } from '../db/queries';
-import { setChapterAssignmentStatus } from '../db/repository';
+import {
+  setChapterAssignmentPeerChecker,
+  setChapterAssignmentStatus,
+} from '../db/repository';
 import { logger } from '../utils/logger';
 import { isApiError } from '../types/api/errors';
 import type { ApiChapterAssignment } from '../types/api/types';
@@ -50,6 +53,16 @@ function readServerStatus(
   const normalized = normalizeStatus(raw);
   // An empty status is not a stage the server confirmed; do not write it locally.
   return normalized === '' ? undefined : normalized;
+}
+
+/** The peer checker the server reports, when it sends a valid one. */
+function readServerPeerCheckerId(
+  assignment: ApiChapterAssignment,
+): number | undefined {
+  const raw = assignment.peerCheckerId;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+    ? raw
+    : undefined;
 }
 
 async function dropResolved(
@@ -121,12 +134,14 @@ async function drainStageAdvances(
     };
 
     let serverStatus: string | undefined;
+    let serverPeerCheckerId: number | undefined;
     try {
       const assignment = await FluentAPI.getChapterAssignment(
         row.chapterAssignmentId,
         token,
       );
       serverStatus = readServerStatus(assignment);
+      serverPeerCheckerId = readServerPeerCheckerId(assignment);
     } catch (error) {
       if (isAuthError(error)) throw error;
       log.warn('Leaving stage advance pending: GET assignment failed', {
@@ -154,10 +169,23 @@ async function drainStageAdvances(
 
     if (serverStatus === toStatus) {
       try {
+        // Another device sent the chapter to this stage first. Its peer
+        // checker is the server's; the next pull would not bring it back, as
+        // this account may be neither assignee nor peer checker.
+        if (serverPeerCheckerId !== undefined) {
+          await setChapterAssignmentPeerChecker(
+            row.chapterAssignmentId,
+            serverPeerCheckerId,
+          );
+          log.info('Took the peer checker from the server', {
+            chapterAssignmentId: row.chapterAssignmentId,
+            peerCheckerId: serverPeerCheckerId,
+          });
+        }
         await deleteStageAdvanceQueueEntry(row.id);
         dropped += 1;
       } catch (error) {
-        log.warn('Stage advance row delete failed; leaving pending', {
+        log.warn('Stage advance row drop failed; leaving pending', {
           chapterAssignmentId: row.chapterAssignmentId,
           error: errorMessage(error),
         });

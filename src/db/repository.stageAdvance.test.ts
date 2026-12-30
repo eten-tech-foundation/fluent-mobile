@@ -1,5 +1,6 @@
 import { setDatabase } from './db';
 import {
+  setChapterAssignmentPeerChecker,
   setChapterAssignmentStatus,
   updateChapterAssignmentStatusLocally,
 } from './repository';
@@ -241,5 +242,34 @@ describe('setChapterAssignmentStatus', () => {
 
     expect(rows[0].status).toBe('peer_check');
     expect(rows[0].updated_at).not.toBe('');
+  });
+});
+
+describe('setChapterAssignmentPeerChecker', () => {
+  it('writes only the peer checker, inside a transaction', async () => {
+    const statements: { sql: string; params: unknown[] }[] = [];
+    const execute = async (query: string, params: unknown[] = []) => {
+      statements.push({ sql: query.replace(/\s+/g, ' ').trim(), params });
+      return { rows: [] };
+    };
+    setDatabase({
+      execute: async () => {
+        throw new Error('write outside transaction');
+      },
+      transaction: async (
+        fn: (tx: { execute: typeof execute }) => Promise<void>,
+      ) => {
+        await fn({ execute });
+      },
+    } as never);
+
+    await setChapterAssignmentPeerChecker(7, 5);
+
+    expect(statements).toEqual([
+      {
+        sql: 'UPDATE chapter_assignments SET peer_checker_id = ? WHERE id = ?',
+        params: [5, 7],
+      },
+    ]);
   });
 });
