@@ -118,7 +118,8 @@ export type VerseAudioPersistDeps = {
   loadAllTakes?: (bibleTextId: number) => Promise<RecordingWithOwner[]>;
   checkMultipleRecorders?: (bibleTextId: number) => Promise<boolean>;
   countTakesAtView?: (view: VerseViewRef) => Promise<number>;
-  deleteTake?: (id: string) => Promise<void>;
+  /** Resolves `claimUndone` when the delete also undid the unsent chapter claim (#1094). */
+  deleteTake?: (id: string) => Promise<void | { claimUndone?: boolean }>;
   selectTake?: (id: string) => Promise<void>;
   /** Re-choosing a selected take whose upload failed (#886). */
   reassertTake?: (id: string) => Promise<boolean>;
@@ -1788,7 +1789,14 @@ export function useVerseAudio({
           setPlayingTakeId(null);
           setLoadedTakeId(null);
         }
-        await deleteTakeFn(id);
+        const deleteResult = await deleteTakeFn(id);
+        // The account's last take is gone and its unsent claim with it: the
+        // chapter has no owner again, so the next take must claim afresh and
+        // the screen must stop showing it as ours (#1094).
+        if (deleteResult?.claimUndone) {
+          chapterAssignedRef.current = false;
+          onChapterClaimed?.();
+        }
         notifyPendingUploads();
         if (target?.localFilePath) {
           await deleteFile(target.localFilePath).catch(() => {
@@ -1853,6 +1861,7 @@ export function useVerseAudio({
       takes,
       takesLoadKey,
       deleteTakeFn,
+      onChapterClaimed,
       refreshAllTakes,
     ],
   );

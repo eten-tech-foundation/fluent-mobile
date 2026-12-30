@@ -91,3 +91,60 @@ export async function claimChapterInTransaction(
   log.info('Enqueued offline chapter claim', { chapterAssignmentId, userId });
   return true;
 }
+
+/**
+ * Undo an account's claim that has not gone to the server, inside the
+ * caller's transaction (#1094). It applies only when the account has no take
+ * left in the chapter (any status: a remaining take keeps the claim, and so
+ * does an uploaded one) and the claim is still `pending` in the queue. An
+ * online claim has no queue row and a confirmed claim has none left, so
+ * neither is touched. The owner is cleared only while it is still this
+ * account. Resolves true when the claim was undone.
+ */
+export async function undoUnsentChapterClaimInTransaction(
+  tx: Transaction,
+  chapterAssignmentId: number,
+  userId: number,
+): Promise<boolean> {
+  const takesLeft = await tx.execute(
+    `SELECT 1 AS found
+     FROM recordings r
+     JOIN bible_texts rbt ON rbt.id = r.bible_text_id
+     JOIN chapter_assignments ca ON ca.id = ?
+     WHERE r.recorded_by_user_id = ?
+       AND rbt.bible_id = ca.bible_id
+       AND rbt.book_id = ca.book_id
+       AND rbt.chapter_number = ca.chapter_number
+       AND (r.project_unit_id IS NULL
+            OR r.project_unit_id <= 0
+            OR r.project_unit_id = ca.project_unit_id)
+     LIMIT 1`,
+    [chapterAssignmentId, userId],
+  );
+  if ((takesLeft.rows?.length ?? 0) > 0) return false;
+
+  const owned = await tx.execute(
+    `SELECT 1 AS found FROM chapter_assignments
+     WHERE id = ? AND assigned_user_id = ?`,
+    [chapterAssignmentId, userId],
+  );
+  if ((owned.rows?.length ?? 0) === 0) return false;
+
+  const removed = await tx.execute(
+    `DELETE FROM chapter_claim_queue
+     WHERE chapter_assignment_id = ? AND user_id = ? AND sync_status = 'pending'`,
+    [chapterAssignmentId, userId],
+  );
+  if ((removed.rowsAffected ?? 0) === 0) return false;
+
+  await tx.execute(
+    `UPDATE chapter_assignments SET assigned_user_id = NULL
+     WHERE id = ? AND assigned_user_id = ?`,
+    [chapterAssignmentId, userId],
+  );
+  log.info('Undid unsent chapter claim after its last take was deleted', {
+    chapterAssignmentId,
+    userId,
+  });
+  return true;
+}

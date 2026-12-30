@@ -3,6 +3,7 @@ const mockSetChapterAssignmentConflict = jest.fn();
 const mockResolveChapterClaimQueueEntry = jest.fn();
 const mockMarkChapterClaimQueueEntryRejected = jest.fn();
 const mockGetPendingChapterClaims = jest.fn();
+const mockIsChapterClaimQueueEntryPending = jest.fn();
 const mockGetRejectedChapterClaims = jest.fn();
 const mockGetChapterAssignmentById = jest.fn();
 const mockFluentClaim = jest.fn();
@@ -27,6 +28,8 @@ jest.mock('../db/repository', () => ({
 jest.mock('../db/queries', () => ({
   getPendingChapterClaims: (...args: unknown[]) =>
     mockGetPendingChapterClaims(...args),
+  isChapterClaimQueueEntryPending: (...args: unknown[]) =>
+    mockIsChapterClaimQueueEntryPending(...args),
   getRejectedChapterClaims: (...args: unknown[]) =>
     mockGetRejectedChapterClaims(...args),
   getChapterAssignmentById: (...args: unknown[]) =>
@@ -166,6 +169,44 @@ describe('syncPendingChapterClaims', () => {
     jest.clearAllMocks();
     mockResolveChapterClaimQueueEntry.mockResolvedValue(undefined);
     mockGetPendingChapterClaims.mockResolvedValue([]);
+    mockIsChapterClaimQueueEntryPending.mockResolvedValue(true);
+  });
+
+  it('does not send a claim whose queue row was undone after the snapshot (#1094)', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 1,
+        chapterAssignmentId: 10,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+      {
+        id: 2,
+        chapterAssignmentId: 11,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:01.000Z',
+      },
+    ]);
+    // The first row's last take was deleted while the pass was running.
+    mockIsChapterClaimQueueEntryPending.mockImplementation(
+      async (id: number) => id !== 1,
+    );
+    mockFluentClaim.mockResolvedValue({
+      chapterAssignmentId: 11,
+      assignedUserId: 9,
+      status: 'draft',
+      hasClaimConflict: false,
+    });
+
+    await expect(syncPendingChapterClaims(9)).resolves.toEqual({
+      synced: 1,
+      conflicts: 0,
+      failed: 0,
+    });
+    expect(mockFluentClaim).toHaveBeenCalledTimes(1);
+    expect(mockFluentClaim).toHaveBeenCalledWith(11, 9, undefined);
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledTimes(1);
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(2);
   });
 
   it('syncs a winning pending claim and resolves the queue row', async () => {

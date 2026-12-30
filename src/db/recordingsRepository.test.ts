@@ -263,6 +263,12 @@ async function mockExecute(
     return { rows: [{ max_take: max || null }] };
   }
 
+  // Chapter lookup for undoing an unsent claim on delete (#1094): the fake has
+  // no chapter assignments, so there is nothing to undo.
+  if (normalized.startsWith('SELECT ca.id AS id FROM bible_texts bt')) {
+    return { rows: [] };
+  }
+
   // Pending-claim lookup for the S6 mark (#1094): no claim is queued here.
   if (normalized.includes('FROM chapter_claim_queue')) {
     return { rows: [] };
@@ -1300,7 +1306,9 @@ describe('recordingsRepository multi-take', () => {
       projectUnitId: 473,
     });
 
-    await expect(deleteRecordingTake('u473-new')).resolves.toBe(true);
+    await expect(deleteRecordingTake('u473-new')).resolves.toMatchObject({
+      applied: true,
+    });
 
     const rows = __getRecordingRows();
     // Promote the highest remaining take in unit 473 — not unit 12's higher
@@ -1311,7 +1319,9 @@ describe('recordingsRepository multi-take', () => {
   });
 
   it('reports false when the delete does not apply', async () => {
-    await expect(deleteRecordingTake('missing-row')).resolves.toBe(false);
+    await expect(deleteRecordingTake('missing-row')).resolves.toMatchObject({
+      applied: false,
+    });
   });
 
   it('attributes new takes to the active user', async () => {
@@ -1872,7 +1882,7 @@ describe('server take delete queue (#716)', () => {
     // Row is still pending (server_take_id null) but the server accepted it.
     await expect(
       deleteRecordingTake('q-receipt', { receiptServerTakeId: 77 }),
-    ).resolves.toBe(true);
+    ).resolves.toMatchObject({ applied: true });
 
     await expect(getPendingRecordingDeletions()).resolves.toEqual([
       {

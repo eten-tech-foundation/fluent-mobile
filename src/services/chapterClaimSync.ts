@@ -7,6 +7,7 @@ import {
 import {
   getChapterAssignmentById,
   getPendingChapterClaims,
+  isChapterClaimQueueEntryPending,
   getRejectedChapterClaims,
 } from '../db/queries';
 import { isApiError } from '../types/api/errors';
@@ -126,6 +127,10 @@ export async function syncPendingChapterClaims(
 
   for (const row of pending) {
     if (row.userId !== userId) {
+      continue;
+    }
+    // The snapshot above can be stale: the claim may have been undone since.
+    if (!(await isChapterClaimQueueEntryPending(row.id))) {
       continue;
     }
 

@@ -11,6 +11,7 @@ import type {
   RecordingSyncStatus,
 } from '../types/db/types';
 import { Transaction } from '@op-engineering/op-sqlite';
+import { undoUnsentChapterClaimInTransaction } from './repositories/chapterClaimsRepository';
 import {
   rangesOverlap,
   shouldClearSelectionForIncomingTake,
@@ -955,6 +956,10 @@ export async function clearRecordingDeletion(id: string): Promise<void> {
  * A take the server already holds (`server_take_id` set) is queued in
  * `recording_deletions` so the next sync deletes the server copy (#716).
  *
+ * When this was the account's last take in the chapter and its claim was
+ * never sent, the claim is undone in the same transaction (#1094):
+ * `claimUndone` tells the caller the chapter has no owner again.
+ *
  * No-ops (without error) if `id` doesn't exist or is owned by a different
  * user than the active account (#259). Unattributed rows
  * (`recorded_by_user_id = NULL`) are treated as unowned and may be deleted
@@ -963,10 +968,11 @@ export async function clearRecordingDeletion(id: string): Promise<void> {
 export async function deleteRecordingTake(
   id: string,
   options: { receiptServerTakeId?: number | null } = {},
-): Promise<boolean> {
+): Promise<{ applied: boolean; claimUndone: boolean }> {
   const db = getDatabase();
   const now = new Date().toISOString();
   let applied = false;
+  let claimUndone = false;
 
   await db.transaction(async (tx: Transaction) => {
     const existing = await tx.execute(
@@ -1062,6 +1068,15 @@ export async function deleteRecordingTake(
     await tx.execute(`DELETE FROM recordings WHERE id = ?`, [id]);
     applied = true;
 
+    if (row.recorded_by_user_id !== null) {
+      claimUndone = await undoClaimWithoutTakes(
+        tx,
+        bibleTextId,
+        normalizeProjectUnitId(row.project_unit_id),
+        row.recorded_by_user_id,
+      );
+    }
+
     if (!wasSelected) {
       return;
     }
@@ -1145,5 +1160,38 @@ export async function deleteRecordingTake(
     // state everywhere immediately (#530 A.1/A.2).
     emitRecordingDataChanged();
   }
-  return applied;
+  return { applied, claimUndone };
+}
+
+/**
+ * Resolves the chapter assignment of a deleted take (capture-time unit, or the
+ * unique-chapter fallback the upload uses) and undoes the account's unsent
+ * claim there if no take of the account is left (#1094). Lives here, not in
+ * `chapterClaimsRepository`, because the unit fallback is `uploadProjectUnitSql`.
+ */
+async function undoClaimWithoutTakes(
+  tx: Transaction,
+  bibleTextId: number,
+  projectUnitId: number | null,
+  userId: number,
+): Promise<boolean> {
+  const chapter = await tx.execute(
+    `SELECT ca.id AS id
+     FROM bible_texts bt
+     JOIN chapter_assignments ca
+       ON ca.bible_id = bt.bible_id
+      AND ca.book_id = bt.book_id
+      AND ca.chapter_number = bt.chapter_number
+      AND ca.project_unit_id = ${uploadProjectUnitSql('CAST(? AS INTEGER)')}
+     WHERE bt.id = ?`,
+    [projectUnitId, projectUnitId, projectUnitId, bibleTextId],
+  );
+  const chapterAssignmentId = (chapter.rows?.[0] as { id?: number } | undefined)
+    ?.id;
+  if (chapterAssignmentId === undefined) return false;
+  return undoUnsentChapterClaimInTransaction(
+    tx,
+    Number(chapterAssignmentId),
+    userId,
+  );
 }

@@ -407,4 +407,85 @@ describe('useVerseAudio chapter claim (#268 / #270)', () => {
       expect(mockClaimChapterOffline).not.toHaveBeenCalled();
     });
   });
+
+  describe('claim undone by deleting the last take (#1094)', () => {
+    const deleteTake = jest.fn();
+
+    beforeEach(() => {
+      mockGetConnectivitySnapshot.mockResolvedValue({
+        isOnline: false,
+        isWifi: false,
+        isCellular: false,
+        connectionType: 'none',
+      });
+    });
+
+    it('reloads the assignment and claims again on the next take in the same session', async () => {
+      deleteTake.mockResolvedValue({ claimUndone: true });
+      const onChapterClaimed = jest.fn();
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          persistTake,
+          loadTakes,
+          deleteTake,
+          onChapterClaimed,
+        }),
+      );
+
+      await stopAfterStart(result);
+      expect(mockClaimChapterOffline).toHaveBeenCalledTimes(1);
+      expect(onChapterClaimed).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await result.current.deleteTake('rec_1');
+      });
+      expect(onChapterClaimed).toHaveBeenCalledTimes(2);
+
+      await stopAfterStart(result);
+      expect(mockClaimChapterOffline).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the claim state when the delete did not undo the claim', async () => {
+      deleteTake.mockResolvedValue({ claimUndone: false });
+      const onChapterClaimed = jest.fn();
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          persistTake,
+          loadTakes,
+          deleteTake,
+          onChapterClaimed,
+        }),
+      );
+
+      await stopAfterStart(result);
+      await act(async () => {
+        await result.current.deleteTake('rec_1');
+      });
+      await stopAfterStart(result);
+
+      expect(onChapterClaimed).toHaveBeenCalledTimes(1);
+      expect(mockClaimChapterOffline).toHaveBeenCalledTimes(1);
+    });
+
+    it('tolerates an injected deleter that reports nothing', async () => {
+      deleteTake.mockResolvedValue(undefined);
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          persistTake,
+          loadTakes,
+          deleteTake,
+        }),
+      );
+
+      await stopAfterStart(result);
+      await act(async () => {
+        await result.current.deleteTake('rec_1');
+      });
+
+      expect(deleteTake).toHaveBeenCalledWith('rec_1');
+    });
+  });
 });
