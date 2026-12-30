@@ -1521,16 +1521,49 @@ export async function setRecordingSyncStatus(
   return (result.rowsAffected ?? 0) > 0;
 }
 
-export async function claimChapterAssignment(
+/**
+ * What POST /chapter-assignments/:id/claim answered, written to the local
+ * assignment: the owner and the stage, for the winner and the loser alike.
+ *
+ * The owner is skipped when it is not a real id, and a missing user gets a stub
+ * row first because `assigned_user_id` has a foreign key. The stage is
+ * normalised like `normalizeChapterStatus` (kept in services, so mirrored here)
+ * and follows the assignment pull: a queued stage advance keeps the local
+ * stage, so an advance made offline is not taken back to Draft. `has_conflict`
+ * is not touched here (see `setChapterAssignmentConflict`).
+ */
+export async function applyChapterClaimResponse(
   chapterAssignmentId: number,
-  userId: number,
+  response: { assignedUserId: number; status: string | null | undefined },
 ): Promise<void> {
   const db = getDatabase();
   const updatedAt = new Date().toISOString();
+  const ownerId =
+    Number.isFinite(response.assignedUserId) && response.assignedUserId > 0
+      ? response.assignedUserId
+      : null;
+  const status = response.status?.trim().toLowerCase() || null;
   await db.transaction(async (tx: Transaction) => {
+    const known = await tx.execute(
+      'SELECT 1 AS found FROM chapter_assignments WHERE id = ?',
+      [chapterAssignmentId],
+    );
+    if ((known.rows?.length ?? 0) === 0) {
+      return;
+    }
+    if (ownerId !== null) {
+      await ensureUserStubs(tx, [ownerId]);
+    }
     await tx.execute(
-      `UPDATE chapter_assignments SET assigned_user_id = ?, updated_at = ? WHERE id = ?`,
-      [userId, updatedAt, chapterAssignmentId],
+      `UPDATE chapter_assignments
+       SET assigned_user_id = COALESCE(?, assigned_user_id),
+           status = CASE
+             WHEN ? IS NULL OR ${STAGE_ADVANCE_PENDING} THEN status
+             ELSE ?
+           END,
+           updated_at = ?
+       WHERE id = ?`,
+      [ownerId, status, status, updatedAt, chapterAssignmentId],
     );
   });
 }

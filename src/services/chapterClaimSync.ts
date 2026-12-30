@@ -1,5 +1,5 @@
 import {
-  claimChapterAssignment,
+  applyChapterClaimResponse,
   markChapterClaimQueueEntryRejected,
   resolveChapterClaimQueueEntry,
   setChapterAssignmentConflict,
@@ -13,12 +13,20 @@ import { isApiError } from '../types/api/errors';
 import { logger } from '../utils/logger';
 import { FluentAPI } from './api';
 import { isAuthError } from './authError';
+import { normalizeChapterStatus } from './mapChapterAssignment';
 import type { NormalizedClaimChapterAssignmentResponse } from '../types/api/chapterClaim';
 
 const log = logger.create('ChapterClaimSync');
 
 function isFinitePositiveId(value: number): boolean {
   return Number.isFinite(value) && value > 0;
+}
+
+/** The stages a claim can still race for. Anything else is past Draft (S6). */
+const CLAIMABLE_STATUSES = new Set(['not_started', 'draft']);
+
+function isPastDraft(status: string | null | undefined): boolean {
+  return !CLAIMABLE_STATUSES.has(normalizeChapterStatus(status));
 }
 
 /** Body message of the 403 fluent-api's claim policy sends for a denied claim. */
@@ -46,9 +54,10 @@ export function isClaimHeldByOtherError(error: unknown): boolean {
 }
 
 /**
- * Pushes a chapter claim to the server (#268). On a winning claim, updates
- * local `assigned_user_id` for the active user. Race losers persist
- * `has_conflict` locally (#271 / #470).
+ * Pushes a chapter claim to the server (#268). The owner and the stage the
+ * server answers are stored for the winner and the loser alike. Race losers
+ * also persist `has_conflict` locally (#271 / #470); a claim on a chapter that
+ * is already past Draft (S6) stores them without flagging a conflict.
  *
  * `token` must be the session of `userId` — the server assigns the chapter to
  * the bearer, not to the queued user id (#886). Omit only when `userId` is the
@@ -64,13 +73,25 @@ export async function syncChapterClaim(
     userId,
     token,
   );
+  const stored = {
+    assignedUserId: response.assignedUserId,
+    status: response.status,
+  };
   if (response.hasClaimConflict) {
+    // The flag goes first so a failed owner/stage write cannot lose it. The
+    // offline claim wrote this account as owner; the server's owner wins.
     await setChapterAssignmentConflict(chapterAssignmentId, true);
+    await applyChapterClaimResponse(chapterAssignmentId, stored);
   } else if (response.assignedUserId === userId) {
-    await claimChapterAssignment(chapterAssignmentId, userId);
+    await applyChapterClaimResponse(chapterAssignmentId, stored);
   } else if (isFinitePositiveId(response.assignedUserId)) {
     // Definitive loss: another assignee without relying on the optional flag.
-    await setChapterAssignmentConflict(chapterAssignmentId, true);
+    // A chapter already past Draft is not a race (S6, #1094 item 4): the API
+    // answers 200 and flags nothing, so the app must not invent a conflict.
+    if (!isPastDraft(response.status)) {
+      await setChapterAssignmentConflict(chapterAssignmentId, true);
+    }
+    await applyChapterClaimResponse(chapterAssignmentId, stored);
   }
   return response;
 }
@@ -207,6 +228,8 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
       await resolveChapterClaimQueueEntry(row.id);
       continue;
     }
+    // A 404/403 is the API refusing the claim, not the S6 answer (that is a 200
+    // with the stage and owner, handled in `syncChapterClaim`), so it stays flagged.
     await setChapterAssignmentConflict(row.chapterAssignmentId, true);
     await resolveChapterClaimQueueEntry(row.id);
     conflicts += 1;
@@ -247,7 +270,10 @@ export async function reconcilePendingClaimsAfterAssignmentPull(
       continue;
     }
 
-    await setChapterAssignmentConflict(row.chapterAssignmentId, true);
+    // Same S6 rule as the claim response: past Draft there is no race to flag.
+    if (!isPastDraft(assignment?.status)) {
+      await setChapterAssignmentConflict(row.chapterAssignmentId, true);
+    }
     await resolveChapterClaimQueueEntry(row.id);
     conflicts += 1;
     log.info('Pending claim conflicted after assignment pull', {

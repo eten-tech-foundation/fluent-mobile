@@ -1,4 +1,4 @@
-const mockClaimChapterAssignment = jest.fn();
+const mockApplyChapterClaimResponse = jest.fn();
 const mockSetChapterAssignmentConflict = jest.fn();
 const mockResolveChapterClaimQueueEntry = jest.fn();
 const mockMarkChapterClaimQueueEntryRejected = jest.fn();
@@ -14,8 +14,8 @@ jest.mock('./api', () => ({
 }));
 
 jest.mock('../db/repository', () => ({
-  claimChapterAssignment: (...args: unknown[]) =>
-    mockClaimChapterAssignment(...args),
+  applyChapterClaimResponse: (...args: unknown[]) =>
+    mockApplyChapterClaimResponse(...args),
   setChapterAssignmentConflict: (...args: unknown[]) =>
     mockSetChapterAssignmentConflict(...args),
   resolveChapterClaimQueueEntry: (...args: unknown[]) =>
@@ -53,14 +53,17 @@ describe('syncChapterClaim', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockFluentClaim.mockResolvedValue(winningResponse);
-    mockClaimChapterAssignment.mockResolvedValue(undefined);
+    mockApplyChapterClaimResponse.mockResolvedValue(undefined);
     mockSetChapterAssignmentConflict.mockResolvedValue(undefined);
   });
 
-  it('calls API and writes local assignment on a winning claim', async () => {
+  it('calls API and stores the owner and stage on a winning claim', async () => {
     await expect(syncChapterClaim(3, 9)).resolves.toEqual(winningResponse);
     expect(mockFluentClaim).toHaveBeenCalledWith(3, 9, undefined);
-    expect(mockClaimChapterAssignment).toHaveBeenCalledWith(3, 9);
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+      assignedUserId: 9,
+      status: 'draft',
+    });
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
   });
 
@@ -69,7 +72,7 @@ describe('syncChapterClaim', () => {
     expect(mockFluentClaim).toHaveBeenCalledWith(3, 9, 'owner-9-token');
   });
 
-  it('persists has_conflict locally when the API reports a claim conflict', async () => {
+  it('stores the owner and stage and persists has_conflict when the API reports a claim conflict', async () => {
     mockFluentClaim.mockResolvedValue({
       ...winningResponse,
       assignedUserId: 99,
@@ -81,11 +84,15 @@ describe('syncChapterClaim', () => {
       assignedUserId: 99,
       hasClaimConflict: true,
     });
-    expect(mockClaimChapterAssignment).not.toHaveBeenCalled();
+    // The loser's phone wrote itself as owner offline: the server's owner wins.
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+      assignedUserId: 99,
+      status: 'draft',
+    });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(3, true);
   });
 
-  it('persists has_conflict when another finite assignee wins without the flag', async () => {
+  it('stores the owner and stage and persists has_conflict when another finite assignee wins in Draft without the flag', async () => {
     mockFluentClaim.mockResolvedValue({
       ...winningResponse,
       assignedUserId: 99,
@@ -97,8 +104,60 @@ describe('syncChapterClaim', () => {
       assignedUserId: 99,
       hasClaimConflict: false,
     });
-    expect(mockClaimChapterAssignment).not.toHaveBeenCalled();
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+      assignedUserId: 99,
+      status: 'draft',
+    });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(3, true);
+  });
+
+  it.each([
+    ['not_started', true],
+    ['draft', true],
+    ['Draft ', true],
+    ['', true],
+    ['peer_check', false],
+    ['community_review', false],
+    ['complete', false],
+  ])(
+    'another assignee wins with the stage %p: has_conflict is set = %p',
+    async (status, flagsConflict) => {
+      mockFluentClaim.mockResolvedValue({
+        ...winningResponse,
+        assignedUserId: 99,
+        status,
+        hasClaimConflict: false,
+      });
+
+      await syncChapterClaim(3, 9);
+
+      expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+        assignedUserId: 99,
+        status,
+      });
+      if (flagsConflict) {
+        expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(3, true);
+      } else {
+        expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('S6: stores the owner and stage of a chapter past Draft without flagging a conflict', async () => {
+    mockFluentClaim.mockResolvedValue({
+      ...winningResponse,
+      assignedUserId: 99,
+      status: 'peer_check',
+      hasClaimConflict: false,
+    });
+
+    await syncChapterClaim(3, 9);
+
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(3, {
+      assignedUserId: 99,
+      status: 'peer_check',
+    });
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
   });
 });
 
@@ -302,9 +361,41 @@ describe('syncPendingChapterClaims', () => {
       conflicts: 1,
       failed: 0,
     });
-    expect(mockClaimChapterAssignment).not.toHaveBeenCalled();
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(16, {
+      assignedUserId: 42,
+      status: 'draft',
+    });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(16, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(7);
+  });
+
+  it('S6: resolves the queue row and stores the stage and owner of a chapter past Draft without a conflict', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 12,
+        chapterAssignmentId: 21,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockFluentClaim.mockResolvedValue({
+      chapterAssignmentId: 21,
+      assignedUserId: 42,
+      status: 'peer_check',
+      hasClaimConflict: false,
+    });
+
+    await expect(syncPendingChapterClaims(9)).resolves.toEqual({
+      synced: 0,
+      conflicts: 1,
+      failed: 0,
+    });
+    expect(mockApplyChapterClaimResponse).toHaveBeenCalledWith(21, {
+      assignedUserId: 42,
+      status: 'peer_check',
+    });
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(12);
   });
 
   it('leaves the queue row pending on malformed non-finite assignee', async () => {
@@ -328,7 +419,7 @@ describe('syncPendingChapterClaims', () => {
       conflicts: 0,
       failed: 1,
     });
-    expect(mockClaimChapterAssignment).not.toHaveBeenCalled();
+    expect(mockApplyChapterClaimResponse).not.toHaveBeenCalled();
     expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
     expect(mockResolveChapterClaimQueueEntry).not.toHaveBeenCalled();
   });
@@ -506,6 +597,49 @@ describe('reconcilePendingClaimsAfterAssignmentPull', () => {
     ).resolves.toEqual({ conflicts: 1 });
     expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(47, true);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(36);
+  });
+
+  it('S6: resolves a still-pending claim whose chapter moved past Draft without flagging a conflict', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 50,
+        chapterAssignmentId: 60,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockGetChapterAssignmentById.mockResolvedValue({
+      id: 60,
+      assignedUserId: 42,
+      status: 'peer_check',
+    });
+
+    await expect(
+      reconcilePendingClaimsAfterAssignmentPull(9, []),
+    ).resolves.toEqual({ conflicts: 1 });
+    expect(mockSetChapterAssignmentConflict).not.toHaveBeenCalled();
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(50);
+  });
+
+  it('flags a still-pending claim whose chapter is still in Draft with another assignee', async () => {
+    mockGetPendingChapterClaims.mockResolvedValue([
+      {
+        id: 51,
+        chapterAssignmentId: 61,
+        userId: 9,
+        claimedAt: '2026-08-28T00:00:00.000Z',
+      },
+    ]);
+    mockGetChapterAssignmentById.mockResolvedValue({
+      id: 61,
+      assignedUserId: 42,
+      status: 'draft',
+    });
+
+    await reconcilePendingClaimsAfterAssignmentPull(9, []);
+
+    expect(mockSetChapterAssignmentConflict).toHaveBeenCalledWith(61, true);
+    expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(51);
   });
 
   it('leaves a rejected row for the next pass when the assignment read fails', async () => {
