@@ -468,6 +468,9 @@ async function reconcileFromUploadReceipt(
         receipt.serverTakeId,
         receipt.uploadIntentVersion,
         receipt.acceptedScope,
+        // The take that was accepted as an S6 alternate still gets its notice
+        // when only the local marker was lost.
+        ...(recording.holdPrimary ? [{ alternateNotice: true }] : []),
       );
     }
   } catch (error) {
@@ -748,6 +751,11 @@ async function uploadOneRecording(
       blobKey,
       acceptedAt: new Date().toISOString(),
     });
+    // An S6 take is stored as an alternate: tell the person who recorded it.
+    // Takes that upload normally carry no notice, and no extra argument.
+    const alternateNoticeArgs = recording.holdPrimary
+      ? [{ alternateNotice: true }]
+      : [];
     const applied = await markRecordingUploaded(
       recording.id,
       blobKey,
@@ -755,6 +763,7 @@ async function uploadOneRecording(
       serverTakeId,
       intentVersion,
       recording,
+      ...alternateNoticeArgs,
     );
     if (applied !== false) {
       clearUploadReceipt(recording.id);

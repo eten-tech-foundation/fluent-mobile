@@ -1741,9 +1741,15 @@ export async function markRecordingUploaded(
   serverTakeId: number | null = null,
   expectedIntentVersion?: number,
   acceptedScope?: DBTypes.AcceptedRecordingScope,
+  options?: { alternateNotice?: boolean },
 ): Promise<boolean> {
   const db = getDatabase();
   const updatedAt = new Date().toISOString();
+  // A take the server stored as an alternate (S6): remember to tell the person
+  // who recorded it. Written with the upload so it cannot be missed.
+  const alternateNoticeSql = options?.alternateNotice
+    ? ', alternate_notice = 1'
+    : '';
   const result = await db.execute(
     `UPDATE recordings
      SET sync_status = 'uploaded',
@@ -1751,7 +1757,7 @@ export async function markRecordingUploaded(
          version_token = ?,
          server_take_id = COALESCE(?, server_take_id),
          upload_error = NULL,
-         updated_at = ?
+         updated_at = ?${alternateNoticeSql}
      WHERE id = ?${
        expectedIntentVersion === undefined
          ? ''

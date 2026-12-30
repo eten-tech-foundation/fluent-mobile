@@ -23,7 +23,7 @@ export type Migration = {
   up: (db: SqlExecutor) => Promise<void>;
 };
 
-export const CURRENT_SCHEMA_VERSION = 27;
+export const CURRENT_SCHEMA_VERSION = 28;
 
 export async function getUserVersion(db: SqlExecutor): Promise<number> {
   const result = await db.execute('PRAGMA user_version');
@@ -795,6 +795,16 @@ export const migrations: Migration[] = [
         'claim_conflict_user_id',
         'INTEGER',
       );
+    },
+  },
+  {
+    version: 28,
+    name: 'recording_alternate_notice',
+    // NULL = no notice. 1 = the take was stored on the server as an alternate
+    // (S6) and the person who recorded it has not been told yet; 0 = told.
+    // Outside the upload-intent trigger: it is not selection or canonical intent.
+    up: async db => {
+      await addColumnIfMissing(db, 'recordings', 'alternate_notice', 'INTEGER');
     },
   },
 ];
