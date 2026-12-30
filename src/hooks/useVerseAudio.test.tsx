@@ -604,6 +604,7 @@ describe('useVerseAudio', () => {
     expect(mockRecordingStop).toHaveBeenCalled();
     expect(persistTake).toHaveBeenCalledWith({
       id: expect.stringMatching(/^rec_/),
+      recordedWithPendingClaim: false,
       bibleTextId: 42,
       viewBibleTextId: 42,
       projectUnitId: null,
@@ -2792,6 +2793,7 @@ describe('useVerseAudio', () => {
 
     expect(persistTake).toHaveBeenCalledWith({
       id: expect.stringMatching(/^rec_/),
+      recordedWithPendingClaim: false,
       bibleTextId: 103,
       viewBibleTextId: 105,
       projectUnitId: null,

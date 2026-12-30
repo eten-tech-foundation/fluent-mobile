@@ -101,6 +101,11 @@ export type PersistTakeArgs = CapturePersistSnapshot & {
   tempUri: string;
   tempUris?: string[];
   durationMs: number;
+  /**
+   * A chapter claim goes out with this take (#1094, S6). Written with the
+   * insert, so a crash cannot leave the take looking like it had the turn.
+   */
+  recordedWithPendingClaim?: boolean;
 };
 
 export type VerseAudioPersistDeps = {
@@ -229,6 +234,7 @@ export async function defaultPersistTake(
     startVerse: args.startVerse,
     endChapter: args.endChapter,
     endVerse: args.endVerse,
+    recordedWithPendingClaim: args.recordedWithPendingClaim,
   });
   await deleteTakeIntermediates(tempUris, finalDest, [scratchAac, scratchM4a]);
   return { id, localFilePath: finalDest };
@@ -1203,9 +1209,20 @@ export function useVerseAudio({
       };
       inFlightSaveTakeIds.add(takeId);
       writeSaveMarker('saving');
+      // The claim below goes out with this take. Tie the take to it at insert
+      // time, so a chapter that already left Draft cannot take the primary
+      // with it (#1094, S6). Same condition as the claim block.
+      const recordedWithPendingClaim =
+        userId !== null &&
+        chapterAssignmentId !== null &&
+        chapterClaim !== null &&
+        // eslint-disable-next-line eqeqeq -- nullish check covers undefined + null
+        chapterClaim.assignedUserId == null &&
+        !chapterAssignedRef.current;
       const persistMeta = {
         ...snapshot,
         id: takeId,
+        recordedWithPendingClaim,
         tempUri: uri,
         tempUris,
         durationMs: totalDurationMs,

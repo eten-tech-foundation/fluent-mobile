@@ -150,6 +150,7 @@ export const createTableQueries: string[] = [
       end_verse             INTEGER NOT NULL DEFAULT 0,
       sync_status           TEXT NOT NULL DEFAULT 'pending',
       upload_intent_version INTEGER NOT NULL DEFAULT 0,
+      recorded_with_pending_claim INTEGER,
       version_token         INTEGER,
       server_take_id        INTEGER,
       upload_error          TEXT,

@@ -182,6 +182,18 @@ describe('useVerseAudio chapter claim (#268 / #270)', () => {
       await waitFor(() => expect(result.current.state).toBe('recorded'));
     });
 
+    it('saves the take tied to the claim that goes out with it (#1094)', async () => {
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...verseAudioArgs(), persistTake, loadTakes }),
+      );
+
+      await stopAfterStart(result);
+
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedWithPendingClaim: true }),
+      );
+    });
+
     it('does not claim when userId is null, even offline', async () => {
       const { result } = await renderHook(() =>
         useVerseAudio({
@@ -275,6 +287,39 @@ describe('useVerseAudio chapter claim (#268 / #270)', () => {
       });
 
       expect(mockNotifyPendingUploads).toHaveBeenCalledTimes(1);
+    });
+
+    it('saves the take tied to the claim before the online claim goes out (#1094)', async () => {
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...verseAudioArgs(), persistTake, loadTakes }),
+      );
+
+      await stopAfterStart(result);
+
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedWithPendingClaim: true }),
+      );
+      expect(persistTake.mock.invocationCallOrder[0]).toBeLessThan(
+        mockSyncChapterClaim.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not tie the take to a claim when the chapter is already assigned (#1094)', async () => {
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs({
+            chapterClaim: { ...chapterClaim, assignedUserId: 99 },
+          }),
+          persistTake,
+          loadTakes,
+        }),
+      );
+
+      await stopAfterStart(result);
+
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedWithPendingClaim: false }),
+      );
     });
 
     it('syncs claim when the chapter is unassigned and online', async () => {

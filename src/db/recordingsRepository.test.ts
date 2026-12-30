@@ -263,6 +263,11 @@ async function mockExecute(
     return { rows: [{ max_take: max || null }] };
   }
 
+  // Pending-claim lookup for the S6 mark (#1094): no claim is queued here.
+  if (normalized.includes('FROM chapter_claim_queue')) {
+    return { rows: [] };
+  }
+
   if (normalized.startsWith('INSERT INTO recordings')) {
     const [
       id,

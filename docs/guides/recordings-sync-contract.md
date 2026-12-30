@@ -43,7 +43,7 @@ JSON matching `verseAudioResponseSchema`: `id`, `projectUnitId`, `bibleTextId`, 
 
 ### Every take uploads; per-take delete (#716 / fluent-api#465)
 
-- Every take (verse and pericope) uploads, not only the selected one. Canonical and selected takes send `activate=true`; other takes send `activate=false`, which stores the take without changing the server's active take, `versionToken`, or conflict status. A selected take is still deferred while its verse has a canonical take (#701).
+- Every take (verse and pericope) uploads, not only the selected one. Canonical and selected takes send `activate=true`; other takes send `activate=false`, which stores the take without changing the server's active take, `versionToken`, or conflict status. A selected take is still deferred while its verse has a canonical take (#701). A take with `holdPrimary` always sends `activate=false`, so it cannot replace the primary: the chapter has left Draft under another owner, and the take was recorded with a pending claim or before `recorded_with_pending_claim` existed (#1094).
 - The response `takeId` is stored as `recordings.server_take_id`. Without `takeId` (API not yet on #465), only an activated upload can fall back to `activeTakeId`.
 - Deleting a take that has a `server_take_id` queues a row in `recording_deletions`. The next upload pass sends `DELETE /verse-audio/{projectUnitId}/{bibleTextId}/takes/{takeId}` with the owner's token before uploading, treats `404` as done, and raises the unit's local `versionToken` from the response (the server promotes another take when the active one is deleted). Those rows are part of the pending-upload chapter list and badge count, so a chapter with no remaining recording still starts the worker.
 - Takes uploaded before #716 have no `server_take_id`; deleting them locally does not delete the server copy.
@@ -105,6 +105,7 @@ An activating `PUT` is not idempotent across a lost response, and the API has no
 | Column | `recordings.recorded_by_user_id` (nullable FK → `users(id)`, migration v5) |
 | Capture | `addRecordingTake` sets the column from `getActiveUserId()` |
 | Latest / takes | Scoped per `(bible_text_id, recorded_by_user_id)` so shared devices keep separate take stacks |
+| Claim mark | `recordings.recorded_with_pending_claim` (nullable, migration v26): `1` = recorded with a pending chapter claim, `0` = no pending claim, `NULL` = unknown (taken before v26). `addRecordingTake` writes `1` when the hook says a claim goes out with the take (`recordedWithPendingClaim`, the first take and online claims) or a claim is still queued for the chapter; otherwise `0`. It is not part of upload intent. `getPendingRecordings` turns it into `holdPrimary` (#1094) |
 | Aggregates | Project / My Work joins filter `r.recorded_by_user_id = ?` for the active user |
 | Upload | `recordingSync` prefers `getCredentials(recordedByUserId)` for each pending row; falls back to the pass token when owner credentials are missing or the row is unattributed (pre-v5) |
 

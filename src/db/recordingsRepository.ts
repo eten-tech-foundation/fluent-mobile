@@ -187,6 +187,11 @@ export type AddRecordingTakeInput = {
   startVerse?: number;
   endChapter?: number;
   endVerse?: number;
+  /**
+   * A chapter claim goes out with this take, but its queue row may not exist
+   * yet (the first take, or an online claim) (#1094, S6).
+   */
+  recordedWithPendingClaim?: boolean;
 };
 
 function rangeFromInput(input: AddRecordingTakeInput): RecordingVerseRange {
@@ -319,6 +324,38 @@ async function clearOverlappingSelectedTakes(
 }
 
 /**
+ * True when the account has a claim on this take's chapter that has not
+ * uploaded yet. The take is then tied to that claim (#1094, S6): if the
+ * server answers that the chapter left Draft under someone else, the take
+ * must not replace the primary. With no capture-time unit the chapter cannot
+ * be pinned down, so it counts as no claim.
+ */
+async function hasPendingClaimOnTakeChapter(
+  tx: Transaction,
+  bibleTextId: number,
+  projectUnitId: number | null,
+  recordedByUserId: number | null,
+): Promise<boolean> {
+  if (recordedByUserId === null || projectUnitId === null || projectUnitId <= 0)
+    return false;
+  const result = await tx.execute(
+    `SELECT 1 AS found
+     FROM chapter_claim_queue q
+     JOIN chapter_assignments ca ON ca.id = q.chapter_assignment_id
+     JOIN bible_texts bt ON bt.id = ?
+     WHERE q.user_id = ?
+       AND q.sync_status = 'pending'
+       AND ca.project_unit_id = ?
+       AND ca.bible_id = bt.bible_id
+       AND ca.book_id = bt.book_id
+       AND ca.chapter_number = bt.chapter_number
+     LIMIT 1`,
+    [bibleTextId, recordedByUserId, projectUnitId],
+  );
+  return (result.rows?.length ?? 0) > 0;
+}
+
+/**
  * Insert a new take for a verse: clear prior `is_selected` for this user **in
  * the same project unit** (#613; `NULL` unit matches only `NULL`), bump
  * per-user `take_number`, insert with `is_selected = 1` in one transaction.
@@ -373,14 +410,22 @@ export async function addRecordingTake(
       );
     }
     const takeNumber = maxTake + 1;
+    const recordedWithPendingClaim =
+      input.recordedWithPendingClaim === true ||
+      (await hasPendingClaimOnTakeChapter(
+        tx,
+        input.bibleTextId,
+        projectUnitId,
+        recordedByUserId,
+      ));
 
     await tx.execute(
       `INSERT INTO recordings (
          id, bible_text_id, recorded_by_user_id, project_unit_id, local_file_path,
          duration_ms, file_size_bytes, take_number, is_selected, sync_status,
          created_at, updated_at, granularity, start_chapter, start_verse,
-         end_chapter, end_verse
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         end_chapter, end_verse, recorded_with_pending_claim
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.bibleTextId,
@@ -398,6 +443,7 @@ export async function addRecordingTake(
         range.startVerse,
         range.endChapter,
         range.endVerse,
+        recordedWithPendingClaim ? 1 : 0,
       ],
     );
   });

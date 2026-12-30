@@ -1367,9 +1367,35 @@ export async function userHasLocalChapterAssignments(
 }
 
 /**
+ * SQL boolean (1/0) for `PendingRecording.holdPrimary` (#1094, S6): the
+ * chapter has left Draft under another owner, and the take was recorded with a
+ * pending claim (mark 1) or before the mark existed (NULL, unknown: when in
+ * doubt it must not replace the primary). A take recorded without a pending
+ * claim (mark 0) had the turn, e.g. a peer checker, and follows the normal
+ * rule. "S6" is the scenario where a claim loser's take arrives after the
+ * chapter moved on (#1094). Needs `r` (recordings) and `bt` (bible_texts) in
+ * scope; `hca` must be unused elsewhere in the query.
+ */
+function holdPrimarySql(projectUnitExpr: string): string {
+  return `CASE WHEN IFNULL(r.recorded_with_pending_claim, 1) = 1
+      AND EXISTS (
+        SELECT 1 FROM chapter_assignments hca
+        WHERE hca.project_unit_id = ${projectUnitExpr}
+          AND hca.bible_id = bt.bible_id
+          AND hca.book_id = bt.book_id
+          AND hca.chapter_number = bt.chapter_number
+          AND hca.assigned_user_id IS NOT NULL
+          AND hca.assigned_user_id != r.recorded_by_user_id
+          AND LOWER(TRIM(IFNULL(hca.status, ''))) NOT IN ('', 'not_started', 'draft')
+      )
+    THEN 1 ELSE 0 END`;
+}
+
+/**
  * Every take not yet uploaded (not uploaded/conflicted), selected or not
  * (#716). Canonical and selected takes upload with `activate=true`; other
  * takes upload with `activate=false` so the server's active take is unchanged.
+ * A `holdPrimary` take (#1094) also uploads with `activate=false`.
  *
  * Pericope takes (#584) upload via PUT /verse-audio/{projectUnitId}/range
  * (fluent-api#377); verse takes keep the single-bibleTextId path.
@@ -1416,7 +1442,10 @@ export async function getPendingRecordings(chapter?: {
        r.upload_error AS upload_error,
        bt.book_id AS book_id,
        bt.chapter_number AS chapter_number,
-       ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id
+       ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id,
+       ${holdPrimarySql(
+         uploadProjectUnitSql('r.project_unit_id'),
+       )} AS hold_primary
      FROM recordings r
      JOIN bible_texts bt ON bt.id = r.bible_text_id
      WHERE NOT (
@@ -1488,6 +1517,7 @@ export async function getPendingRecordings(chapter?: {
       isCanonical: Number(row.is_canonical) === 1,
       isSelected: Number(row.is_selected) === 1,
       uploadIntentVersion: Number(row.upload_intent_version ?? 0),
+      holdPrimary: Number(row.hold_primary) === 1,
       uploadError:
         row.upload_error === null || row.upload_error === undefined
           ? null

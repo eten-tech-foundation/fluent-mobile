@@ -308,9 +308,11 @@ function createPassOwnerTokens() {
 
 /**
  * Canonical and selected takes become the server's active take; other takes
- * upload as stored-only alternates (#716).
+ * upload as stored-only alternates (#716). A take that may not have had the
+ * turn (S6, #1094) never activates: it arrives as an alternate.
  */
 function shouldActivateTake(recording: PendingRecording): boolean {
+  if (recording.holdPrimary) return false;
   return recording.isCanonical || recording.isSelected;
 }
 

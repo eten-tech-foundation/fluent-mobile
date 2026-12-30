@@ -710,6 +710,28 @@ describe('recordingSync', () => {
     ).toEqual([true, true, false]);
   });
 
+  it('sends a take that holds the primary (S6) with activate=false and counts it uploaded (#1094)', async () => {
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({ id: 'sel', isSelected: true, holdPrimary: true }),
+      pendingRecording({
+        id: 'canon',
+        isSelected: false,
+        isCanonical: true,
+        holdPrimary: true,
+      }),
+      pendingRecording({ id: 'free', isSelected: true, holdPrimary: false }),
+    ]);
+
+    const result = await syncPendingRecordings('tok-1', { delay });
+
+    expect(
+      mockUploadVerseAudio.mock.calls.map(
+        ([params]) => (params as { activate?: boolean }).activate,
+      ),
+    ).toEqual([false, false, true]);
+    expect(result).toMatchObject({ uploaded: 3, failed: 0 });
+  });
+
   it('uses takeId for a stored-only take and ignores the unit conflict status (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({ id: 'alt', isSelected: false }),

@@ -463,6 +463,13 @@ export interface PendingRecording {
   /** Incremented atomically when selection/canonical intent changes. */
   uploadIntentVersion?: number;
   /**
+   * The chapter has left Draft under another owner and this take may not have
+   * had the turn (it was recorded with a pending claim, or before the mark
+   * existed). It uploads with `activate=false` so it cannot replace the
+   * primary (#1094, S6).
+   */
+  holdPrimary?: boolean;
+  /**
    * Last upload error. On a pending take it is only ever the released-from-hold
    * marker (#855), which lets a still-denied upload return to `held`.
    */
