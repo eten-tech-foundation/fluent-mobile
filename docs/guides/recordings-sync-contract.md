@@ -26,7 +26,7 @@ If R2 credentials are unset or the audio bucket probe failed at API boot, verse-
 | --- | --- | --- |
 | Method / path | `PUT /verse-audio/{projectUnitId}/{bibleTextId}` | `PUT /verse-audio/{projectUnitId}/range` ([fluent-api#377](https://github.com/eten-tech-foundation/fluent-api/issues/377) / mobile [#584](https://github.com/eten-tech-foundation/fluent-mobile/issues/584)) |
 | Content-Type | `multipart/form-data` (omit manual `Content-Type`; runtime sets boundary) | same |
-| Auth | Bearer session + server `CONTENT_UPDATE` / chapter-assignment edit gate | same |
+| Auth | Bearer session + header `x-client-type: mobileV2` (the API reads a Bearer upload without it as an older build and keeps the old edit-only gate, [fluent-api#552](https://github.com/eten-tech-foundation/fluent-api/issues/552)); server `CONTENT_UPDATE` / chapter-assignment gate | same |
 | Body | `file` (required), `durationSeconds` / `baseVersionToken` (optional) | same + `granularity=pericope`, `bibleTextId`, `startChapter`, `startVerse`, `endChapter`, `endVerse` |
 | IDs | Path carries `projectUnitId` + `bibleTextId`. **`bibleTextId` must be the Fluent API `bible_texts.id`** (same as bulk-texts `verses[].id`). Local SQLite `bible_texts.id` is that server id (#469), not an autoincrement surrogate. | Path carries `projectUnitId` only; `bibleTextId` + range in multipart |
 | Client | `FluentAPI.uploadVerseAudio()` → `src/services/api.ts` (`verseAudioUploadPath` / `verseAudioRangeUploadPath`) | same |

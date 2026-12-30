@@ -134,7 +134,7 @@ describe('FluentAPI auth', () => {
       false,
     ]);
     expect(calls[0][1].headers).toMatchObject({
-      'x-client-type': 'mobile',
+      'x-client-type': 'mobileV2',
       'User-Agent': 'fluent-mobile',
       Origin: 'http://localhost:9999',
     });
@@ -144,7 +144,11 @@ describe('FluentAPI auth', () => {
     });
     expect(calls[2][1].headers).toMatchObject({
       Authorization: 'Bearer header-token',
-      'x-client-type': 'mobile',
+      'x-client-type': 'mobileV2',
+      'User-Agent': 'fluent-mobile',
+    });
+    expect(calls[3][1].headers).toMatchObject({
+      'x-client-type': 'mobileV2',
       'User-Agent': 'fluent-mobile',
     });
   });
