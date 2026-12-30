@@ -6666,6 +6666,534 @@ describe('DownloadQueueWorker', () => {
           expect(worker.getState()).toBe('idle');
         });
 
+        describe('start() during cancel()', () => {
+          /** Item-1's clean retry, stopped inside its held SQLite reset. */
+          const holdCleanReset = async () => {
+            const resetStarted = createDeferred<void>();
+            const finishReset = createDeferred<boolean>();
+            mockClearDownloadItemResumeState
+              .mockRejectedValueOnce(new Error('db locked'))
+              .mockImplementationOnce(() => {
+                resetStarted.resolve();
+                return finishReset.promise;
+              });
+            spyRejectedThenCleanDownload();
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const item = makeItem({
+              kind: 'audio',
+              localFilePath: dest,
+              userId: 7,
+            });
+            const run = worker.start([item]);
+            await resetStarted.promise;
+            return {
+              worker,
+              item,
+              run,
+              releaseReset: () => finishReset.resolve(true),
+            };
+          };
+
+          it('persists cancelled for the original item before a racing start() of it proceeds', async () => {
+            const { worker, item, run, releaseReset } = await holdCleanReset();
+            const events: string[] = [];
+            mockMarkDownloadItemCancelled.mockImplementation(async () => {
+              events.push('cancelled');
+            });
+
+            const cancelling = worker.cancel();
+            const racing = worker.start([item], () => {
+              events.push('admitted');
+            });
+            try {
+              // Give the racing start a full turn while the reset is held.
+              await flushMicrotasks();
+              releaseReset();
+
+              await expect(cancelling).resolves.toBe(true);
+              expect(mockMarkDownloadItemCancelled.mock.calls).toEqual([
+                ['item-1'],
+              ]);
+            } finally {
+              releaseReset();
+              await Promise.allSettled([cancelling, racing, run]);
+            }
+
+            expect(events).toEqual(['cancelled', 'admitted']);
+            expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+              'item-1',
+              dest,
+              10,
+            );
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('releases a waiting start() when the cancelled write rejects', async () => {
+            const { worker, item, run, releaseReset } = await holdCleanReset();
+            mockMarkDownloadItemCancelled.mockRejectedValueOnce(
+              new Error('db locked'),
+            );
+            const onAdmitted = jest.fn();
+
+            const cancelling = worker.cancel();
+            const racing = worker.start([item], onAdmitted);
+            try {
+              releaseReset();
+              await expect(cancelling).rejects.toThrow('db locked');
+            } finally {
+              releaseReset();
+              await Promise.allSettled([cancelling, racing, run]);
+            }
+
+            expect(onAdmitted).toHaveBeenCalledTimes(1);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('joins an overlapping cancel(), which also revokes the waiting start()', async () => {
+            const { worker, item, run, releaseReset } = await holdCleanReset();
+            const onAdmitted = jest.fn();
+
+            const first = worker.cancel();
+            const racing = worker.start([item], onAdmitted);
+            const second = worker.cancel();
+            try {
+              releaseReset();
+              await expect(first).resolves.toBe(true);
+              await expect(second).resolves.toBe(true);
+            } finally {
+              releaseReset();
+              await Promise.allSettled([first, second, racing, run]);
+            }
+
+            expect(onAdmitted).not.toHaveBeenCalled();
+            expect(mockMarkDownloadItemCancelled.mock.calls).toEqual([
+              ['item-1'],
+            ]);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('runs every enqueueAdditional() batch requested during the cancel', async () => {
+            const { worker, run, releaseReset } = await holdCleanReset();
+            const draft = (id: string) =>
+              makeItem({
+                id,
+                kind: 'text',
+                serializedContent: '{"ok":true}',
+                userId: 7,
+              });
+
+            const cancelling = worker.cancel();
+            try {
+              worker.enqueueAdditional([draft('draft-1')]);
+              worker.enqueueAdditional([draft('draft-2')]);
+              await flushMicrotasks();
+              expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+            } finally {
+              releaseReset();
+              await Promise.allSettled([cancelling, run]);
+            }
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(
+              mockMarkDownloadItemCompleted.mock.calls.map(([id]) => id),
+            ).toEqual(['draft-1', 'draft-2']);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('runs beforeRelease callbacks, joined ones included, before a waiting start()', async () => {
+            const { worker, item, run, releaseReset } = await holdCleanReset();
+            const events: string[] = [];
+            const callbackStarted = createDeferred<void>();
+            const finishCallback = createDeferred<void>();
+
+            const first = worker.cancel(async () => {
+              callbackStarted.resolve();
+              await finishCallback.promise;
+              events.push('first');
+            });
+            const second = worker.cancel(async () => {
+              events.push('second');
+            });
+            const racing = worker.start([item], () => {
+              events.push('admitted');
+            });
+            try {
+              releaseReset();
+              await callbackStarted.promise;
+              await flushMicrotasks();
+              expect(events).toEqual([]);
+              // Auto-resume relies on this to keep skipping.
+              expect(worker.getState()).toBe('cancelled');
+            } finally {
+              releaseReset();
+              finishCallback.resolve();
+              await Promise.allSettled([first, second, racing, run]);
+            }
+
+            expect(events).toEqual(['first', 'second', 'admitted']);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('releases a waiting start() when beforeRelease rejects', async () => {
+            const { worker, item, run, releaseReset } = await holdCleanReset();
+            const onAdmitted = jest.fn();
+
+            const cancelling = worker.cancel(async () => {
+              throw new Error('db locked');
+            });
+            const racing = worker.start([item], onAdmitted);
+            releaseReset();
+            await expect(cancelling).rejects.toThrow('db locked');
+            await Promise.allSettled([racing, run]);
+
+            expect(onAdmitted).toHaveBeenCalledTimes(1);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it.each(['start', 'enqueueAdditional'] as const)(
+            'dropItems() removes purged items from a deferred %s() batch',
+            async method => {
+              const { worker, run, releaseReset } = await holdCleanReset();
+              const draft = (id: string) =>
+                makeItem({
+                  id,
+                  kind: 'text',
+                  serializedContent: '{"ok":true}',
+                  userId: 7,
+                });
+
+              const cancelling = worker.cancel();
+              try {
+                void worker[method]([draft('purged'), draft('kept')]);
+                await worker.dropItems(['purged']);
+              } finally {
+                releaseReset();
+                await Promise.allSettled([cancelling, run]);
+              }
+              await flushMicrotasks();
+              await flushMicrotasks();
+
+              expect(
+                mockMarkDownloadItemCompleted.mock.calls.map(([id]) => id),
+              ).toEqual(['kept']);
+              expect(mockMarkDownloadItemDownloading).not.toHaveBeenCalledWith(
+                'purged',
+              );
+              expect(worker.getState()).toBe('idle');
+            },
+          );
+
+          it('a later cancel() revokes a deferred enqueueAdditional() batch', async () => {
+            const { worker, run, releaseReset } = await holdCleanReset();
+
+            const first = worker.cancel();
+            worker.enqueueAdditional([
+              makeItem({
+                id: 'draft-1',
+                kind: 'text',
+                serializedContent: '{"ok":true}',
+                userId: 7,
+              }),
+            ]);
+            const second = worker.cancel();
+            releaseReset();
+            await Promise.allSettled([first, second, run]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(mockMarkDownloadItemCompleted).not.toHaveBeenCalled();
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it("a previous account's late cancel() does not release the next account's cancel()", async () => {
+            const pauseA = createDeferred<ReturnType<typeof pauseSnapshot>>();
+            const pauseB = createDeferred<ReturnType<typeof pauseSnapshot>>();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockReturnValueOnce(pauseA.promise)
+                .mockResolvedValueOnce(pauseSnapshot('switch-token'))
+                .mockReturnValueOnce(pauseB.promise),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            void worker.start([makeItem({ id: 'a-1', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+            const beforeReleaseA = jest.fn(async () => undefined);
+            const cancellingA = worker.cancel(beforeReleaseA);
+            await worker.suspendForAccountSwitch();
+
+            void worker.start([makeItem({ id: 'b-1', userId: 8 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+            const cancellingB = worker.cancel();
+            const onAdmitted = jest.fn();
+            try {
+              pauseA.resolve(pauseSnapshot('late-token'));
+              await expect(cancellingA).resolves.toBe(false);
+              expect(beforeReleaseA).not.toHaveBeenCalled();
+
+              // Must still wait for B's cancel after A's has settled.
+              void worker.start(
+                [makeItem({ id: 'b-2', userId: 8 })],
+                onAdmitted,
+              );
+              await flushMicrotasks();
+              expect(onAdmitted).not.toHaveBeenCalled();
+            } finally {
+              pauseA.resolve(pauseSnapshot('late-token'));
+              pauseB.resolve(pauseSnapshot('b-token'));
+              await Promise.allSettled([cancellingA, cancellingB]);
+            }
+
+            await expect(cancellingB).resolves.toBe(true);
+            await flushMicrotasks();
+            expect(onAdmitted).toHaveBeenCalledTimes(1);
+            expect(worker.getState()).toBe('downloading');
+          });
+
+          it('an account switch releases a start() waiting on a hung cancel()', async () => {
+            const nativePause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockReturnValueOnce(nativePause.promise)
+                .mockResolvedValue(pauseSnapshot('switch-token')),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            void worker.start([makeItem({ id: 'a-1', userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+            const onAdmitted = jest.fn();
+
+            const cancelling = worker.cancel();
+            try {
+              void worker.start(
+                [makeItem({ id: 'b-1', userId: 8 })],
+                onAdmitted,
+              );
+              await worker.suspendForAccountSwitch();
+              await flushMicrotasks();
+              expect(onAdmitted).toHaveBeenCalledTimes(1);
+            } finally {
+              nativePause.resolve(pauseSnapshot('late-token'));
+              await Promise.allSettled([cancelling]);
+            }
+
+            await expect(cancelling).resolves.toBe(false);
+            expect(mockMarkDownloadItemCancelled).not.toHaveBeenCalled();
+            expect(worker.getState()).toBe('downloading');
+          });
+
+          it('cancel() keeps ownership when a failed write finishes during its native pause', async () => {
+            const failStarted = createDeferred<void>();
+            const finishFail = createDeferred<void>();
+            const nativePause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+              failStarted.resolve();
+              return finishFail.promise;
+            });
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockRejectedValueOnce(new Error('connection reset'))
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest.fn().mockReturnValue(nativePause.promise),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const itemB = makeItem({ id: 'b', userId: 7 });
+            const run = worker.start([makeItem({ id: 'a', userId: 7 }), itemB]);
+            await failStarted.promise;
+
+            const beforeRelease = jest.fn(async () => undefined);
+            const cancelling = worker.cancel(beforeRelease);
+            finishFail.resolve();
+            await run;
+            expect(worker.getState()).toBe('cancelled');
+
+            nativePause.resolve(pauseSnapshot('cancel-token'));
+            await expect(cancelling).resolves.toBe(true);
+            expect(beforeRelease).toHaveBeenCalledTimes(1);
+            // Auto-resume skips 'cancelled', so it can only recover from idle.
+            expect(worker.getState()).toBe('idle');
+
+            const onAdmitted = jest.fn();
+            void worker.start([itemB], onAdmitted);
+            await flushMicrotasks();
+            expect(onAdmitted).toHaveBeenCalledTimes(1);
+          });
+
+          it('dropItems() advances the queue once when a failed write finishes during its native pause', async () => {
+            const failStarted = createDeferred<void>();
+            const finishFail = createDeferred<void>();
+            const nativePause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+              failStarted.resolve();
+              return finishFail.promise;
+            });
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockRejectedValueOnce(new Error('connection reset'))
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest.fn().mockReturnValue(nativePause.promise),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const run = worker.start([
+              makeItem({ id: 'a', userId: 7 }),
+              makeItem({ id: 'b', userId: 7 }),
+              makeItem({ id: 'c', userId: 7 }),
+            ]);
+            await failStarted.promise;
+
+            const dropping = worker.dropItems(['a']);
+            finishFail.resolve();
+            await run;
+            nativePause.resolve(pauseSnapshot('drop-token'));
+            await dropping;
+            await flushMicrotasks();
+
+            expect(
+              mockMarkDownloadItemDownloading.mock.calls.map(([id]) => id),
+            ).toEqual(['a', 'b']);
+            expect(worker.getState()).toBe('downloading');
+          });
+
+          it('dropItems() returns a paused worker to idle when it purges the last item during its failed write', async () => {
+            const failStarted = createDeferred<void>();
+            const finishFail = createDeferred<void>();
+            mockMarkDownloadItemFailed.mockImplementationOnce(() => {
+              failStarted.resolve();
+              return finishFail.promise;
+            });
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockRejectedValueOnce(new Error('connection reset'))
+                .mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest.fn().mockResolvedValue(pauseSnapshot('token')),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const run = worker.start([makeItem({ id: 'a', userId: 7 })]);
+            await failStarted.promise;
+
+            await worker.pause('user');
+            expect(worker.getState()).toBe('paused');
+            const dropping = worker.dropItems(['a']);
+            finishFail.resolve();
+            await Promise.all([run, dropping]);
+
+            expect(worker.getState()).toBe('idle');
+            expect(worker.getPauseReason()).toBeNull();
+
+            const onAdmitted = jest.fn();
+            void worker.start([makeItem({ id: 'b', userId: 7 })], onAdmitted);
+            await flushMicrotasks();
+            expect(onAdmitted).toHaveBeenCalledTimes(1);
+          });
+
+          it('dropItems() finishing first leaves cleanup to an overlapping cancel()', async () => {
+            const dropPause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            const cancelPause =
+              createDeferred<ReturnType<typeof pauseSnapshot>>();
+            spyResumable({
+              downloadAsync: jest.fn().mockReturnValue(new Promise(() => {})),
+              pauseAsync: jest
+                .fn()
+                .mockReturnValueOnce(dropPause.promise)
+                .mockReturnValueOnce(cancelPause.promise),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            void worker.start([makeItem({ userId: 7 })]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const dropping = worker.dropItems(['item-1']);
+            const beforeRelease = jest.fn(async () => undefined);
+            const cancelling = worker.cancel(beforeRelease);
+            dropPause.resolve(pauseSnapshot('drop-token'));
+            await dropping;
+            expect(worker.getState()).toBe('cancelled');
+            expect(beforeRelease).not.toHaveBeenCalled();
+
+            cancelPause.resolve(pauseSnapshot('cancel-token'));
+            await expect(cancelling).resolves.toBe(true);
+            expect(beforeRelease).toHaveBeenCalledTimes(1);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('runs the callback of a cancel() made right after an idle cancel()', async () => {
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const beforeRelease = jest.fn(async () => undefined);
+
+            const first = worker.cancel();
+            const second = worker.cancel(beforeRelease);
+
+            await expect(first).resolves.toBe(true);
+            await expect(second).resolves.toBe(true);
+            expect(beforeRelease).toHaveBeenCalledTimes(1);
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('skips the remaining beforeRelease callbacks after an account switch', async () => {
+            const { worker, run, releaseReset } = await holdCleanReset();
+            const callbackStarted = createDeferred<void>();
+            const finishCallback = createDeferred<void>();
+            const secondCallback = jest.fn(async () => undefined);
+
+            const first = worker.cancel(() => {
+              callbackStarted.resolve();
+              return finishCallback.promise;
+            });
+            const second = worker.cancel(secondCallback);
+            releaseReset();
+            await callbackStarted.promise;
+
+            await worker.suspendForAccountSwitch();
+            finishCallback.resolve();
+
+            await expect(first).resolves.toBe(false);
+            await expect(second).resolves.toBe(false);
+            await run;
+            expect(secondCallback).not.toHaveBeenCalled();
+            expect(worker.getState()).toBe('idle');
+          });
+
+          it('start() after a completed cancel() downloads the cancelled item', async () => {
+            spyResumable({
+              downloadAsync: jest
+                .fn()
+                .mockReturnValueOnce(new Promise(() => {}))
+                .mockImplementationOnce(async () => {
+                  await FileSystem.writeAsStringAsync(dest, '0123456789');
+                  return ok(dest);
+                }),
+            });
+            const worker = new DownloadQueueWorker(defaultResolver);
+            const item = makeItem({ localFilePath: dest, userId: 7 });
+            void worker.start([item]);
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            await expect(worker.cancel()).resolves.toBe(true);
+            await worker.start([{ ...item, status: 'cancelled' }]);
+
+            expect(mockMarkDownloadItemCompleted).toHaveBeenCalledWith(
+              'item-1',
+              dest,
+              10,
+            );
+            expect(worker.getState()).toBe('idle');
+          });
+        });
+
         it('returns to idle when pause() races empty-inline-write markDownloadItemFailed on the last queued item', async () => {
           const failWriteStarted = createDeferred<void>();
           const finishFailWrite = createDeferred<void>();

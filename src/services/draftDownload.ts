@@ -1085,11 +1085,16 @@ export async function startDraftDownload(
 
         const worker = getSharedDownloadQueueWorker();
         const workerState = worker.getState();
-        if (workerState === 'idle' || workerState === 'cancelled') {
+        if (workerState === 'idle') {
           if (toRun.length > 0) {
             void worker.start(toRun);
           }
-        } else if (workerState === 'downloading') {
+        } else if (
+          workerState === 'downloading' ||
+          // Runs after the cancel settles; unlike start(), it still appends if
+          // another request claims the worker first.
+          workerState === 'cancelled'
+        ) {
           worker.enqueueAdditional(toRun);
         } else if (workerState === 'paused') {
           // Append only — do not resume a user-paused PFO session.

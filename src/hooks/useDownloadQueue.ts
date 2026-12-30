@@ -437,14 +437,18 @@ export function useDownloadQueue() {
   );
 
   const cancel = useCallback(
-    async (scope?: DetachedPauseScope): Promise<boolean> => {
+    async (
+      scope?: DetachedPauseScope,
+      /** Shared-worker cancel only: runs before waiting starts are released. */
+      beforeRelease?: () => Promise<void>,
+    ): Promise<boolean> => {
       const generation = getActiveUserGeneration();
       const userId = getActiveDownloadUserId();
       const stillCurrent = () =>
         getActiveDownloadUserId() === userId &&
         getActiveUserGeneration() === generation;
       if (!scope) {
-        const cancelled = await worker.cancel();
+        const cancelled = await worker.cancel(beforeRelease);
         await refresh();
         return cancelled && stillCurrent();
       }

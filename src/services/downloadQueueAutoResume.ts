@@ -70,7 +70,9 @@ export function startDownloadQueueAutoResume(): () => void {
         return;
       }
 
-      if (workerState === 'downloading') {
+      // While Cancel is still writing, start() would wait and then restart what
+      // the user just cancelled. A later transport event may resume it.
+      if (workerState === 'downloading' || workerState === 'cancelled') {
         return;
       }
 
@@ -102,7 +104,12 @@ export function startDownloadQueueAutoResume(): () => void {
 
       try {
         const items = await getResumableDownloadItems(userId, true);
-        if (disposed || getActiveDownloadUserId() !== userId) {
+        if (
+          disposed ||
+          getActiveDownloadUserId() !== userId ||
+          // Cancel may have started during the read.
+          worker.getState() === 'cancelled'
+        ) {
           return;
         }
 

@@ -229,6 +229,23 @@ export class DownloadQueueWorker {
   private sessionGeneration = 0;
   /** In-flight account-switch suspension; `start`/`enqueueAdditional` wait for it. */
   private suspending: Promise<void> | null = null;
+  /**
+   * In-flight cancel(), which owns the worker until its `cancelled` writes
+   * finish (#1048). `start`/`enqueueAdditional` wait for `released`: it never
+   * rejects, and an account switch releases it early so a hung native pause
+   * cannot block the next account.
+   */
+  private cancelling: {
+    result: Promise<boolean>;
+    released: Promise<void>;
+    release: () => void;
+    /** Callers' own cancel writes, run before waiting starts are released. */
+    beforeRelease: (() => Promise<void>)[];
+  } | null = null;
+  /** Bumped by every accepted cancel(), so it also revokes starts still waiting. */
+  private cancelRequests = 0;
+  /** Batches waiting for `suspending`/`cancelling`, so dropItems() can reach them. */
+  private deferredBatches = new Set<{ items: DownloadQueueItem[] }>();
   /** In-flight deletions of rejected files; the `suspending` barrier waits for them. */
   private pendingRejectedDeletions = new Set<Promise<void>>();
   /**
@@ -271,22 +288,31 @@ export class DownloadQueueWorker {
     onAdmitted?: (items: readonly DownloadQueueItem[]) => void,
     canAdmit?: () => boolean,
   ): Promise<void> {
-    // Never start mid-suspend: the previous account is still being paused.
-    while (this.suspending) {
-      await this.suspending;
+    const cancelRequests = this.cancelRequests;
+    // Never start mid-suspend (the previous account is still being paused) or
+    // mid-cancel (its `cancelled` writes would lose to this session).
+    const batch = { items };
+    this.deferredBatches.add(batch);
+    while (this.suspending || this.cancelling) {
+      await (this.suspending ?? this.cancelling?.released);
+    }
+    this.deferredBatches.delete(batch);
+    if (cancelRequests !== this.cancelRequests) {
+      log.info('start() dropped — cancelled while waiting');
+      return;
     }
     if (canAdmit && !canAdmit()) return;
     // Revalidate after the barrier: a later switch can reuse the same
     // suspension generation, so generation fencing alone is not enough.
-    const admitted = filterDownloadItemsForActiveAccount(items);
+    const admitted = filterDownloadItemsForActiveAccount(batch.items);
     if (admitted.length === 0) {
       log.info('start() rejected — no items for the active account', {
-        requested: items.length,
+        requested: batch.items.length,
       });
       return;
     }
     if (this.state === 'downloading' || this.state === 'paused') {
-      log.info('start() called while downloading or paused; ignoring');
+      log.info('start() called while already downloading or paused; ignoring');
       return;
     }
     this.queue = [...admitted];
@@ -308,10 +334,20 @@ export class DownloadQueueWorker {
   enqueueAdditional(items: DownloadQueueItem[]): void {
     if (items.length === 0) return;
 
-    if (this.suspending) {
-      // Same barrier as start(): apply once the switch has settled, then
-      // recheck ownership so a deferred previous-account batch cannot join B.
-      void this.suspending.then(() => this.enqueueAdditional(items));
+    const barrier = this.suspending ?? this.cancelling?.released;
+    if (barrier) {
+      // Same barrier as start(): apply once the switch or cancel has settled,
+      // then recheck ownership so a deferred previous-account batch cannot
+      // join B. A later cancel() revokes the batch.
+      const cancelRequests = this.cancelRequests;
+      const batch = { items };
+      this.deferredBatches.add(batch);
+      void barrier.then(() => {
+        this.deferredBatches.delete(batch);
+        if (cancelRequests === this.cancelRequests) {
+          this.enqueueAdditional(batch.items);
+        }
+      });
       return;
     }
 
@@ -366,6 +402,10 @@ export class DownloadQueueWorker {
       if (pending) pending.replacedWhilePausing = true;
     }
     this.queue = this.queue.filter(item => !drop.has(item.id));
+    // A batch still waiting for a cancel or switch must not run purged items.
+    for (const batch of this.deferredBatches) {
+      batch.items = batch.items.filter(item => !drop.has(item.id));
+    }
 
     if (this.resolving && drop.has(this.resolving.itemId)) {
       // Synchronous — processNext continuations observe this across awaits.
@@ -409,15 +449,15 @@ export class DownloadQueueWorker {
     } finally {
       // A switch/replacement can claim the singleton while the old pause or
       // SQLite write is pending. Do not clear or drive the newer transfer.
-      if (stillOwnsDrop()) {
+      // While 'cancelled', an in-flight cancel() owns `active` and the state.
+      if (stillOwnsDrop() && this.state !== 'cancelled') {
         this.active = null;
-        if (this.state === 'cancelled') {
-          this.state = 'idle';
-        } else if (this.state === 'downloading') {
+        this.idleIfPausedWhenQueueEmpty(generation);
+        if (this.state === 'downloading') {
           // Do not block unrelated PFO work while the draft row winds down.
           void this.processNext(generation);
         }
-        // If paused, stay paused and leave the rest of the queue untouched.
+        // If paused with items left, stay paused and leave the queue untouched.
       }
     }
   }
@@ -757,8 +797,46 @@ export class DownloadQueueWorker {
     }
   }
 
-  async cancel(): Promise<boolean> {
+  /**
+   * `beforeRelease` runs while cancel() still owns the worker, so a broader
+   * cancel write (e.g. project-wide) cannot hit a transfer that was waiting to
+   * start. Skipped when an account switch takes over. It must not await
+   * `start()`, which waits for this cancel.
+   */
+  async cancel(beforeRelease?: () => Promise<void>): Promise<boolean> {
     if (this.suspending) return false;
+    this.cancelRequests += 1;
+    // Join the owner: a second pass would see an empty queue and could go
+    // idle before the first one has persisted every row. Once the owner has
+    // left 'cancelled' its callbacks have already run, so start a new pass.
+    if (this.cancelling && this.state === 'cancelled') {
+      if (beforeRelease) this.cancelling.beforeRelease.push(beforeRelease);
+      return this.cancelling.result;
+    }
+
+    let release!: () => void;
+    const released = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const callbacks = beforeRelease ? [beforeRelease] : [];
+    const cancellation = {
+      result: this.runCancel(callbacks),
+      released,
+      release,
+      beforeRelease: callbacks,
+    };
+    this.cancelling = cancellation;
+    try {
+      return await cancellation.result;
+    } finally {
+      if (this.cancelling === cancellation) this.cancelling = null;
+      release();
+    }
+  }
+
+  private async runCancel(
+    beforeRelease: (() => Promise<void>)[],
+  ): Promise<boolean> {
     const generation = this.sessionGeneration;
     const wasPaused = this.state === 'paused';
     const active = this.active;
@@ -860,6 +938,12 @@ export class DownloadQueueWorker {
         if (!stillOwnsCancel()) return false;
         await markDownloadItemCancelled(id);
       }
+      // Still 'cancelled' here, so auto-resume keeps skipping. An overlapping
+      // cancel() may append while an earlier callback is awaited.
+      for (const callback of beforeRelease) {
+        if (!stillOwnsCancel()) return false;
+        await callback();
+      }
       return stillOwnsCancel();
     } finally {
       // A previous account's native pause or SQLite write may complete after
@@ -904,6 +988,9 @@ export class DownloadQueueWorker {
         }
       });
     this.suspending = run;
+    // The switch now owns the worker; waiting starts move on to its barrier.
+    this.cancelling?.release();
+    this.cancelling = null;
     return run;
   }
 
@@ -1429,7 +1516,13 @@ export class DownloadQueueWorker {
           itemId: next.id,
         });
       }
-      if (activeAtStart && this.active === activeAtStart) this.active = null;
+      // cancel()/dropItems() took over during the write and will clear `active`
+      // and settle the state; clearing it here would strand cancel() (#1048).
+      if (activeAtStart && this.isSuperseded(activeAtStart)) {
+        this.clearResolving(claim);
+        return;
+      }
+      if (activeAtStart) this.active = null;
       this.clearResolving(claim);
       this.idleIfPausedWhenQueueEmpty(generation);
       await this.processNext(generation);
