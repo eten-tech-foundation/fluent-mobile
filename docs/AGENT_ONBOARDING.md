@@ -225,7 +225,8 @@ When adding features: mock `op-sqlite`, navigation, and sync in screen tests fol
 | New table / column | `schema.ts` → prefer versioned migrations (`#110`) → repository inserts → queries → types |
 | Manual re-sync | Sync page / header sync → `useSync` / `syncAllUsers` |
 | PR workflow | `/start-issue` (full loop), `/create-pr-branch`, `/generate-pr-description`, `/create-pr` (alias `/open-pr`) — canonical: `.claude/commands/` (read those files; Cursor `/` shims are palette-only). No-ticket chores: in-session `Refs: none` + `{author}/chore/{slug}` |
-| Assert remuxed take is non-silent | `npm run verify:remux-audio -- /path/to/take.m4a`. See `scripts/verify-remux-audio.mjs` (adb pull `files/recordings/` via `run-as com.eten.fluent`) |
+| Android application ID | `org.etentechfoundation.fluent`, set by `android.package` in `app.config.ts`. Old/new app behavior and manual Play steps: [`.eas/README.md`](../.eas/README.md#android-package-identity) |
+| Assert remuxed take is non-silent | `npm run verify:remux-audio -- /path/to/take.m4a`. See `scripts/verify-remux-audio.mjs` (adb pull `files/recordings/` via `run-as org.etentechfoundation.fluent`) |
 
 ## Risk areas (change carefully)
 

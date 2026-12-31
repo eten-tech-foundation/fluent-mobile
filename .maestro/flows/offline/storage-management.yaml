@@ -1,5 +1,5 @@
 # Prepare Offline manage-device-storage section chrome (when present after project pick).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - sync

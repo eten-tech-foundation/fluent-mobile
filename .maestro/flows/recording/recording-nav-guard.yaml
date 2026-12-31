@@ -1,7 +1,7 @@
 # Recording nav guard: back while recording raises alert and stays on Record.
 # Mutating: requires MAESTRO_FIXTURE_CHAPTER_ID on an allowlisted project.
 # fixture-blocked keeps default lanes from running this without that fixture.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - record

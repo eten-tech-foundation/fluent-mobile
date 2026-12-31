@@ -1,7 +1,7 @@
 # Bible unit tap opens Record (shell contract #47 / #564).
 # Asserts onOpenRecord without an extra drafting-tab-record tap.
 # Tap a visible verse-row ID (regex) — BibleTab may scroll past early completed verses.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - drafting

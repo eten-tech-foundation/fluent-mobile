@@ -1,5 +1,5 @@
 # Home header sync → Sync Now (when pending) → wait until settled → back.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: goto-sync.yaml
 - runFlow:

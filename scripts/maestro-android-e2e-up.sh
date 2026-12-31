@@ -11,8 +11,25 @@ cd "$ROOT"
 # shellcheck source=maestro-common.sh
 source "${ROOT}/scripts/maestro-common.sh"
 
-APP_ID="com.eten.fluent"
+APP_ID="org.etentechfoundation.fluent"
 export PATH="${HOME}/.maestro/bin:${PATH}"
+
+# Echo the aapt2 on PATH, else the newest one in the Android SDK build-tools.
+find_aapt2() {
+  local sdk tool
+  if command -v aapt2 2>/dev/null; then
+    return 0
+  fi
+  for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "${HOME}/Library/Android/sdk" "${HOME}/Android/Sdk"; do
+    [[ -n "${sdk}" && -d "${sdk}/build-tools" ]] || continue
+    tool="$(find "${sdk}/build-tools/" -mindepth 2 -maxdepth 2 -name aapt2 | sort -V | tail -1)"
+    if [[ -n "${tool}" && -x "${tool}" ]]; then
+      printf '%s\n' "${tool}"
+      return 0
+    fi
+  done
+  return 1
+}
 
 SERIAL="$(maestro_resolve_android_serial)"
 export ANDROID_SERIAL="${SERIAL}"
@@ -41,7 +58,22 @@ if [[ -z "${APK}" || ! -f "${APK}" ]]; then
   exit 1
 fi
 
-echo "==> Installing ${APK}"
+if ! AAPT2="$(find_aapt2)"; then
+  echo "error: aapt2 not found, so the APK package cannot be checked. Not installing." >&2
+  echo "  Install Android SDK build-tools and set ANDROID_HOME, or add aapt2 to PATH." >&2
+  exit 1
+fi
+if ! APK_ID="$("${AAPT2}" dump packagename "${APK}")" || [[ -z "${APK_ID}" ]]; then
+  echo "error: could not read the package name from ${APK}. Not installing." >&2
+  exit 1
+fi
+if [[ "${APK_ID}" != "${APP_ID}" ]]; then
+  echo "error: ${APK} is ${APK_ID}, expected ${APP_ID}. Not installing." >&2
+  echo "  Use an APK built with the current android.package in app.config.ts." >&2
+  exit 1
+fi
+
+echo "==> Installing ${APK} (${APK_ID})"
 adb -s "${SERIAL}" install -r "${APK}"
 echo "==> Export for this shell (also add to .env.maestro):"
 echo "  MAESTRO_LAUNCH_MODE=embedded"

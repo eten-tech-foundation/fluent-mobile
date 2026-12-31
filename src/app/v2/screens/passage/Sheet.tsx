@@ -137,7 +137,7 @@ function listenKeys(
   const playLabel = failed
     ? 'Retry loading source audio'
     : loading
-    ? 'Loading source audio'
+    ? 'Loading audio'
     : source.loadState === 'empty'
     ? 'No source audio'
     : source.isPlaying
@@ -254,6 +254,7 @@ export function Sheet({
     unit,
     openVerse,
     sessionVerse: recovery?.verse,
+    expanded,
     showing: expanded && recordMode,
     focused,
     downloading: downloadState === 'downloading',

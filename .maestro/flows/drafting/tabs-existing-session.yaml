@@ -4,7 +4,7 @@
 # The row regex is built by an external runScript because inline evalScript
 # concat/regex output is undefined on the installed Maestro engine.
 # No login or clearState.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - drafting
   - existing-session

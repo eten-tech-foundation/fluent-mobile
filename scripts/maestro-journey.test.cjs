@@ -17,8 +17,8 @@ beforeEach(() => {
   fs.mkdirSync(path.join(dir, 'nested'));
   a = path.join(dir, 'a flow.yaml');
   b = path.join(dir, 'nested', 'b.yml');
-  fs.writeFileSync(a, 'appId: com.eten.fluent\n---\n- assertTrue: true\n');
-  fs.writeFileSync(b, 'appId: com.eten.fluent\n---\n- assertTrue: true\n');
+  fs.writeFileSync(a, 'appId: org.etentechfoundation.fluent\n---\n- assertTrue: true\n');
+  fs.writeFileSync(b, 'appId: org.etentechfoundation.fluent\n---\n- assertTrue: true\n');
   list = path.join(dir, 'ordered.txt');
   out = path.join(dir, 'out');
   fs.mkdirSync(out);
@@ -84,7 +84,7 @@ describe('assertOrderedArgs', () => {
 describe('renderJourney / writeJourney', () => {
   it('renders one parent with JSON-quoted runFlow children in order', () => {
     expect(renderJourney([b, a])).toBe(
-      'appId: com.eten.fluent\nname: Ordered Fluent journey\n---\n' +
+      'appId: org.etentechfoundation.fluent\nname: Ordered Fluent journey\n---\n' +
         `- runFlow: ${JSON.stringify(b)}\n- runFlow: ${JSON.stringify(a)}\n`,
     );
   });

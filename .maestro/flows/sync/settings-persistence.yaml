@@ -1,5 +1,5 @@
 # Settings toggles persist across navigation (cellular + drafting unit).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - settings
