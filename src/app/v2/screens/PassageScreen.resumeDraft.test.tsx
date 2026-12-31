@@ -10,7 +10,7 @@ import {
 } from '@testing-library/react-native';
 import type { NativePlaybackSample } from '../../../hooks/playbackStatusGuards';
 import { clearStitchedDraftSpots } from '../../../services/stitchedDraftSpots';
-import { AudioPlayer } from '../../../test/mocks/expo-audio';
+import { AudioPlayer, resetAudioMock } from '../../../test/mocks/expo-audio';
 import type { Recording } from '../../../types/db/types';
 import PassageScreen from './PassageScreen';
 
@@ -392,6 +392,7 @@ describe('PassageScreen stitched draft after leaving for Book (#1080)', () => {
   let playSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    resetAudioMock();
     // A new account each time, so no test sees another's remembered spot.
     mockUserId += 10;
     mockTakes = mockVerses.map(v => verseTake(v));
