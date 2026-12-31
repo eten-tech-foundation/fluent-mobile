@@ -41,8 +41,8 @@ node ./scripts/measure-cold-start.cjs --serial <serial> --runs 10 \
 Each run force-stops the app, clears logcat, launches with `am start -W`, waits
 for `--settle-ms`, then reads the trace. The output directory gets the run files,
 `summary.json`, and `summary.md`. Use a fresh directory for each batch: the script
-refuses one that already contains run files. To summarize saved runs again without
-a device:
+refuses one that already contains run files, `summary.json`, or `summary.md`. To
+summarize saved runs again without a device:
 
 ```bash
 node ./scripts/measure-cold-start.cjs --parse <dir>
@@ -56,7 +56,8 @@ still included, with a warning that its launch state was not verified.
 
 A `kind: "loading"` first commit is a spinner, so it is left out of the content
 intervals and the Next up count. Blank time is reported only when the splash hide
-reason is `home:*` or `fallback`.
+reason is `fallback` or `home:*`, except `home:blurred`, which means another screen
+is covering Home. `home:blurred` still counts in the splash hide reasons.
 
 ### Capture a first login
 
@@ -141,18 +142,20 @@ nearest-rank, so with n=5 or n=10 the p95 is the slowest run.
 | `paused_takes_cleared`      |   10.7 |   149.0 |
 | `session_restored`          |   10.6 |   148.5 |
 | `app_tree_render`           |   16.1 |   179.1 |
-| `home_mount`                |   56.3 |   460.1 |
 | `route_group_mounted`       |  138.3 |   894.4 |
-| `chapters_read`             |  177.2 |  1173.0 |
-| `books_read`                |  192.4 |  1281.3 |
-| `nextup_ready`              |  248.7 |  1585.6 |
-| `first_content_commit`      |  341.3 |  2042.5 |
 | `splash_hide_requested`     |  344.6 |  2043.4 |
 | `splash_hidden`             |  678.1 |  4638.5 |
+| `home_mount`                |   56.3 |   460.1 |
+| `chapters_read`             |  177.2 |  1173.0 |
+| `books_read`                |  192.4 |  1281.3 |
+| `first_content_commit`      |  341.3 |  2042.5 |
+| `nextup_ready`              |  248.7 |  1585.6 |
 | `health_resolved`           | 1048.1 |  3189.9 |
 | `metadata_refresh_complete` |  369.4 | 11112.6 |
 
-`tier1_complete` is not recorded (`n=0`) on returning-user launches because Tier 1 full sync runs only on first login.
+`tier1_complete` was not recorded (`n=0`) on these returning-user launches. Other
+flows can record it, including a first login and a re-login with existing local
+projects.
 
 | Interval                                                      |   p50 |    p95 |
 | ------------------------------------------------------------- | ----: | -----: |

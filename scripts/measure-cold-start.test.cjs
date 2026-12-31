@@ -359,6 +359,17 @@ describe('summarizeRuns', () => {
     expect(intervals.blankMs.count).toBe(n);
   });
 
+  it('reports no blank time when another screen covers Home, but tallies the reason', () => {
+    const run = returningUserRun();
+    run.marks.splash_hide_requested.context = { reason: 'home:blurred' };
+    const summary = summarizeRuns([run]);
+    expect(summary.intervals).toEqual({
+      ...summarizeRuns([returningUserRun()]).intervals,
+      blankMs: EMPTY_STATS,
+    });
+    expect(summary.splashHideReasons).toEqual({ 'home:blurred': 1 });
+  });
+
   it('tallies first content kinds, with unknown for missing context', () => {
     const summary = summarizeRuns([
       makeRun({ first_content_commit: [300, { kind: 'content' }] }),
@@ -820,6 +831,21 @@ describe('run files', () => {
         ).toThrow('pass a fresh directory');
         expect(device.execFileSync).not.toHaveBeenCalled();
         expect(fs.readdirSync(dir)).toEqual([file]);
+      },
+    );
+
+    it.each(['summary.json', 'summary.md'])(
+      'refuses an output directory that contains a stale %s',
+      file => {
+        const filePath = path.join(dir, file);
+        fs.writeFileSync(filePath, 'old');
+        const device = fakeDevice();
+        expect(() =>
+          runMeasurements(parseCliArgs(['--out-dir', dir]), device),
+        ).toThrow('pass a fresh directory');
+        expect(device.execFileSync).not.toHaveBeenCalled();
+        expect(fs.readdirSync(dir)).toEqual([file]);
+        expect(fs.readFileSync(filePath, 'utf8')).toBe('old');
       },
     );
 

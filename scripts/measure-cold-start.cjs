@@ -56,7 +56,8 @@ const INTERVAL_LABELS = {
 const MISSING = '—';
 const TEARDOWN_PAUSE_MS = 500;
 const ADB_MAX_BUFFER = 32 * 1024 * 1024;
-const RUN_FILE = /^run-.*\.(?:logcat|amstart)\.txt$/;
+const OUTPUT_FILE =
+  /^(?:run-.*\.(?:logcat|amstart)\.txt|summary\.(?:json|md))$/;
 
 const USAGE = `Usage: node scripts/measure-cold-start.cjs [options]
   --runs <n>          Cold starts to measure (default 10)
@@ -64,7 +65,7 @@ const USAGE = `Usage: node scripts/measure-cold-start.cjs [options]
   --package <id>      Application id (default org.etentechfoundation.fluent)
   --activity <name>   Launch activity (default .MainActivity)
   --serial <serial>   adb device serial
-  --out-dir <path>    Save run files and summaries; must not hold earlier runs
+  --out-dir <path>    Save run files and summaries; must not hold earlier ones
   --parse <dir>       Summarize saved run files instead of using a device
   --label <text>      Label for the summary
   --json              Print JSON instead of Markdown`;
@@ -161,13 +162,16 @@ function hasContentCommit({ marks }) {
 
 /**
  * Only a hide that uncovers Home can leave it blank. After an `auth` hide, the
- * time to first content is the user logging in.
+ * time to first content is the user logging in. `home:blurred` means another
+ * screen is on top of Home.
  */
 function splashHideUncoversHome({ marks }) {
   const reason = marks.splash_hide_requested?.context?.reason;
   return (
     reason === 'fallback' ||
-    (typeof reason === 'string' && reason.startsWith('home:'))
+    (typeof reason === 'string' &&
+      reason.startsWith('home:') &&
+      reason !== 'home:blurred')
   );
 }
 
@@ -443,12 +447,15 @@ function measureRun(args, index, { adb, wait }) {
   return toRun(traceLog, amStartOutput);
 }
 
-/** Leftover runs would be mixed into a later `--parse` of the directory. */
+/**
+ * Leftover runs would be mixed into a later `--parse` of the directory, and
+ * leftover summaries would be overwritten.
+ */
 function prepareOutDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
-  if (fs.readdirSync(dir).some(file => RUN_FILE.test(file))) {
+  if (fs.readdirSync(dir).some(file => OUTPUT_FILE.test(file))) {
     throw new Error(
-      `${dir} already contains run files; pass a fresh directory to --out-dir`,
+      `${dir} already contains run or summary files; pass a fresh directory to --out-dir`,
     );
   }
 }
