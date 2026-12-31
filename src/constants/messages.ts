@@ -196,6 +196,38 @@ export const RECORD_MAX_IN_PASSAGE_TAKES =
   'This verse is in 5 passage takes. Switch to Pericope in Settings and delete one to record it on its own.';
 export const RECORD_MAX_WITH_PASSAGE_TAKES =
   'This verse has 5 takes, counting passage takes over it. Delete one to record.';
+/**
+ * The same limits when read-only takes count toward them (#887). Those can't be
+ * deleted, so these ask only for a take that can be, or for none. They don't say
+ * why: a take from before the upgrade can be read-only in its own status.
+ */
+export const RECORD_MAX_TAKES_SOME_READ_ONLY =
+  'This passage has 5 takes. Delete one from the current status to record another.';
+export const RECORD_MAX_TAKES_READ_ONLY =
+  "This passage has 5 takes. They can't be deleted, so there's no room for another.";
+export const RECORD_MAX_VERSE_TAKES_SOME_READ_ONLY =
+  'A verse here has 5 takes. Switch to verse by verse in Settings and delete one from the current status to record.';
+/** The full verse's own takes are read-only, but a passage take over it isn't. */
+export const RECORD_MAX_VERSE_TAKES_VERSES_READ_ONLY =
+  'A verse here has 5 takes. Delete a passage take from the current status to record another.';
+export const RECORD_MAX_VERSE_TAKES_READ_ONLY =
+  "A verse here has 5 takes. They can't be deleted, so there's no room for another.";
+export const RECORD_MAX_IN_PASSAGE_TAKES_SOME_READ_ONLY =
+  'This verse is in 5 passage takes. Switch to Pericope in Settings and delete one from the current status to record it on its own.';
+export const RECORD_MAX_IN_PASSAGE_TAKES_READ_ONLY =
+  "This verse is in 5 passage takes. They can't be deleted, so there's no room for another.";
+export const RECORD_MAX_WITH_PASSAGE_TAKES_SOME_READ_ONLY =
+  'This verse has 5 takes, counting passage takes over it. Delete one from the current status to record.';
+/** The verse's own takes are read-only, but a passage take over it isn't. */
+export const RECORD_MAX_WITH_PASSAGE_TAKES_OWN_READ_ONLY =
+  'This verse has 5 takes, counting passage takes over it. Switch to Pericope in Settings and delete a passage take from the current status to record.';
+export const RECORD_MAX_WITH_PASSAGE_TAKES_READ_ONLY =
+  "This verse has 5 takes, counting passage takes over it. They can't be deleted, so there's no room for another.";
+/** The same limit, caught as a recording starts and shown as an alert. */
+export const TAKE_LIMIT_REACHED = 'Maximum of 5 takes reached.';
+export const TAKE_LIMIT_DELETE_ONE = `${TAKE_LIMIT_REACHED} Delete a take before recording another.`;
+export const TAKE_LIMIT_SOME_READ_ONLY = `${TAKE_LIMIT_REACHED} Delete a take from the current status before recording another.`;
+export const TAKE_LIMIT_READ_ONLY = `${TAKE_LIMIT_REACHED} They can't be deleted, so there's no room for another.`;
 export const RECORD_NO_PERICOPE =
   "This chapter isn't split into pericopes. Switch to verse by verse in Settings to record it.";
 /** Choosing this take would replace an official take recorded as a verse or passage the other way (#896). */
@@ -264,6 +296,10 @@ export const RECORD_FOREIGN_PAUSED_TAKE =
 export const RECORD_SETUP_FAILED_TITLE = "Couldn't start recording";
 export const RECORD_SETUP_FAILED_MESSAGE =
   'Something went wrong getting ready to record. Try Record again.';
+/** A delete refused after its undo ran out, e.g. a sync moved the chapter (#887). */
+export const TAKE_DELETE_REFUSED_TITLE = 'Take not deleted';
+export const TAKE_DELETE_REFUSED_MESSAGE =
+  "This take can't be deleted anymore. Its chapter may have moved to the next status.";
 
 /** Next passage Resources (#912). */
 export const PASSAGE_RESOURCES_TITLE = 'Resources';

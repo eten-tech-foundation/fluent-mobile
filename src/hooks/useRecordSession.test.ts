@@ -5,16 +5,20 @@ import type { DraftingUnit } from '../services/draftingUnitPreference';
 import type { ChapterAssignmentData } from '../types/db/types';
 import { useRecordSession } from './useRecordSession';
 
+const mockVerseAudioArgs = jest.fn();
 jest.mock('./useVerseAudio', () => ({
-  useVerseAudio: () => ({
-    state: 'idle',
-    takes: [],
-    recoveredElapsedMs: 0,
-    takesLoaded: true,
-    errorMessage: null,
-    resume: jest.fn(),
-    discardCapture: jest.fn(),
-  }),
+  useVerseAudio: (args: unknown) => {
+    mockVerseAudioArgs(args);
+    return {
+      state: 'idle',
+      takes: [],
+      recoveredElapsedMs: 0,
+      takesLoaded: true,
+      errorMessage: null,
+      resume: jest.fn(),
+      discardCapture: jest.fn(),
+    };
+  },
 }));
 
 jest.mock('./useGlobalSyncStatus', () => ({
@@ -79,6 +83,16 @@ describe('useRecordSession pericope resolution', () => {
     mockPericope.mockReset();
     mockSetId.mockResolvedValue(4);
     mockPericope.mockResolvedValue(pericope);
+  });
+
+  it("records takes under the chapter's current status (#887)", async () => {
+    mockVerseAudioArgs.mockClear();
+    const { result } = await renderSession('verse');
+
+    await waitFor(() => expect(result.current.captureBibleTextId).toBe(43));
+    expect(mockVerseAudioArgs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bibleTextId: 43, chapterStatus: 'draft' }),
+    );
   });
 
   it('does not read pericopes while drafting verse by verse', async () => {

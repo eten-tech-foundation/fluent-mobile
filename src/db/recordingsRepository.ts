@@ -16,6 +16,7 @@ import {
   shouldClearSelectionForIncomingTake,
   type RecordingVerseRange,
 } from '../utils/recordingRange';
+import { isTakeReadOnly, takeStage } from '../utils/takeStage';
 
 const log = logger.create('RecordingsRepo');
 
@@ -182,6 +183,10 @@ export type AddRecordingTakeInput = {
   recordedByUserId?: number | null;
   /** Project unit the take was recorded in (#613). */
   projectUnitId?: number | null;
+  /** Chapter status when the capture started (#887). */
+  recordedStatus?: string | null;
+  /** Each covered chapter's status then, by number, for a take across chapters. */
+  recordedChapterStatuses?: Record<string, string>;
   granularity?: RecordingGranularity;
   startChapter?: number;
   startVerse?: number;
@@ -379,8 +384,8 @@ export async function addRecordingTake(
          id, bible_text_id, recorded_by_user_id, project_unit_id, local_file_path,
          duration_ms, file_size_bytes, take_number, is_selected, sync_status,
          created_at, updated_at, granularity, start_chapter, start_verse,
-         end_chapter, end_verse
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         end_chapter, end_verse, recorded_status, recorded_chapter_statuses
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.bibleTextId,
@@ -398,6 +403,10 @@ export async function addRecordingTake(
         range.startVerse,
         range.endChapter,
         range.endVerse,
+        takeStage(input.recordedStatus),
+        input.recordedChapterStatuses
+          ? JSON.stringify(input.recordedChapterStatuses)
+          : null,
       ],
     );
   });
@@ -900,6 +909,150 @@ export async function clearRecordingDeletion(id: string): Promise<void> {
 }
 
 /**
+ * Current status of each chapter from `startChapter` to `endChapter`, keyed by
+ * chapter number, in the take's project unit. Read as each capture starts and
+ * stored with the take (#887). A chapter with no assignment here is left out,
+ * as is every chapter when the take has no unit and several units share it.
+ */
+export async function getCoveredChapterStatuses(capture: {
+  bibleTextId: number;
+  startChapter: number;
+  endChapter: number;
+  projectUnitId: number | null;
+}): Promise<Record<string, string>> {
+  // Three copies: uploadProjectUnitSql substitutes the CAST(?) three times.
+  const result = await getDatabase().execute(
+    `SELECT assigned.chapter_number, assigned.status
+     FROM bible_texts bt
+     INNER JOIN chapter_assignments assigned
+       ON assigned.bible_id = bt.bible_id
+      AND assigned.book_id = bt.book_id
+      AND assigned.chapter_number BETWEEN ? AND ?
+     WHERE assigned.project_unit_id = (${uploadProjectUnitSql(
+       'CAST(? AS INTEGER)',
+     )})
+       AND bt.id = ?`,
+    [
+      capture.startChapter,
+      capture.endChapter,
+      capture.projectUnitId,
+      capture.projectUnitId,
+      capture.projectUnitId,
+      capture.bibleTextId,
+    ],
+  );
+  const rows = (result.rows ?? []) as unknown as {
+    chapter_number: number;
+    status: string;
+  }[];
+  return Object.fromEntries(
+    rows.map(row => [String(row.chapter_number), row.status]),
+  );
+}
+
+/**
+ * The one read-only rule (#887), behind both the delete below and what the UI
+ * offers: a take is read-only once any chapter it covers has left the stage
+ * that chapter was in at capture. A send still queued offline has already moved
+ * the local status. `where` filters `r` (recordings) and `bt` (its verse).
+ *
+ * A take is checked in its own project unit only. One with no unit could belong
+ * to any unit assigned the chapter, so it is read-only once any of them moved.
+ * Uploads never guess there; see `uploadProjectUnitSql`.
+ */
+async function findReadOnlyTakeIds(
+  executor: Pick<Transaction, 'execute'>,
+  where: string,
+  params: (string | number | null)[],
+): Promise<string[]> {
+  const result = await executor.execute(
+    `SELECT assigned.status AS chapter_status, assigned.chapter_number,
+            r.id, r.recorded_status, r.recorded_chapter_statuses,
+            bt.chapter_number AS anchor_chapter
+     FROM recordings r
+     INNER JOIN bible_texts bt ON bt.id = r.bible_text_id
+     INNER JOIN chapter_assignments assigned
+       ON assigned.bible_id = bt.bible_id
+      AND assigned.book_id = bt.book_id
+      AND (assigned.chapter_number = bt.chapter_number
+        OR assigned.chapter_number BETWEEN r.start_chapter AND r.end_chapter)
+     WHERE (COALESCE(r.project_unit_id, 0) <= 0
+         OR assigned.project_unit_id = r.project_unit_id)
+       AND ${where}`,
+    params,
+  );
+  const rows = (result.rows ?? []) as unknown as {
+    chapter_status: string;
+    chapter_number: number;
+    id: string;
+    recorded_status: string | null;
+    recorded_chapter_statuses: string | null;
+    anchor_chapter: number;
+  }[];
+  const readOnly = new Set<string>();
+  for (const row of rows) {
+    let recorded: string | null = null;
+    if (row.recorded_chapter_statuses !== null) {
+      const statuses = JSON.parse(row.recorded_chapter_statuses) as Record<
+        string,
+        string | null
+      >;
+      recorded = statuses[String(row.chapter_number)] ?? null;
+    } else if (row.chapter_number === row.anchor_chapter) {
+      // The single status says nothing about the other chapters of a take
+      // recorded before the upgrade, so those stay unknown.
+      recorded = row.recorded_status;
+    }
+    if (isTakeReadOnly(recorded, row.chapter_status)) readOnly.add(row.id);
+  }
+  return [...readOnly];
+}
+
+/**
+ * Ids of this account's takes in a book and project unit that can't be deleted
+ * because their chapter moved on (#887). Same rule as `deleteRecordingTake`.
+ */
+export async function getReadOnlyTakeIds(
+  bibleId: number,
+  bookId: number,
+  projectUnitId: number,
+  recordedByUserId: number | null,
+): Promise<string[]> {
+  const owner = recordedByClause(recordedByUserId, 'r.recorded_by_user_id');
+  return findReadOnlyTakeIds(
+    getDatabase(),
+    `bt.bible_id = ? AND bt.book_id = ?
+       AND (r.project_unit_id IS NULL OR r.project_unit_id = ?)
+       AND ${owner.sql}`,
+    [bibleId, bookId, projectUnitId, ...owner.params],
+  );
+}
+
+/** Which of these takes are read-only (#887). Same rule as the delete. */
+export async function getReadOnlyTakeIdsAmong(
+  ids: readonly string[],
+): Promise<string[]> {
+  if (ids.length === 0) return [];
+  return findReadOnlyTakeIds(
+    getDatabase(),
+    `r.id IN (${ids.map(() => '?').join(', ')})`,
+    [...ids],
+  );
+}
+
+/**
+ * What a delete did. Only `deleted` changed anything: `missing` has no row,
+ * `not-owned` is another account's take, and `read-only` is a take whose
+ * chapter moved on (#887). Callers may remove the audio file only when the row
+ * is gone, so for `deleted` and `missing`.
+ */
+export type DeleteTakeResult =
+  | 'deleted'
+  | 'missing'
+  | 'not-owned'
+  | 'read-only';
+
+/**
  * Delete a take by id. If it was selected, promote the highest remaining
  * `take_number` for that verse + owner (or leave none latest if empty) and
  * mark that promotion pending so the server's active take follows — unless a
@@ -913,14 +1066,19 @@ export async function clearRecordingDeletion(id: string): Promise<void> {
  * user than the active account (#259). Unattributed rows
  * (`recorded_by_user_id = NULL`) are treated as unowned and may be deleted
  * by any active user.
+ *
+ * Also no-ops on a read-only take: one covering a chapter that has left the
+ * stage it was in at capture (#887). Checked in the same transaction as the
+ * delete, so a delete still waiting on its undo can't land after the chapter
+ * was sent. The result is decided in that transaction too.
  */
 export async function deleteRecordingTake(
   id: string,
   options: { receiptServerTakeId?: number | null } = {},
-): Promise<boolean> {
+): Promise<DeleteTakeResult> {
   const db = getDatabase();
   const now = new Date().toISOString();
-  let applied = false;
+  let outcome = 'missing' as DeleteTakeResult;
 
   await db.transaction(async (tx: Transaction) => {
     const existing = await tx.execute(
@@ -957,12 +1115,20 @@ export async function deleteRecordingTake(
         recordedByUserId: row.recorded_by_user_id,
         activeUserId,
       });
+      outcome = 'not-owned';
       return;
     }
 
     const wasSelected = row.is_selected === 1;
     const bibleTextId = row.bible_text_id;
     const deletedRange = rowRange(row);
+
+    if ((await findReadOnlyTakeIds(tx, 'r.id = ?', [id])).length > 0) {
+      log.warn('Ignored delete on read-only take', { id });
+      outcome = 'read-only';
+      return;
+    }
+
     const owner = recordedByClause(row.recorded_by_user_id);
     const unit = projectUnitClause(
       normalizeProjectUnitId(row.project_unit_id),
@@ -1014,7 +1180,7 @@ export async function deleteRecordingTake(
     }
 
     await tx.execute(`DELETE FROM recordings WHERE id = ?`, [id]);
-    applied = true;
+    outcome = 'deleted';
 
     if (!wasSelected) {
       return;
@@ -1093,11 +1259,11 @@ export async function deleteRecordingTake(
     }
   });
 
-  if (applied) {
+  if (outcome === 'deleted') {
     log.info('Recording take deleted', { id });
     // Deleting a pending/failed take must drop the pending/failed header
     // state everywhere immediately (#530 A.1/A.2).
     emitRecordingDataChanged();
   }
-  return applied;
+  return outcome;
 }

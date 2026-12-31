@@ -35,7 +35,7 @@ describe('deleteRecordingTakeWithUploadState', () => {
     jest.clearAllMocks();
     mockReadServerTakeId.mockReturnValue(null);
     mockReadUploadOperation.mockReturnValue(null);
-    mockDeleteRecordingTake.mockResolvedValue(true);
+    mockDeleteRecordingTake.mockResolvedValue('deleted');
   });
 
   it('passes the receipt take id so the server copy is queued for deletion', async () => {
@@ -65,22 +65,27 @@ describe('deleteRecordingTakeWithUploadState', () => {
     });
   });
 
-  it('keeps upload state when the delete did not apply', async () => {
-    mockDeleteRecordingTake.mockResolvedValue(false);
+  it.each(['missing', 'not-owned', 'read-only'])(
+    'passes on %s and keeps upload state when the delete did not apply',
+    async reason => {
+      mockDeleteRecordingTake.mockResolvedValue(reason);
 
-    await deleteRecordingTakeWithUploadState('rec-1');
+      await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toBe(
+        reason,
+      );
 
-    expect(mockClearAllUploadReceipts).not.toHaveBeenCalled();
-    expect(mockClearUploadOperation).not.toHaveBeenCalled();
-  });
+      expect(mockClearAllUploadReceipts).not.toHaveBeenCalled();
+      expect(mockClearUploadOperation).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not reject a committed delete when ledger cleanup throws', async () => {
     mockClearUploadOperation.mockImplementation(() => {
       throw new Error('kv down');
     });
 
-    await expect(
-      deleteRecordingTakeWithUploadState('rec-1'),
-    ).resolves.toBeUndefined();
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toBe(
+      'deleted',
+    );
   });
 });

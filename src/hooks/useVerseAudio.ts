@@ -4,11 +4,14 @@ import {
   addRecordingTake,
   findOfficialAtOtherAnchor,
   getAllTakesForVerse,
+  getCoveredChapterStatuses,
+  getReadOnlyTakeIdsAmong,
   getRecordingById,
   getTakesForVerse,
   selectRecordingTake,
   setCanonicalTake,
   verseHasMultipleRecorders,
+  type DeleteTakeResult,
 } from '../db/repository';
 import type { Recording, RecordingWithOwner } from '../types/db/types';
 import {
@@ -63,7 +66,14 @@ import {
 } from '../services/pausedTakes';
 import { isPausedTakeForeign } from '../services/pausedTakeOwner';
 import { decideRecovery } from '../services/pausedTakeRecovery';
-import { RECORD_FOREIGN_PAUSED_TAKE } from '../constants/messages';
+import { readOnlyShare, takesAtFullVerses } from '../utils/takeLimit';
+import {
+  RECORD_FOREIGN_PAUSED_TAKE,
+  TAKE_LIMIT_DELETE_ONE,
+  TAKE_LIMIT_REACHED,
+  TAKE_LIMIT_READ_ONLY,
+  TAKE_LIMIT_SOME_READ_ONLY,
+} from '../constants/messages';
 
 export type { RecordingUnitCapture };
 
@@ -90,6 +100,10 @@ export type CapturePersistSnapshot = {
   startVerse: number;
   endChapter: number;
   endVerse: number;
+  /** Chapter status at capture; the take is read-only once it moves (#887). */
+  recordedStatus?: string | null;
+  /** Each covered chapter's status then, by number, for a take across chapters. */
+  recordedChapterStatuses?: Record<string, string>;
 };
 
 export type PersistTakeArgs = CapturePersistSnapshot & {
@@ -113,7 +127,10 @@ export type VerseAudioPersistDeps = {
   loadAllTakes?: (bibleTextId: number) => Promise<RecordingWithOwner[]>;
   checkMultipleRecorders?: (bibleTextId: number) => Promise<boolean>;
   countTakesAtView?: (view: VerseViewRef) => Promise<number>;
-  deleteTake?: (id: string) => Promise<void>;
+  /** Resolves what the delete did. */
+  deleteTake?: (id: string) => Promise<DeleteTakeResult>;
+  /** Which of these takes can't be deleted, for the limit's message (#887). */
+  findReadOnlyTakes?: (ids: string[]) => Promise<string[]>;
   selectTake?: (id: string) => Promise<void>;
   /** Re-choosing a selected take whose upload failed (#886). */
   reassertTake?: (id: string) => Promise<boolean>;
@@ -133,6 +150,11 @@ export type UseVerseAudioArgs = {
   chapterAssignmentId?: number | null;
   /** Project unit for this chapter assignment — persisted on each take (#613). */
   projectUnitId?: number | null;
+  /**
+   * The chapter's status as the screen has it. A capture stores the one in
+   * SQLite; this is only the fallback when that can't be read (#887).
+   */
+  chapterStatus?: string | null;
   userId?: number | null;
   /** When set, first recording on an unassigned chapter triggers claim (#268/#270). */
   chapterClaim?: ChapterClaimContext | null;
@@ -229,6 +251,8 @@ export async function defaultPersistTake(
     startVerse: args.startVerse,
     endChapter: args.endChapter,
     endVerse: args.endVerse,
+    recordedStatus: args.recordedStatus,
+    recordedChapterStatuses: args.recordedChapterStatuses,
   });
   await deleteTakeIntermediates(tempUris, finalDest, [scratchAac, scratchM4a]);
   return { id, localFilePath: finalDest };
@@ -265,6 +289,55 @@ function toMarkerCapture(snapshot: CapturePersistSnapshot): PausedTakeCapture {
     startVerse: snapshot.startVerse,
     endChapter: snapshot.endChapter,
     endVerse: snapshot.endVerse,
+    recordedStatus: snapshot.recordedStatus,
+    recordedChapterStatuses: snapshot.recordedChapterStatuses,
+  };
+}
+
+/**
+ * The open chapter's status as a capture starts, plus each covered chapter's
+ * for a unit that crosses chapters (#887). Read from SQLite, because the
+ * passage on screen keeps its old status when a refresh fails after a sync.
+ * `chapterStatus` only fills in for the open chapter when SQLite has no answer.
+ * A failed read must not stop the recording: other chapters stay unknown.
+ */
+async function chapterStatusesAtCapture({
+  bibleTextId,
+  unit,
+  projectUnitId,
+  chapterNumber,
+  chapterStatus,
+}: {
+  bibleTextId: number;
+  unit: RecordingUnitCapture | null;
+  projectUnitId: number | null;
+  chapterNumber: number | undefined;
+  chapterStatus: string | null | undefined;
+}): Promise<
+  Pick<CapturePersistSnapshot, 'recordedStatus' | 'recordedChapterStatuses'>
+> {
+  const openChapter = chapterNumber ?? unit?.startChapter;
+  if (openChapter === undefined) return { recordedStatus: chapterStatus };
+  let statuses: Record<string, string> = {};
+  try {
+    statuses = await getCoveredChapterStatuses({
+      bibleTextId: unit?.anchorBibleTextId ?? bibleTextId,
+      startChapter: unit?.startChapter ?? openChapter,
+      endChapter: unit?.endChapter ?? openChapter,
+      projectUnitId,
+    });
+  } catch (error) {
+    log.warn('Failed to read chapter statuses at capture', { error });
+  }
+  const recordedStatus = statuses[openChapter] ?? chapterStatus;
+  if (unit === null || unit.startChapter === unit.endChapter) {
+    return { recordedStatus };
+  }
+  return {
+    recordedStatus,
+    recordedChapterStatuses: recordedStatus
+      ? { ...statuses, [openChapter]: recordedStatus }
+      : statuses,
   };
 }
 
@@ -283,6 +356,7 @@ export function useVerseAudio({
   bibleTextId,
   chapterAssignmentId = null,
   projectUnitId = null,
+  chapterStatus,
   userId = null,
   chapterClaim = null,
   onChapterClaimed,
@@ -298,6 +372,7 @@ export function useVerseAudio({
   checkMultipleRecorders,
   countTakesAtView: countTakesAtViewArg,
   deleteTake: deleteTakeFn = deleteRecordingTakeWithUploadState,
+  findReadOnlyTakes = getReadOnlyTakeIdsAmong,
   selectTake: selectTakeFn = selectRecordingTake,
   reassertTake: reassertTakeFn = defaultReassertTake,
   designateCanonical: designateCanonicalFn = setCanonicalTake,
@@ -852,9 +927,42 @@ export function useVerseAudio({
     };
   }, [bibleTextId, loadTakesFn, refreshAllTakes]);
 
+  /**
+   * What to say at the take limit. Read-only takes count toward it but can't be
+   * deleted (#887). When that can't be read, it suggests nothing.
+   */
+  const takeLimitMessage = useCallback(
+    async (id: number): Promise<string> => {
+      try {
+        const rows = await loadTakesFn(id);
+        const readOnly = new Set(await findReadOnlyTakes(rows.map(t => t.id)));
+        const full =
+          draftingUnit === 'pericope'
+            ? takesAtFullVerses(rows, recordingUnit?.coveredViews ?? [])
+            : [rows];
+        return {
+          none: TAKE_LIMIT_DELETE_ONE,
+          some: TAKE_LIMIT_SOME_READ_ONLY,
+          blocked: TAKE_LIMIT_READ_ONLY,
+        }[readOnlyShare(full, takeId => readOnly.has(takeId))];
+      } catch (error) {
+        log.warn('Failed to read which takes are read-only', { error });
+        return TAKE_LIMIT_REACHED;
+      }
+    },
+    [draftingUnit, findReadOnlyTakes, loadTakesFn, recordingUnit],
+  );
+
   const start = useCallback(async () => {
     if (bibleTextId === null) return;
     const startTakesLoadKey = takesLoadKey;
+    const reportTakeLimit = async () => {
+      const message = await takeLimitMessage(bibleTextId);
+      // The verse can change during the read; the message isn't about that one.
+      if (takesLoadKeyRef.current === startTakesLoadKey) {
+        setErrorMessage(message);
+      }
+    };
     if (!takesLoadedRef.current) return;
     // The last take is still saving; the reducer would drop this START and
     // leave the mic running with nothing on screen.
@@ -891,15 +999,11 @@ export function useVerseAudio({
         return;
       }
       if (counts.some(c => c >= MAX_RECORDING_TAKES)) {
-        setErrorMessage(
-          'Maximum of 5 takes reached. Delete a take before recording another.',
-        );
+        await reportTakeLimit();
         return;
       }
     } else if (!canRecordNewTake) {
-      setErrorMessage(
-        'Maximum of 5 takes reached. Delete a take before recording another.',
-      );
+      await reportTakeLimit();
       return;
     }
     try {
@@ -909,6 +1013,13 @@ export function useVerseAudio({
       ) {
         return;
       }
+      const statusesAtCapture = await chapterStatusesAtCapture({
+        bibleTextId,
+        unit: recordingUnit,
+        projectUnitId,
+        chapterNumber,
+        chapterStatus,
+      });
       // Stop review playback first so re-record from `playing` can transition
       // and so audio mode is free for the mic (see createRecordingEngine).
       try {
@@ -935,6 +1046,7 @@ export function useVerseAudio({
         startVerse: recordingUnit?.startVerse ?? verseNumber ?? 0,
         endChapter: recordingUnit?.endChapter ?? chapterNumber ?? 0,
         endVerse: recordingUnit?.endVerse ?? verseNumber ?? 0,
+        ...statusesAtCapture,
       };
       log.debug('starting capture', {
         draftingUnit,
@@ -957,6 +1069,7 @@ export function useVerseAudio({
     bibleTextId,
     canRecordNewTake,
     chapterNumber,
+    chapterStatus,
     clearStitchQueue,
     countTakesAtView,
     draftingUnit,
@@ -966,6 +1079,7 @@ export function useVerseAudio({
     recordingUnit,
     sessionKey,
     state,
+    takeLimitMessage,
     takesLoadKey,
     userId,
     verseNumber,
@@ -1747,8 +1861,14 @@ export function useVerseAudio({
     syncStitchBase,
   ]);
 
+  /**
+   * Resolves what the delete did, so the caller can say when a read-only take
+   * was kept (#887). Undefined when it failed with the take still there, which
+   * is reported here as an audio error.
+   */
   const deleteTake = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<DeleteTakeResult | undefined> => {
+      let result: DeleteTakeResult | undefined;
       // Bound to the query this callback was built for, not the current one: a
       // retained callback (a confirmation can outlive the verse) would
       // otherwise read the new key while still using the old verse's loader.
@@ -1771,9 +1891,12 @@ export function useVerseAudio({
           setPlayingTakeId(null);
           setLoadedTakeId(null);
         }
-        await deleteTakeFn(id);
-        notifyPendingUploads();
-        if (target?.localFilePath) {
+        result = await deleteTakeFn(id);
+        if (result === 'deleted') notifyPendingUploads();
+        // A read-only take (#887) or another account's keeps its row, so its
+        // audio must stay too. A missing row leaves only the file to remove.
+        const rowGone = result === 'deleted' || result === 'missing';
+        if (rowGone && target?.localFilePath) {
           await deleteFile(target.localFilePath).catch(() => {
             // best-effort — DB row is already gone, don't block the UI on a stray file
           });
@@ -1782,7 +1905,7 @@ export function useVerseAudio({
         // The query changed or was re-activated while this ran: the active
         // query loads its own rows, so these must not replace them or mark that
         // list loaded. The delete itself is already done.
-        if (!isCurrent()) return;
+        if (!isCurrent()) return result;
         setTakes(rows);
         // Ready only once this key's own load, paused-take check included, has
         // settled; while that is still running it marks the list ready itself.
@@ -1794,7 +1917,7 @@ export function useVerseAudio({
         if (bibleTextId !== null) {
           await refreshAllTakes(bibleTextId);
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return result;
         // Another take still playing keeps playing; REHYDRATE would drop
         // the state to recorded under it.
         if (!(state === 'playing' && loadedTakeId !== id)) {
@@ -1818,13 +1941,14 @@ export function useVerseAudio({
           log.warn('deleteTake failed for a verse that is no longer active', {
             message: error instanceof Error ? error.message : String(error),
           });
-          return;
+          return result;
         }
         const message =
           error instanceof Error ? error.message : 'delete failed';
         setErrorMessage(message);
         dispatch({ type: 'ERROR', message });
       }
+      return result;
     },
     [
       bibleTextId,

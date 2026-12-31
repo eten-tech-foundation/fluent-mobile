@@ -99,6 +99,33 @@ describe('TakeFan', () => {
     expect(screen.queryByText('2')).toBeNull();
   });
 
+  it('offers TalkBack no Delete on a read-only take (#887)', async () => {
+    const onDelete = jest.fn();
+    const onSelect = jest.fn();
+    await render(
+      <TakeFan
+        takes={[
+          { id: 'a', takeNumber: 1, official: false, readOnly: true },
+          { id: 'b', takeNumber: 2, official: false, selected: true },
+        ]}
+        frontId="b"
+        onSelect={onSelect}
+        onDelete={onDelete}
+      />,
+    );
+
+    const readOnly = screen.getByLabelText('Take 1');
+    expect(readOnly.props.accessibilityActions).toBeUndefined();
+    expect(
+      screen.getByLabelText('Take 2, selected').props.accessibilityActions,
+    ).toEqual([expect.objectContaining({ name: 'delete' })]);
+
+    // It can still be brought to the front, to play or make official.
+    await fireEvent.press(readOnly);
+    expect(onSelect).toHaveBeenCalledWith('a');
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
   it('offers Delete to TalkBack, and undoes a deleted take on tap', async () => {
     const onSelect = jest.fn();
     const onDelete = jest.fn();

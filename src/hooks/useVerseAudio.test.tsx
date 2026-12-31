@@ -4,7 +4,11 @@ import { emitUploadSessionEvent } from '../services/syncEvents';
 import { emitRecordingDataChanged } from '../services/recordingDataEvents';
 import { useVerseAudio } from './useVerseAudio';
 import type { Recording } from '../types/db/types';
-import { verseHasMultipleRecorders } from '../db/repository';
+import {
+  getCoveredChapterStatuses,
+  verseHasMultipleRecorders,
+  type DeleteTakeResult,
+} from '../db/repository';
 
 const mockRecordingStart = jest.fn();
 const mockRecordingStop = jest.fn();
@@ -131,6 +135,8 @@ jest.mock('../db/repository', () => ({
   deleteRecordingTake: jest.fn(),
   getTakesForVerse: jest.fn(),
   getAllTakesForVerse: jest.fn().mockResolvedValue([]),
+  getCoveredChapterStatuses: jest.fn(),
+  getReadOnlyTakeIdsAmong: jest.fn().mockResolvedValue([]),
   verseHasMultipleRecorders: jest.fn().mockResolvedValue(false),
   selectRecordingTake: jest.fn(),
   findOfficialAtOtherAnchor: jest.fn().mockResolvedValue(null),
@@ -218,11 +224,12 @@ describe('useVerseAudio', () => {
       connectionType: 'wifi',
     });
     loadTakes.mockResolvedValue([]);
+    jest.mocked(getCoveredChapterStatuses).mockResolvedValue({});
     persistTake.mockResolvedValue({
       id: 'rec_new',
       localFilePath: '/recordings/rec_new.m4a',
     });
-    deleteTake.mockResolvedValue(undefined);
+    deleteTake.mockResolvedValue('deleted');
     selectTake.mockResolvedValue(undefined);
     mockRecordingState.status = 'idle';
     mockRecordingStart.mockImplementation(async () => {
@@ -806,6 +813,436 @@ describe('useVerseAudio', () => {
     expect(mockNotifyPendingUploads).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['read-only', 'not-owned'] as const)(
+    'keeps the audio file of a take whose delete was refused as %s (#887)',
+    async reason => {
+      const take = makeTake();
+      loadTakes.mockResolvedValue([take]);
+      deleteTake.mockResolvedValue(reason);
+      const { result } = await renderHook(() =>
+        useVerseAudio(verseAudioArgs()),
+      );
+      await waitFor(() => expect(result.current.takes).toEqual([take]));
+
+      let outcome: string | undefined;
+      await act(async () => {
+        outcome = await result.current.deleteTake('rec_1');
+      });
+
+      expect(outcome).toBe(reason);
+      expect(deleteTake).toHaveBeenCalledWith('rec_1');
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+      expect(mockNotifyPendingUploads).not.toHaveBeenCalled();
+      expect(result.current.takes).toEqual([take]);
+    },
+  );
+
+  it('removes the audio file of a take whose row is already gone (#887)', async () => {
+    loadTakes.mockResolvedValueOnce([makeTake()]).mockResolvedValue([]);
+    deleteTake.mockResolvedValue('missing');
+    const { result } = await renderHook(() => useVerseAudio(verseAudioArgs()));
+    await waitFor(() => expect(result.current.takes).toHaveLength(1));
+
+    let outcome: string | undefined;
+    await act(async () => {
+      outcome = await result.current.deleteTake('rec_1');
+    });
+
+    expect(outcome).toBe('missing');
+    expect(mockDeleteFile).toHaveBeenCalledWith('/recordings/rec_1.m4a');
+    expect(mockNotifyPendingUploads).not.toHaveBeenCalled();
+    expect(result.current.takes).toEqual([]);
+  });
+
+  it('resolves undefined and keeps the audio file when the delete throws', async () => {
+    loadTakes.mockResolvedValue([makeTake()]);
+    deleteTake.mockRejectedValue(new Error('db'));
+    const { result } = await renderHook(() => useVerseAudio(verseAudioArgs()));
+    await waitFor(() => expect(result.current.takes).toHaveLength(1));
+
+    let outcome: string | undefined = 'unset';
+    await act(async () => {
+      outcome = await result.current.deleteTake('rec_1');
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(mockDeleteFile).not.toHaveBeenCalled();
+    expect(result.current.errorMessage).toBe('db');
+  });
+
+  describe('the take limit with read-only takes (#887)', () => {
+    const NORMAL =
+      'Maximum of 5 takes reached. Delete a take before recording another.';
+    const SOME =
+      'Maximum of 5 takes reached. Delete a take from the current status before recording another.';
+    const NONE =
+      "Maximum of 5 takes reached. They can't be deleted, so there's no room for another.";
+    const ids = ['t1', 't2', 't3', 't4', 't5'];
+
+    it.each([
+      ['none are read-only', [], NORMAL],
+      ['some are read-only', ['t1', 't2'], SOME],
+      ['all are read-only', ids, NONE],
+    ])('in verse mode, when %s', async (_case, readOnly, message) => {
+      loadTakes.mockResolvedValue(
+        ids.map((id, i) => makeTake({ id, takeNumber: i + 1 })),
+      );
+      const findReadOnlyTakes = jest.fn().mockResolvedValue(readOnly);
+      const { result } = await renderHook(() =>
+        useVerseAudio({ ...verseAudioArgs(), findReadOnlyTakes }),
+      );
+      await waitFor(() => expect(result.current.canRecordNewTake).toBe(false));
+
+      await act(async () => {
+        await result.current.start();
+      });
+
+      expect(findReadOnlyTakes).toHaveBeenCalledWith(ids);
+      expect(result.current.errorMessage).toBe(message);
+      expect(mockRecordingStart).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['none are read-only', [], NORMAL],
+      // A take on a verse with room doesn't change the full verse's message.
+      ['only a take elsewhere is', ['elsewhere'], NORMAL],
+      ['some are read-only', ['t1', 't2'], SOME],
+      ['all are read-only', ids, NONE],
+    ])('over a passage, when %s', async (_case, readOnly, message) => {
+      const full = ids.map((id, i) =>
+        makeTake({
+          id,
+          takeNumber: i + 1,
+          bibleTextId: 107,
+          startVerse: 7,
+          endVerse: 7,
+        }),
+      );
+      loadTakes.mockResolvedValue([
+        makeTake({ id: 'elsewhere', bibleTextId: 103, startVerse: 3 }),
+        ...full,
+      ]);
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          bibleTextId: 103,
+          draftingUnit: 'pericope',
+          chapterNumber: 1,
+          verseNumber: 3,
+          countTakesAtView: async view => (view.verseNumber === 7 ? 5 : 1),
+          findReadOnlyTakes: async () => readOnly,
+          recordingUnit: {
+            granularity: 'pericope',
+            startChapter: 1,
+            startVerse: 3,
+            endChapter: 1,
+            endVerse: 7,
+            anchorBibleTextId: 103,
+            coveredViews: [
+              { bibleTextId: 103, chapterNumber: 1, verseNumber: 3 },
+              { bibleTextId: 107, chapterNumber: 1, verseNumber: 7 },
+            ],
+          },
+        }),
+      );
+      await waitFor(() => expect(result.current.canRecordNewTake).toBe(false));
+
+      await act(async () => {
+        await result.current.start();
+      });
+
+      expect(result.current.errorMessage).toBe(message);
+      expect(mockRecordingStart).not.toHaveBeenCalled();
+    });
+
+    it("doesn't suggest a delete when it can't tell which takes are read-only", async () => {
+      loadTakes.mockResolvedValue(ids.map(id => makeTake({ id })));
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          findReadOnlyTakes: async () => {
+            throw new Error('db');
+          },
+        }),
+      );
+      await waitFor(() => expect(result.current.canRecordNewTake).toBe(false));
+
+      await act(async () => {
+        await result.current.start();
+      });
+
+      expect(result.current.errorMessage).toBe('Maximum of 5 takes reached.');
+      expect(mockRecordingStart).not.toHaveBeenCalled();
+    });
+  });
+
+  it('stores the chapter status from when the capture started (#887)', async () => {
+    const { result, rerender } = await renderHook(
+      ({ chapterStatus }: { chapterStatus: string }) =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          chapterAssignmentId: 7,
+          chapterNumber: 1,
+          verseNumber: 3,
+          chapterStatus,
+        }),
+      { initialProps: { chapterStatus: 'draft' } },
+    );
+    await waitFor(() => expect(result.current.state).toBe('idle'));
+    await act(async () => {
+      await result.current.start();
+    });
+
+    // The chapter moves on while the take is still being recorded.
+    await rerender({ chapterStatus: 'peer_check' });
+    await act(async () => {
+      await result.current.pause();
+    });
+    expect(mockUpsertPausedTake).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capture: expect.objectContaining({ recordedStatus: 'draft' }),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+    expect(persistTake).toHaveBeenCalledWith(
+      expect.objectContaining({ recordedStatus: 'draft' }),
+    );
+  });
+
+  it.each<[string, () => Promise<Record<string, string>>, string]>([
+    [
+      'the SQLite status over a stale passage status',
+      async () => ({ 1: 'linguist_check' }),
+      'linguist_check',
+    ],
+    [
+      'the passage status when SQLite has none',
+      async () => ({}),
+      'community_review',
+    ],
+    [
+      'the passage status when SQLite cannot be read',
+      async () => {
+        throw new Error('db down');
+      },
+      'community_review',
+    ],
+  ])(
+    'stores %s for a single-chapter capture (#887)',
+    async (_name, read, recordedStatus) => {
+      jest.mocked(getCoveredChapterStatuses).mockImplementation(read);
+      const { result } = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          chapterAssignmentId: 7,
+          projectUnitId: 580,
+          chapterNumber: 1,
+          verseNumber: 3,
+          chapterStatus: 'community_review',
+        }),
+      );
+      await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+      await act(async () => {
+        await result.current.start();
+      });
+      expect(getCoveredChapterStatuses).toHaveBeenCalledWith({
+        bibleTextId: 42,
+        startChapter: 1,
+        endChapter: 1,
+        projectUnitId: 580,
+      });
+      expect(result.current.state).toBe('recording');
+
+      await act(async () => {
+        await result.current.stop();
+      });
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedStatus }),
+      );
+      const savedTake = jest.mocked(persistTake).mock.calls[0]?.[0];
+      expect(savedTake).not.toHaveProperty('recordedChapterStatuses');
+    },
+  );
+
+  it('does not record when the verse changes while the status is read (#887)', async () => {
+    let release!: (statuses: Record<string, string>) => void;
+    jest.mocked(getCoveredChapterStatuses).mockReturnValueOnce(
+      new Promise(resolve => {
+        release = resolve;
+      }),
+    );
+    const { result, rerender } = await renderHook(
+      ({ verseNumber }: { verseNumber: number }) =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          bibleTextId: 41 + verseNumber,
+          chapterNumber: 1,
+          verseNumber,
+        }),
+      { initialProps: { verseNumber: 1 } },
+    );
+    await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+
+    let started!: Promise<void>;
+    await act(async () => {
+      started = result.current.start();
+    });
+    expect(getCoveredChapterStatuses).toHaveBeenCalledTimes(1);
+    await rerender({ verseNumber: 2 });
+    await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+    await act(async () => {
+      release({ 1: 'draft' });
+      await started;
+    });
+
+    expect(mockRecordingStart).not.toHaveBeenCalled();
+    expect(result.current.state).toBe('idle');
+  });
+
+  it('keeps the original status when a paused take is resumed after its chapter moved (#887)', async () => {
+    const readStatuses = jest.mocked(getCoveredChapterStatuses);
+    readStatuses.mockResolvedValue({ 1: 'community_review' });
+    const { result } = await renderHook(() =>
+      useVerseAudio({
+        ...recoveryArgs(),
+        chapterStatus: 'community_review',
+      }),
+    );
+    await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+    await act(async () => {
+      await result.current.start();
+    });
+    await act(async () => {
+      await result.current.pause();
+    });
+
+    readStatuses.mockResolvedValue({ 1: 'linguist_check' });
+    await act(async () => {
+      await result.current.resume();
+    });
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(persistTake).toHaveBeenCalledWith(
+      expect.objectContaining({ recordedStatus: 'community_review' }),
+    );
+  });
+
+  it('keeps the stored statuses when a recovered take is resumed after its chapter moved (#887)', async () => {
+    const statuses = {
+      recordedStatus: 'community_review',
+      recordedChapterStatuses: { 1: 'community_review', 2: 'draft' },
+    };
+    mockPausedMarkers.push({
+      ...recoveredMarker(),
+      capture: {
+        bibleTextId: 42,
+        granularity: 'pericope',
+        startChapter: 1,
+        startVerse: 3,
+        endChapter: 2,
+        endVerse: 1,
+        ...statuses,
+      },
+    });
+    const moved = { 1: 'linguist_check', 2: 'peer_check' };
+    jest.mocked(getCoveredChapterStatuses).mockResolvedValue(moved);
+    const { result } = await renderHook(() =>
+      useVerseAudio({ ...recoveryArgs(), chapterStatus: 'linguist_check' }),
+    );
+    await waitFor(() => expect(result.current.state).toBe('paused'));
+
+    await act(async () => {
+      await result.current.resume();
+    });
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(persistTake).toHaveBeenCalledWith(expect.objectContaining(statuses));
+  });
+
+  type Statuses = Record<string, string>;
+  it.each<[string, () => Promise<Statuses>, string, Statuses]>([
+    [
+      'the SQLite statuses over a stale passage status',
+      async () => ({ 1: 'draft', 2: 'linguist_check' }),
+      'linguist_check',
+      { 1: 'draft', 2: 'linguist_check' },
+    ],
+    [
+      'the passage status only for an open chapter SQLite lacks',
+      async () => ({ 1: 'draft' }),
+      'community_review',
+      { 1: 'draft', 2: 'community_review' },
+    ],
+    [
+      'only the open chapter, from the passage, when SQLite cannot be read',
+      async () => {
+        throw new Error('db down');
+      },
+      'community_review',
+      { 2: 'community_review' },
+    ],
+  ])(
+    'stores %s for a passage across chapters (#887)',
+    async (_name, read, recordedStatus, recordedChapterStatuses) => {
+      jest.mocked(getCoveredChapterStatuses).mockImplementation(read);
+      const args = {
+        ...verseAudioArgs(),
+        chapterAssignmentId: 7,
+        projectUnitId: 580,
+        chapterNumber: 2,
+        verseNumber: 1,
+        chapterStatus: 'community_review',
+        draftingUnit: 'pericope' as const,
+        countTakesAtView: jest.fn().mockResolvedValue(0),
+        recordingUnit: {
+          granularity: 'pericope' as const,
+          startChapter: 1,
+          startVerse: 30,
+          endChapter: 2,
+          endVerse: 3,
+          anchorBibleTextId: 41,
+          coveredViews: [{ bibleTextId: 42, chapterNumber: 2, verseNumber: 1 }],
+        },
+      };
+      const { result } = await renderHook(() => useVerseAudio(args));
+      await waitFor(() => expect(result.current.takesLoaded).toBe(true));
+      await act(async () => {
+        await result.current.start();
+      });
+      expect(getCoveredChapterStatuses).toHaveBeenCalledWith({
+        bibleTextId: 41,
+        startChapter: 1,
+        endChapter: 2,
+        projectUnitId: 580,
+      });
+
+      await act(async () => {
+        await result.current.pause();
+      });
+      expect(mockUpsertPausedTake).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          capture: expect.objectContaining({
+            recordedStatus,
+            recordedChapterStatuses,
+          }),
+        }),
+      );
+      await act(async () => {
+        await result.current.stop();
+      });
+      expect(persistTake).toHaveBeenCalledWith(
+        expect.objectContaining({ recordedStatus, recordedChapterStatuses }),
+      );
+    },
+  );
+
   it('writes a paused-take marker, with its account, when recording is paused', async () => {
     const { result } = await renderHook(() =>
       useVerseAudio({
@@ -1252,8 +1689,8 @@ describe('useVerseAudio', () => {
     let finishDelete!: () => void;
     deleteTake.mockImplementation(
       () =>
-        new Promise<void>(resolve => {
-          finishDelete = resolve;
+        new Promise<DeleteTakeResult>(resolve => {
+          finishDelete = () => resolve('deleted');
         }),
     );
     const { result, rerender } = await renderHook(
@@ -1263,7 +1700,7 @@ describe('useVerseAudio', () => {
     );
     await waitFor(() => expect(result.current.takesLoaded).toBe(true));
 
-    let deleting!: Promise<void>;
+    let deleting!: Promise<DeleteTakeResult | undefined>;
     await act(async () => {
       deleting = result.current.deleteTake('rec_a');
     });
@@ -1339,7 +1776,7 @@ describe('useVerseAudio', () => {
             releaseOldAllTakes = resolve;
           }),
       );
-      let deleting!: Promise<void>;
+      let deleting!: Promise<DeleteTakeResult | undefined>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });
@@ -1366,8 +1803,8 @@ describe('useVerseAudio', () => {
       let finishDelete!: () => void;
       deleteTake.mockImplementation(
         () =>
-          new Promise<void>(resolve => {
-            finishDelete = resolve;
+          new Promise<DeleteTakeResult>(resolve => {
+            finishDelete = () => resolve('deleted');
           }),
       );
       const { result, rerender } = await renderHook(
@@ -1377,7 +1814,7 @@ describe('useVerseAudio', () => {
       );
       await waitFor(() => expect(result.current.takesLoaded).toBe(true));
 
-      let deleting!: Promise<void>;
+      let deleting!: Promise<DeleteTakeResult | undefined>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });
@@ -1473,7 +1910,7 @@ describe('useVerseAudio', () => {
             releaseRefresh = resolve;
           }),
       );
-      let deleting!: Promise<void>;
+      let deleting!: Promise<DeleteTakeResult | undefined>;
       await act(async () => {
         deleting = result.current.deleteTake('rec_a');
       });
@@ -1596,7 +2033,7 @@ describe('useVerseAudio', () => {
       localFilePath: '/recordings/rec_2.m4a',
     });
     loadTakes.mockResolvedValue([take, other]);
-    deleteTake.mockResolvedValue(undefined);
+    deleteTake.mockResolvedValue('deleted');
 
     const { result } = await renderHook(() => useVerseAudio(verseAudioArgs()));
 
@@ -3140,7 +3577,7 @@ describe('useVerseAudio', () => {
 
   it('abandons the stitched queue when a take is deleted', async () => {
     loadTakes.mockResolvedValue([makeTake()]);
-    deleteTake.mockResolvedValue(undefined);
+    deleteTake.mockResolvedValue('deleted');
     const stitchedRow = makeStitchedRow();
 
     const { result, rerender } = await renderHook(() =>

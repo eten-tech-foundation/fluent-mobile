@@ -201,6 +201,7 @@ export function useRecordSession({
     bibleTextId: captureBibleTextId,
     chapterAssignmentId: chapterData.id,
     projectUnitId: chapterData.projectUnitId,
+    chapterStatus: chapterData.status,
     userId,
     chapterClaim: {
       bibleId: chapterData.bibleId,

@@ -3,9 +3,19 @@ import { AccessibilityInfo, Alert } from 'react-native';
 import {
   RECORD_AUDIO_CONFLICT_WARNING,
   RECORD_MAX_IN_PASSAGE_TAKES,
+  RECORD_MAX_IN_PASSAGE_TAKES_READ_ONLY,
+  RECORD_MAX_IN_PASSAGE_TAKES_SOME_READ_ONLY,
   RECORD_MAX_TAKES,
+  RECORD_MAX_TAKES_READ_ONLY,
+  RECORD_MAX_TAKES_SOME_READ_ONLY,
   RECORD_MAX_WITH_PASSAGE_TAKES,
+  RECORD_MAX_WITH_PASSAGE_TAKES_OWN_READ_ONLY,
+  RECORD_MAX_WITH_PASSAGE_TAKES_READ_ONLY,
+  RECORD_MAX_WITH_PASSAGE_TAKES_SOME_READ_ONLY,
   RECORD_MAX_VERSE_TAKES,
+  RECORD_MAX_VERSE_TAKES_READ_ONLY,
+  RECORD_MAX_VERSE_TAKES_SOME_READ_ONLY,
+  RECORD_MAX_VERSE_TAKES_VERSES_READ_ONLY,
   RECORD_NO_PERICOPE,
   RECORD_NOT_OPEN,
   RECORD_OVER_PASSAGE_CANCEL,
@@ -30,6 +40,8 @@ import {
   RECORD_VERSE_BY_VERSE,
   recordedOnTheirOwn,
   pickOverVersesTitle,
+  TAKE_DELETE_REFUSED_MESSAGE,
+  TAKE_DELETE_REFUSED_TITLE,
 } from '../../../../constants/messages';
 import { MAX_RECORDING_TAKES } from '../../../../constants/recordingTakes';
 import { chapterHasUnuploadableSelectedTakes } from '../../../../db/queries';
@@ -50,6 +62,7 @@ import {
 } from '../../../../utils/crossGranularityRows';
 import { rangeCoversVerse } from '../../../../utils/recordingRange';
 import { hasProjectTranslatorGrant } from '../../../../utils/myWorkDraftDownload';
+import { readOnlyShare, takesAtFullVerses } from '../../../../utils/takeLimit';
 import type { RecordStatus } from './Footer';
 import type { FrontTake } from './TakeCard';
 import type { RecordKeys } from './PlayerKeys';
@@ -278,13 +291,20 @@ export function useRecorder({
   // the rest, including handing off the selection. The wave stays until that
   // commit finishes, so Undo still has it.
   const deletion = usePendingDelete(async id => {
-    await verseAudio.deleteTake(id);
-    setLevelsByTake(prev => {
-      if (!prev.has(id)) return prev;
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
-    });
+    const result = await verseAudio.deleteTake(id);
+    if (result === 'read-only') {
+      // Refused (#887): the take comes back, after it was announced as deleted.
+      // TalkBack reads the alert, so it isn't announced as well.
+      Alert.alert(TAKE_DELETE_REFUSED_TITLE, TAKE_DELETE_REFUSED_MESSAGE);
+    } else if (result === 'deleted' || result === 'missing') {
+      // Any other result left the take in place, so its wave stays with it.
+      setLevelsByTake(prev => {
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
+    }
     // The hero's takes line falls back to the loaded passage once none are left.
     onReload();
   });
@@ -496,6 +516,7 @@ export function useRecorder({
       // While the verses are the draft, no passage take is picked.
       selected: !verseDraft && t.id === pickedTake?.id,
       deleted: t.id === pendingId,
+      readOnly: passage.readOnlyTakeIds.includes(t.id),
     })),
   );
   if (held) {
@@ -669,14 +690,7 @@ export function useRecorder({
     ? RECORD_PAUSED_TAKE
     : cannotRecord ??
       (atCap && (verseMode || session.activeRecordingUnit !== null)
-        ? // The cap is per verse, so verse-by-verse takes count too.
-          passageTakes.length >= MAX_RECORDING_TAKES
-          ? RECORD_MAX_TAKES
-          : verseMode
-          ? passageTakes.length === 0
-            ? RECORD_MAX_IN_PASSAGE_TAKES
-            : RECORD_MAX_WITH_PASSAGE_TAKES
-          : RECORD_MAX_VERSE_TAKES
+        ? takeLimitReason()
         : coveringTake && passageTakes.length === 0
         ? recordInPassageTake(coveringTake.takeNumber)
         : null);
@@ -707,9 +721,63 @@ export function useRecorder({
     });
   }
 
+  function isReadOnly(id: string) {
+    return passage.readOnlyTakeIds.includes(id);
+  }
+
+  /**
+   * Which takes fill the limit, and what can be deleted to make room. Read-only
+   * takes count (#887) but can't be deleted, so it never asks for one of those.
+   */
+  function takeLimitReason(): string {
+    if (passageTakes.length >= MAX_RECORDING_TAKES) {
+      return {
+        none: RECORD_MAX_TAKES,
+        some: RECORD_MAX_TAKES_SOME_READ_ONLY,
+        blocked: RECORD_MAX_TAKES_READ_ONLY,
+      }[readOnlyShare([passageTakes], isReadOnly)];
+    }
+    if (verseMode) {
+      const share = readOnlyShare(
+        [[...passageTakes, ...coverTakes]],
+        isReadOnly,
+      );
+      if (passageTakes.length === 0) {
+        return {
+          none: RECORD_MAX_IN_PASSAGE_TAKES,
+          some: RECORD_MAX_IN_PASSAGE_TAKES_SOME_READ_ONLY,
+          blocked: RECORD_MAX_IN_PASSAGE_TAKES_READ_ONLY,
+        }[share];
+      }
+      return {
+        none: RECORD_MAX_WITH_PASSAGE_TAKES,
+        // Passage takes can't be deleted from verse mode.
+        some: passageTakes.some(t => !isReadOnly(t.id))
+          ? RECORD_MAX_WITH_PASSAGE_TAKES_SOME_READ_ONLY
+          : RECORD_MAX_WITH_PASSAGE_TAKES_OWN_READ_ONLY,
+        blocked: RECORD_MAX_WITH_PASSAGE_TAKES_READ_ONLY,
+      }[share];
+    }
+    // The cap is per verse, so verse-by-verse takes count too.
+    const full = takesAtFullVerses(
+      verseAudio.takes,
+      session.activeRecordingUnit?.coveredViews ?? [],
+    );
+    return {
+      none: RECORD_MAX_VERSE_TAKES,
+      some: full.every(group =>
+        group.some(t => t.granularity !== 'pericope' && !isReadOnly(t.id)),
+      )
+        ? RECORD_MAX_VERSE_TAKES_SOME_READ_ONLY
+        : RECORD_MAX_VERSE_TAKES_VERSES_READ_ONLY,
+      blocked: RECORD_MAX_VERSE_TAKES_READ_ONLY,
+    }[readOnlyShare(full, isReadOnly)];
+  }
+
   function deleteTake(id: string) {
     const target = passageTakes.find(t => t.id === id);
     if (!target) return;
+    if (isReadOnly(id)) return;
     if (verseAudio.state === 'playing' && verseAudio.playingTakeId === id) {
       void verseAudio.pausePlayback();
     }

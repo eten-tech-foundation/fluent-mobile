@@ -2146,6 +2146,8 @@ export {
   getLatestRecordingForVerse,
   getTakesForVerse,
   getAllTakesForVerse,
+  getCoveredChapterStatuses,
+  getReadOnlyTakeIdsAmong,
   verseHasMultipleRecorders,
   deleteRecordingTake,
   selectRecordingTake,
@@ -2157,6 +2159,7 @@ export {
 } from './recordingsRepository';
 export type {
   AddRecordingTakeInput,
+  DeleteTakeResult,
   VerseTakeView,
 } from './recordingsRepository';
 

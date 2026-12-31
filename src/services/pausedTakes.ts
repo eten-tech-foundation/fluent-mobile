@@ -13,6 +13,15 @@ export type PausedTakeCapture = {
   startVerse: number;
   endChapter: number;
   endVerse: number;
+  /**
+   * Chapter status when the capture started (#887). Absent on markers paused
+   * before the upgrade. Accepted limit: such a take saves with no status, so
+   * past Draft it is read-only at once, even if its chapter never moved. It
+   * happens once per upgrade and never lets an earlier take be deleted.
+   */
+  recordedStatus?: string | null;
+  /** Each covered chapter's status then, by number, for a take across chapters. */
+  recordedChapterStatuses?: Record<string, string>;
 };
 
 export type PausedTakeMarker = {

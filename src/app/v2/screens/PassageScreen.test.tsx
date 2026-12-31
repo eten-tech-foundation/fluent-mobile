@@ -11,6 +11,7 @@ import {
 } from '@testing-library/react-native';
 import { getAnimatedStyle } from 'react-native-reanimated';
 import PassageScreen from './PassageScreen';
+import type { DeleteTakeResult } from '../../../db/repository';
 import { useAccountActions } from '../../../hooks/useAccountActions';
 import type { TranslationNoteItem } from '../../../types/resources/translationNotes';
 import type { TranslationNotesLoadState } from '../../../hooks/useTranslationNotesForUnit';
@@ -61,7 +62,9 @@ const mockPlayTake = jest.fn(async () => {});
 const mockPlayStitched = jest.fn(async (_row: unknown) => {});
 const mockPauseTake = jest.fn(async () => {});
 const mockStopPlayback = jest.fn(async () => {});
-const mockDeleteTake = jest.fn(async (_id: string) => {});
+const mockDeleteTake = jest.fn(
+  async (_id: string): Promise<DeleteTakeResult> => 'deleted',
+);
 const mockSelectTake = jest.fn(async (_id: string) => true);
 const mockSetCanonical = jest.fn(async (_id: string) => true);
 const mockBlockReplacement = jest.fn(async (_id: string) => false);
@@ -359,6 +362,11 @@ jest.mock('../../../db/queries', () => ({
   hasPendingStageAdvance: async () => false,
 }));
 
+jest.mock('../../../db/recordingsRepository', () => ({
+  ...jest.requireActual('../../../db/recordingsRepository'),
+  getReadOnlyTakeIds: async () => [],
+}));
+
 jest.mock('../../../navigation/AuthSessionProvider', () => ({
   useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
@@ -531,6 +539,7 @@ const ready: Extract<Passage, { status: 'ready' }> = {
     sourceLanguageCode: 'tel',
   } as Extract<Passage, { status: 'ready' }>['assignment'],
   chapterVerseCount: 72,
+  readOnlyTakeIds: [],
   waitingToSend: false,
   takes: [
     {
@@ -3498,7 +3507,10 @@ describe('PassageScreen', () => {
       it('when the step waits on a delete', async () => {
         let finishDelete = () => {};
         mockDeleteTake.mockImplementationOnce(
-          () => new Promise<void>(resolve => (finishDelete = resolve)),
+          () =>
+            new Promise<DeleteTakeResult>(resolve => {
+              finishDelete = () => resolve('deleted');
+            }),
         );
         mockSession = { ...mockSession, takes: verseTakes };
         await render(<PassageScreen />);
@@ -3944,7 +3956,10 @@ describe('PassageScreen', () => {
   it("doesn't start recording if the player closed while the delete ran", async () => {
     let finish = () => {};
     mockDeleteTake.mockImplementationOnce(
-      () => new Promise<void>(resolve => (finish = resolve)),
+      () =>
+        new Promise<DeleteTakeResult>(resolve => {
+          finish = () => resolve('deleted');
+        }),
     );
     mockSession = { ...mockSession, takes: [take(1), take(2)] };
     await render(<PassageScreen />);

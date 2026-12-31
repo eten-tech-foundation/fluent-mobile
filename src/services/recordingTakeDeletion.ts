@@ -1,4 +1,4 @@
-import { deleteRecordingTake } from '../db/repository';
+import { deleteRecordingTake, type DeleteTakeResult } from '../db/repository';
 import {
   clearAllUploadReceipts,
   readUploadReceiptServerTakeId,
@@ -15,16 +15,18 @@ const log = logger.create('RecordingTakeDeletion');
  * Delete a local take and the upload ledger kept for it in KV. A receipt's
  * server take id is handed to the delete so the server copy is still queued
  * for removal (#716) when the accepted upload never got its local marker.
+ * Resolves why nothing was deleted, so callers know whether the audio file
+ * still belongs to a take.
  */
 export async function deleteRecordingTakeWithUploadState(
   id: string,
-): Promise<void> {
+): Promise<DeleteTakeResult> {
   const receiptServerTakeId =
     readUploadReceiptServerTakeId(id) ??
     readUploadOperation(id)?.serverTakeId ??
     null;
-  const deleted = await deleteRecordingTake(id, { receiptServerTakeId });
-  if (!deleted) return;
+  const result = await deleteRecordingTake(id, { receiptServerTakeId });
+  if (result !== 'deleted') return result;
   // The delete has committed; ledger cleanup must never reject it.
   try {
     clearAllUploadReceipts(id);
@@ -32,4 +34,5 @@ export async function deleteRecordingTakeWithUploadState(
   } catch (error) {
     log.warn('Failed to clear upload state after delete', { id, error });
   }
+  return result;
 }

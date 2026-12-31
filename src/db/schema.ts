@@ -130,6 +130,12 @@ export const createTableQueries: string[] = [
    * `recorded_by_user_id` attributes the take to the active account (#105).
    * `is_selected` marks the take chosen as the active draft (#71) — it is not
    * necessarily the most recently recorded take; see recordingsRepository.
+   * `recorded_status` is the chapter's stage at capture (#887); a take is
+   * read-only once the chapter leaves it. A take across chapters also stores
+   * each one's status in `recorded_chapter_statuses`, as JSON by chapter
+   * number, since they can be at different stages. `recorded_status` is only
+   * valid while that is NULL: for a take across chapters it holds the status of
+   * whichever chapter was open at capture, not always the anchor's.
    */
   `CREATE TABLE IF NOT EXISTS recordings (
       id                    TEXT PRIMARY KEY,
@@ -153,6 +159,8 @@ export const createTableQueries: string[] = [
       version_token         INTEGER,
       server_take_id        INTEGER,
       upload_error          TEXT,
+      recorded_status       TEXT,
+      recorded_chapter_statuses TEXT,
       created_at            TEXT NOT NULL,
       updated_at            TEXT NOT NULL
     );`,

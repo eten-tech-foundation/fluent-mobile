@@ -49,6 +49,8 @@ export interface FanTake {
   deleted?: boolean;
   /** A passage take over this verse: its verses, "v. 1–7", for TalkBack. */
   passage?: string;
+  /** Recorded before the chapter moved on (#887), so it can't be deleted. */
+  readOnly?: boolean;
 }
 
 /** Where a tile sits `steps` from the front: its center x and scale. */
@@ -243,7 +245,8 @@ export function TakeFan({
             !take.paused &&
             !take.placeholder &&
             !take.deleted &&
-            !take.passage
+            !take.passage &&
+            !take.readOnly
               ? () => onDelete(take.id)
               : undefined
           }
