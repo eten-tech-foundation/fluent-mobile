@@ -1,5 +1,5 @@
 # Home → Settings (More Settings).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: goto-home.yaml
 - tapOn:

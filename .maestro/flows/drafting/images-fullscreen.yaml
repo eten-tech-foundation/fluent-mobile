@@ -1,7 +1,7 @@
 # Images & Maps fullscreen open/close on a fixture chapter known to have images.
 # Requires MAESTRO_FIXTURE_PROJECT_NAME + MAESTRO_FIXTURE_MINE_LABEL (Mark 1 in the
 # disposable ownership fixture — assessment confirmed images on Mark 1).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - drafting

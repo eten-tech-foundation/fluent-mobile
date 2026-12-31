@@ -18,6 +18,8 @@ npm run prebuild
 
 Do not commit generated `android/`. Ignore `ios/` — it must not be generated or maintained.
 
+Application ID: `org.etentechfoundation.fluent` (`android.package` in `app.config.ts`). `com.eten.fluent` is the retired ID; keep it only in historical evidence. See [`.eas/README.md`](../../.eas/README.md#android-package-identity).
+
 ## Bootsplash / native assets
 
 Generate Android assets only:

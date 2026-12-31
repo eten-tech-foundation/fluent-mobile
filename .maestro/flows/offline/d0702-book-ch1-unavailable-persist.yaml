@@ -11,7 +11,7 @@
 #   (B) unavailable — scrollIntoView exact couldn’t-load message
 # Loading / disabled-Download alone is NOT a terminal PASS; timeout → assertTrue fail.
 # NEVER tap Download / Pause / Resume / Cancel. No size arithmetic claim.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - offline
   - existing-session

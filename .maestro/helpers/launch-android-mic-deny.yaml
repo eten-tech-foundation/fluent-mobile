@@ -1,5 +1,5 @@
 # Cold-start with mic + notifications denied (permission edge).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - launchApp:
     clearState: true

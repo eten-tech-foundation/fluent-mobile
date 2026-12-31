@@ -100,12 +100,13 @@ describe('useAccountActions', () => {
     );
   });
 
-  it('opens Add user', async () => {
+  it('closes the menu then pushes Add user (Settings uses replace; #863)', async () => {
     const { result, close } = await setup();
 
     await act(() => result.current.addAccount());
 
     expect(close).toHaveBeenCalled();
+    // Sheet/drawer already dismissed; push onto the focused stack is correct.
     expect(mockPush).toHaveBeenCalledWith(hrefs.addUser);
   });
 
