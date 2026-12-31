@@ -103,7 +103,7 @@ def build_queue_sqlite_argv(sql: str = QUEUE_SQL) -> tuple[str, ...]:
     """Readonly queue SELECT argv — same shape as D-0702 snapshot_takes."""
     return (
         "run-as",
-        "com.eten.fluent",
+        "org.etentechfoundation.fluent",
         "/system/bin/sqlite3",
         "-readonly",
         ADB_DB_PATH,
@@ -114,7 +114,7 @@ def build_queue_sqlite_argv(sql: str = QUEUE_SQL) -> tuple[str, ...]:
 def build_cache_find_argv() -> tuple[str, ...]:
     return (
         "run-as",
-        "com.eten.fluent",
+        "org.etentechfoundation.fluent",
         "find",
         CACHE_ROOT_REL,
         "-type",
@@ -123,12 +123,12 @@ def build_cache_find_argv() -> tuple[str, ...]:
 
 
 def build_sha256_argv(rel_path: str) -> tuple[str, ...]:
-    return ("run-as", "com.eten.fluent", "/system/bin/sha256sum", rel_path)
+    return ("run-as", "org.etentechfoundation.fluent", "/system/bin/sha256sum", rel_path)
 
 
 def build_byte_count_argv(rel_path: str) -> tuple[str, ...]:
     # toybox/busybox ``wc -c PATH`` — discrete argv, no sh -c.
-    return ("run-as", "com.eten.fluent", "wc", "-c", rel_path)
+    return ("run-as", "org.etentechfoundation.fluent", "wc", "-c", rel_path)
 
 
 def assert_safe_queue_serialization(serialized: str) -> None:
@@ -544,7 +544,7 @@ def snapshot_download_cache(bridge: Any, d0702: Any) -> dict[str, Any]:
     if isinstance(bridge, d0702.FakeBridge):
         return {
             "ok": True,
-            "pwd": "/data/user/0/com.eten.fluent",
+            "pwd": "/data/user/0/org.etentechfoundation.fluent",
             "files": [],
             "fileCount": 0,
         }
@@ -563,7 +563,7 @@ def snapshot_download_cache(bridge: Any, d0702: Any) -> dict[str, Any]:
         if "No such file" in err or "No such file" in str(exc):
             return {
                 "ok": True,
-                "pwd": "/data/user/0/com.eten.fluent",
+                "pwd": "/data/user/0/org.etentechfoundation.fluent",
                 "files": [],
                 "fileCount": 0,
                 "note": "NO_DOWNLOADS_DIR",
@@ -594,7 +594,7 @@ def snapshot_download_cache(bridge: Any, d0702: Any) -> dict[str, Any]:
         files.append({"path": rel, "bytes": size_s, "sha256": digest})
     return {
         "ok": True,
-        "pwd": "/data/user/0/com.eten.fluent",
+        "pwd": "/data/user/0/org.etentechfoundation.fluent",
         "files": files,
         "fileCount": len(files),
     }

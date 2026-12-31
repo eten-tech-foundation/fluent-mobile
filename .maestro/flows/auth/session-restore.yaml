@@ -1,5 +1,5 @@
 # Session restore: relaunch without clearState → Home, no login screen.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - auth

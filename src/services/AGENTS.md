@@ -5,7 +5,7 @@ Agents: keep this layer thin. Full contract: [docs/guides/api-client-standard.md
 ## Rules
 
 - **Screens never call `fetch`.** Add endpoints on `FluentAPI` in `api.ts` (via `httpClient`).
-- **SQLite-first reads** — UI loads from `src/db/queries.ts` after sync; do not add react-query list hooks for projects/chapters/verses.
+- **SQLite-first reads** — UI loads from `src/db/queries.ts` after sync; do not add react-query list hooks for projects/chapters/verses. `usePassage` is the one approved react-query SQLite-read pilot (#1049); do not extend it to Home/Book.
 - **Auth** — bearer via `authToken` / `authedRequest`; `publicRequest` has no bearer. Mobile headers on auth calls only (`signIn`, `forgotPassword`, `signOut`).
 - **Sync** — orchestration + retries live in `sync.ts`; persist through `src/db/repository.ts`; KV timestamps/counts in `storage.ts`.
 - **Verse audio upload** — `FluentAPI.uploadVerseAudio` + [recordings-sync-contract.md](../../docs/guides/recordings-sync-contract.md) (#102). Worker (`recordingSync.ts`, #100) must not call `fetch` directly.

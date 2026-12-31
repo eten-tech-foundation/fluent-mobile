@@ -22,7 +22,7 @@
 # Forbidden: clearState, ensure-on-login, login-*, ensure-warm-home,
 # ensure-warm-session, Sync Now / pause / resume / cancel taps, download
 # manage, cellular toggle, Discard recovery.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - sync
   - existing-session

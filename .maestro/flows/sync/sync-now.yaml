@@ -1,5 +1,5 @@
 # Sync Now settles without metadata error.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - sync

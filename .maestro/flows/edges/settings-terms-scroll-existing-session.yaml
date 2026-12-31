@@ -3,7 +3,7 @@
 # the final paragraph must start offscreen. If the content fits the viewport the
 # precondition fails (blocked fixture, not a product failure). Viewport is not
 # altered to force overflow. No acceptance/agree action.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - edges
   - existing-session

@@ -34,5 +34,5 @@ If MCP is unavailable, use Context7 `/expo/expo` docs — not memory.
 ## Project constants
 
 - EAS project ID: `b0919574-f268-4768-b3bd-7cfa5172bbab`
-- Slug: `fluent-mobile`, scheme: `fluent`, package: `com.eten.fluent`
+- Slug: `fluent-mobile`, scheme: `fluent`, package: `org.etentechfoundation.fluent`
 - Native dir `android/` is **generated** — edit `app.config.ts` + plugins, not committed native code. No iOS project (see [android-only.mdc](./android-only.mdc)).

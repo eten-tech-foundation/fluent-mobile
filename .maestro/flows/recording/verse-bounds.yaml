@@ -1,5 +1,5 @@
 # Verse prev/next chrome present on Record tab.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - record

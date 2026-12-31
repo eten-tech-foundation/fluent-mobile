@@ -10,6 +10,7 @@ import {
 } from 'expo-router';
 import { NavigationBar } from 'expo-navigation-bar';
 import { queryClient } from '../services/queryClient';
+import { subscribePassageSyncInvalidation } from '../hooks/passageQuerySync';
 import { appStyles } from '../app/appStyles';
 import { useTheme } from '../theme/useTheme';
 import { isComponentGalleryEnabled } from '../config/componentGallery';
@@ -102,6 +103,8 @@ function RootLayoutNav() {
 }
 
 export default function RootLayout() {
+  useEffect(() => subscribePassageSyncInvalidation(queryClient), []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <GestureHandlerRootView style={appStyles.appRoot}>

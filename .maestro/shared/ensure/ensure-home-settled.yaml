@@ -1,7 +1,7 @@
 # After auth: dismiss Prepare-for-Offline until Home tabs are visible.
 # HomeScreen can auto-push Prepare-for-Offline after login; waiting for
 # home-tab-my-work alone fails while that screen covers the tabs.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - repeat:
     times: 6

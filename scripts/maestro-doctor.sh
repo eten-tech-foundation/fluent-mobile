@@ -7,7 +7,7 @@ cd "$ROOT"
 # shellcheck source=maestro-common.sh
 source "${ROOT}/scripts/maestro-common.sh"
 
-APP_ID="com.eten.fluent"
+APP_ID="org.etentechfoundation.fluent"
 MAESTRO_BIN="${HOME}/.maestro/bin"
 export PATH="${MAESTRO_BIN}:${PATH}"
 

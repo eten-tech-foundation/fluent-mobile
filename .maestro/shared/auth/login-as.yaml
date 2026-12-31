@@ -1,6 +1,6 @@
 # Sign in with EMAIL / PASSWORD (defaults: Account A translator credentials).
 # Callers may override via runFlow env: { EMAIL, PASSWORD }.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - tapOn:
     id: 'login-email-input'
