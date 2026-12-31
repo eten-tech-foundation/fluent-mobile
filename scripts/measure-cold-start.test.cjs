@@ -342,6 +342,26 @@ describe('summarizeRuns', () => {
     expect(intervals.sessionToFirstContentMs.count).toBe(0);
   });
 
+  it('reports no blank time when login follows a fallback splash hide', () => {
+    const run = returningUserRun();
+    run.marks.session_restored.context = { authenticated: false };
+    run.marks.splash_hide_requested.context = { reason: 'fallback' };
+    run.marks.first_content_commit = mark('first_content_commit', 30000, {
+      kind: 'content',
+      nextUpReady: false,
+    });
+    const summary = summarizeRuns([run]);
+    expect(summary.intervals.blankMs).toEqual(EMPTY_STATS);
+    expect(summary.splashHideReasons).toEqual({ fallback: 1 });
+  });
+
+  it('still reports blank time for an authenticated fallback splash hide', () => {
+    const run = returningUserRun();
+    run.marks.splash_hide_requested.context = { reason: 'fallback' };
+    const { intervals } = summarizeRuns([run]);
+    expect(intervals.blankMs).toEqual({ count: 1, p50: 50, p95: 50 });
+  });
+
   it.each([
     [{ reason: 'home:content' }, 1],
     [{ reason: 'home:empty' }, 1],

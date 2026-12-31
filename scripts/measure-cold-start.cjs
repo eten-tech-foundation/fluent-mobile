@@ -177,12 +177,12 @@ function splashHideUncoversHome({ marks }) {
 
 function runIntervals(run) {
   const hasContent = hasContentCommit(run);
-  const blank =
-    hasContent && splashHideUncoversHome(run)
-      ? elapsedMs(run, 'splash_hide_requested', 'first_content_commit')
-      : null;
   const restoredUnauthenticated =
     run.marks.session_restored?.context?.authenticated === false;
+  const blank =
+    hasContent && !restoredUnauthenticated && splashHideUncoversHome(run)
+      ? elapsedMs(run, 'splash_hide_requested', 'first_content_commit')
+      : null;
   return {
     // Content committed before the splash hides means no blank screen at all.
     blankMs: blank === null ? null : Math.max(0, blank),

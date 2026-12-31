@@ -55,7 +55,9 @@ launch state counts as not cold. `--parse` applies the same check to each saved
 still included, with a warning that its launch state was not verified.
 
 A `kind: "loading"` first commit is a spinner, so it is left out of the content
-intervals and the Next up count. Blank time is reported only when the splash hide
+intervals and the Next up count. Blank time is reported only for launches that do
+not restore signed out (`session_restored` with `authenticated: false` is excluded,
+so login delay is not counted even on a `fallback` hide) and when the splash hide
 reason is `fallback` or `home:*`, except `home:blurred`, which means another screen
 is covering Home. `home:blurred` still counts in the splash hide reasons.
 
@@ -72,11 +74,20 @@ adb -s <serial> logcat -c
 ```
 
 2. Launch the app on the device, sign in with a Dev/QA account, and wait for the
-   first Tier 1 sync to finish.
-3. Dump the trace lines:
+   first Tier 1 sync to finish and Next up to appear (`nextup_ready` occurs after
+   `tier1_complete`). If Next up does not appear after a short wait, dump the
+   trace anyway; the unavailable mark will be omitted.
+3. Save the trace lines into a fresh directory as `run-01.logcat.txt`:
 
 ```bash
-adb -s <serial> logcat -d -v epoch | grep "\[StartupTrace\]"
+mkdir -p <dir>
+adb -s <serial> logcat -d -v epoch | grep "\[StartupTrace\]" > <dir>/run-01.logcat.txt
+```
+
+4. Summarize the saved capture:
+
+```bash
+node ./scripts/measure-cold-start.cjs --parse <dir>
 ```
 
 ### Network scenarios
