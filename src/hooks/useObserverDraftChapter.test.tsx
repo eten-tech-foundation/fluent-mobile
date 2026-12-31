@@ -94,6 +94,7 @@ const bundleFor = (chapterAssignmentId: number, draftText: string) => ({
       conflictStatus: 'clean' as const,
       activeTakeId: 55,
       contentHash: 'abc',
+      coverage: null,
       localPlaybackUri: 'file:///canonical/55.m4a',
       draftText,
     },
