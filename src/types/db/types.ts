@@ -44,8 +44,14 @@ export type WorkflowBadgeStage =
 /**
  * Verified My Work row access after query eligibility (#505).
  * `open_peer` = unassigned Peer Check for a non-drafter Project Translator.
+ * `community_review` = Community Review in a Project Translator's own project;
+ * nobody is assigned at that stage (#1074).
  */
-export type MyWorkListAccess = 'assigned' | 'open_peer' | 'observer';
+export type MyWorkListAccess =
+  | 'assigned'
+  | 'open_peer'
+  | 'community_review'
+  | 'observer';
 
 export interface MyWorkChapter {
   id: number;

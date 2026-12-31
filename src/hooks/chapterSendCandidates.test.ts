@@ -194,17 +194,21 @@ describe('homeSendCandidates', () => {
     expect(mockCoverages).not.toHaveBeenCalled();
   });
 
-  it('keeps my peer checks and open ones without reading takes', async () => {
+  it('leaves later stages to the passage and the book page', async () => {
     const peer = { assignmentStatus: 'peer_check', assignedUserId: 5 };
     expect(
       await homeSendCandidates(
         [
           work(1, { ...peer, peerCheckerId: 4 }),
           work(2, { ...peer, listAccess: 'open_peer' }),
+          work(3, {
+            assignmentStatus: 'community_review',
+            listAccess: 'community_review',
+          }),
         ],
         4,
       ),
-    ).toEqual([1, 2]);
+    ).toEqual([]);
     expect(mockCoverages).not.toHaveBeenCalled();
   });
 });

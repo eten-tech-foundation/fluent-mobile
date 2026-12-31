@@ -41,7 +41,7 @@ grant check does not open the editor. A chapter with no project does not open
 the editor. Roles: [roles and permissions](../../product-behavior/roles-and-permissions.md).
 
 Send is also on the book page's chapter header (`book-chapter-<id>-send`) and,
-once a chapter can go, on a Home card (`home-ready-to-send-<id>`).
+once my own draft can go, on a Home card (`home-needs-you-send-<id>`).
 
 The passage title sheet (`passage-title-sheet`) holds the book link, Send
 when this account may send (`passage-send`), Translation Questions, and

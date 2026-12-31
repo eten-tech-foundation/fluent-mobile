@@ -57,6 +57,7 @@ function chapterRole(chapter: NextPassage['chapter']): string {
   if (chapter.listAccess === 'observer') return 'Observing';
   if (chapter.listAccess === 'open_peer') return 'Open peer check';
   if (chapter.workflowStage === 'peer_check') return 'Peer check';
+  if (chapter.workflowStage === 'community_review') return 'Community review';
   return chapter.workflowStage === 'draft' ? 'Draft' : 'Not started';
 }
 

@@ -39,7 +39,7 @@ export type NextUp =
       status: 'ready';
       hero: NextPassage | null;
       after: NextPassage[];
-      /** My Work's other rows: peer checks, open peer checks, observing. */
+      /** My Work's other rows: peer checks, observing, then community review. */
       checking: NextPassage[];
     };
 
@@ -57,7 +57,8 @@ export function draftingChapters(chapters: MyWorkChapter[]): MyWorkChapter[] {
 
 /**
  * The rest of Legacy My Work, a whole chapter each: what I peer check, open
- * peer checks a Translator can take, and chapters I observe.
+ * peer checks a Translator can take, and chapters I observe, then the
+ * Community Review ones, which `getMyWorkChapters` puts last.
  */
 export function checkingPassages(chapters: MyWorkChapter[]): NextPassage[] {
   return chapters

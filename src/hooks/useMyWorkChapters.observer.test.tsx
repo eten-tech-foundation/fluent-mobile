@@ -360,6 +360,28 @@ describe('useMyWorkChapters Observer grants', () => {
     });
   });
 
+  it('keeps Community Review rows only while the Translator grant lasts', async () => {
+    const review: MyWorkChapter = {
+      ...openPeerChapter,
+      id: 16,
+      assignmentStatus: 'community_review',
+      workflowStage: 'community_review',
+      listAccess: 'community_review',
+    };
+    mockGetTranslatorProjectIds.mockReturnValue([3]);
+    mockGetMyWorkChapters.mockResolvedValue([assignedChapter, review]);
+    const { result } = await renderHook(() => useMyWorkChapters());
+    await waitFor(() =>
+      expect(result.current.chapters).toEqual([assignedChapter, review]),
+    );
+
+    mockGetTranslatorProjectIds.mockReturnValue([]);
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.chapters).toEqual([assignedChapter]);
+  });
+
   it('filters open Peer Check rows when Translator grant is revoked while pending', async () => {
     mockRefreshChapterMetadataIfOnline.mockReturnValue(new Promise(() => {}));
     mockGetTranslatorProjectIds.mockReturnValue([3]);

@@ -56,7 +56,7 @@ describe('myWorkChapterFilter', () => {
     ]);
   });
 
-  it('adds open Peer Check branch with translator project IDs and membership', () => {
+  it('adds open Peer Check and Community Review branches with translator project IDs and membership', () => {
     const filter = buildMyWorkChapterFilter(7, [], [3, 3, -1, 9]);
 
     expect(filter.whereSql).toContain('ca.peer_checker_id IS NULL');
@@ -75,8 +75,40 @@ describe('myWorkChapterFilter', () => {
       3,
       9,
       7,
+      MY_WORK_CHAPTER_STATUSES.COMMUNITY_REVIEW,
+      3,
+      9,
+      7,
       7,
     ]);
+  });
+
+  it('classifies Community Review by Translator grant, and Observer first', () => {
+    const review = {
+      userId: 7,
+      assignmentStatus: 'community_review',
+      assignedUserId: 9,
+      peerCheckerId: 7,
+      projectId: 3,
+    };
+    const access = (observer: number[], translator: number[]) =>
+      classifyMyWorkListAccess({
+        ...review,
+        grantProjectIds: observer,
+        translatorProjectIds: translator,
+      });
+
+    expect(access([], [3])).toBe('community_review');
+    expect(access([], [4])).toBeNull();
+    expect(access([3], [3])).toBe('observer');
+    expect(
+      classifyMyWorkListAccess({
+        ...review,
+        assignmentStatus: 'linguist_check',
+        grantProjectIds: [],
+        translatorProjectIds: [3],
+      }),
+    ).toBeNull();
   });
 
   it('mirrors open Peer Check non-drafter semantics without stage imports', () => {

@@ -163,6 +163,16 @@ describe('resolveChapterOpen', () => {
     }
   });
 
+  it('opens Community Review to work on, as a peer check does', async () => {
+    mockTranslatorIds = [9];
+    await expect(
+      resolveChapterOpen(
+        { ...chapter, assignmentStatus: 'community_review', assignedUserId: 8 },
+        current,
+      ),
+    ).resolves.toEqual({ kind: 'work' });
+  });
+
   it('opens an open peer check only with a Translator grant', async () => {
     const openPeer = {
       ...chapter,

@@ -15,6 +15,7 @@ import { RangeReviewEntry } from './RangeReviewEntry';
 import { ResourcesPeekEntry } from './ResourcesPeekEntry';
 import { RoundButtonEntry } from './RoundButtonEntry';
 import { ScreenHeaderEntry } from './ScreenHeaderEntry';
+import { SendCardEntry } from './SendCardEntry';
 import { SwitchEntry } from './SwitchEntry';
 import { TakeFanEntry } from './TakeFanEntry';
 import { TypeEntry } from './TypeEntry';
@@ -172,6 +173,15 @@ export const galleryEntries: GalleryEntry[] = [
     modes: 'Hardware (Home)',
     pin: 'hardware',
     Component: AttentionCardEntry,
+  },
+  {
+    // No Figma component yet: the Send card in Home's Needs you row.
+    id: 'send-card',
+    name: 'Send card',
+    section: 'Cards and covers',
+    modes: 'Hardware (Home)',
+    pin: 'hardware',
+    Component: SendCardEntry,
   },
   {
     // Figma: Gap / Banner https://www.figma.com/design/VZ23XV2pxvIIAMn12wI4YI/ETEN-x-Fluent?node-id=2644-62

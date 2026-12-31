@@ -1030,7 +1030,10 @@ function mapMyWorkChapterRow(
   return {
     ...mapChapterRowCore(row, currentUserId),
     assignmentStatus: row.status,
-    workflowStage: getBadgeStage(row.status),
+    workflowStage:
+      listAccess === 'community_review'
+        ? 'community_review'
+        : getBadgeStage(row.status),
     projectName: row.project_name,
     milestoneName: row.milestone_name,
     targetLanguageName: row.target_language_name,
@@ -1122,6 +1125,11 @@ export type GetMyWorkChaptersOptions = {
   throwOnError?: boolean;
 };
 
+/**
+ * My Work's chapters in book order, then the Community Review ones I can work
+ * on. They come last so Home lists them after peer checks, and so sync still
+ * fetches the text of a chapter I'm drafting or checking first.
+ */
 export async function getMyWorkChapters(
   userId: number,
   options?: GetMyWorkChaptersOptions,
@@ -1189,7 +1197,10 @@ export async function getMyWorkChapters(
       .filter((chapter): chapter is DBTypes.MyWorkChapter => chapter !== null);
 
     log.info('My work chapters fetched', { count: chapters.length });
-    return chapters;
+    return [
+      ...chapters.filter(c => c.listAccess !== 'community_review'),
+      ...chapters.filter(c => c.listAccess === 'community_review'),
+    ];
   } catch (error) {
     log.error('Error fetching my work chapters', {
       error: error instanceof Error ? error.message : String(error),

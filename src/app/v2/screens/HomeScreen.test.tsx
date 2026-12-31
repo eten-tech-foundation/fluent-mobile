@@ -9,7 +9,7 @@ import {
 import HomeScreen from './HomeScreen';
 import { getByHostType } from '../../../test/hostElements';
 import { hrefs } from '../../../navigation/hrefs';
-import type { NextUp } from '../../../hooks/useNextUp';
+import { checkingPassages, type NextUp } from '../../../hooks/useNextUp';
 import type { HomeBookSummary, MyWorkChapter } from '../../../types/db/types';
 import type { SyncStatus } from '../../../utils/syncStatusState';
 
@@ -736,6 +736,39 @@ describe('Next HomeScreen', () => {
         }),
       ).toBeTruthy();
     });
+
+    it('opens a Community Review tile on its passage page, as a peer check does', async () => {
+      const review = {
+        ...chapter(5, 'Mark', 3),
+        workflowStage: 'community_review',
+        assignmentStatus: 'community_review',
+        ownershipState: 'unassigned',
+        listAccess: 'community_review',
+      } as MyWorkChapter;
+      mockNextUp = {
+        status: 'ready',
+        hero: null,
+        after: [],
+        checking: checkingPassages([review]),
+      };
+      await render(<HomeScreen />);
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('home-next-5:chapter:5'));
+      });
+      expect(mockPush).toHaveBeenCalledWith(
+        hrefs.passage({
+          chapterId: 5,
+          anchorVerse: 1,
+          projectId: 9,
+          projectUnitId: 3,
+          chapterName: 'Mark 3',
+          projectName: 'Mark Telugu',
+          milestoneName: 'Gospels Phase 1',
+          language: 'Telugu',
+        }),
+      );
+    });
   });
 
   it('keeps accounts and settings reachable without an account summary', async () => {
@@ -781,7 +814,7 @@ describe('Next HomeScreen', () => {
     });
   });
 
-  it('puts a chapter ready to send above Books, and re-reads Home once sent', async () => {
+  it('puts a chapter ready to send above Next up, and re-reads Home once sent', async () => {
     mockChapters = [
       {
         ...chapter(1, 'Mark', 14),
@@ -810,10 +843,14 @@ describe('Next HomeScreen', () => {
     });
     await render(<HomeScreen />);
 
-    const card = await screen.findByTestId('home-ready-to-send-1');
+    const card = await screen.findByTestId('home-needs-you-send-1');
     const order = testIdsInOrder(screen.toJSON());
-    expect(order.indexOf('home-ready-to-send')).toBeLessThan(
+    expect(order).toContain('home-needs-you');
+    expect(order.indexOf('home-needs-you')).toBeLessThan(
       order.indexOf('home-books'),
+    );
+    expect(order.indexOf('home-needs-you')).toBeLessThan(
+      order.indexOf('home-next-up'),
     );
 
     await fireEvent.press(card);
@@ -823,7 +860,7 @@ describe('Next HomeScreen', () => {
     expect(mockSendChapter).toHaveBeenCalledTimes(1);
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(mockRefreshBooks).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('home-ready-to-send')).toBeNull();
+    expect(screen.queryByTestId('home-needs-you')).toBeNull();
   });
 
   it('lists the books and opens one at its first chapter', async () => {
