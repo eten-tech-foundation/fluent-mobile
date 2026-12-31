@@ -156,8 +156,15 @@ function withUpdatedAfter(path: string, updatedAfter?: string): string {
   return `${path}?${params.toString()}`;
 }
 
+/**
+ * `mobileV2` names the first build that handles the verse-audio upload rule
+ * (fluent-api#552). The API reads `mobile` as an older build: it keeps the old upload
+ * contract for it and never applies the new rule.
+ */
+const CLIENT_TYPE_HEADER = { 'x-client-type': 'mobileV2' };
+
 const MOBILE_HEADERS = {
-  'x-client-type': 'mobile',
+  ...CLIENT_TYPE_HEADER,
   'User-Agent': 'fluent-mobile',
 };
 
@@ -201,7 +208,11 @@ async function uploadVerseAudioRequest(
   const raw = await authedMultipartRequest<unknown>(
     path,
     formData,
-    { method: 'PUT', ...(request?.signal ? { signal: request.signal } : {}) },
+    {
+      method: 'PUT',
+      headers: CLIENT_TYPE_HEADER,
+      ...(request?.signal ? { signal: request.signal } : {}),
+    },
     token,
   );
   return parseVerseAudioResponse(raw);

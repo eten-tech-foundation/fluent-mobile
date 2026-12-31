@@ -531,6 +531,142 @@ async function claimQueue(
     });
   });
 
+  describe('takes held after a claim conflict (#1094)', () => {
+    async function setClaimConflict(userId: number | null): Promise<void> {
+      await mockDb.execute(
+        'UPDATE chapter_assignments SET claim_conflict_user_id = ? WHERE id = 500',
+        [userId],
+      );
+    }
+
+    beforeEach(async () => {
+      // The takes failed with the old masked 404 and became held; the winner
+      // (account 2) drafts the chapter and account 1 lost the claim.
+      await reconcileHeldRecordings(1, [1, 2]);
+      await addBackToBeta(mockDb);
+      await setBetaChapter(mockDb, { status: 'draft', assignedUserId: 2 });
+    });
+
+    it('releases the takes of the account that lost the claim', async () => {
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('pending');
+      await expect(statusOf(mockDb, 'beta-failed')).resolves.toBe('pending');
+      await expect(getHeldRecordings(1)).resolves.toEqual([]);
+    });
+
+    it('keeps the loser takes held on a not_started chapter: the API denies every upload there', async () => {
+      await setBetaChapter(mockDb, {
+        status: 'not_started',
+        assignedUserId: 2,
+      });
+      await mockDb.execute(
+        `INSERT INTO chapter_claim_queue (
+           chapter_assignment_id, user_id, claimed_at, sync_status
+         ) VALUES (500, 1, '2024-01-02', 'claim_rejected')`,
+      );
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+    });
+
+    it('releases a legacy take with no recorded owner for the active account that lost the claim', async () => {
+      await mockDb.execute(
+        `INSERT INTO recordings (
+           id, bible_text_id, recorded_by_user_id, project_unit_id,
+           local_file_path, sync_status, take_number, created_at, updated_at
+         ) VALUES ('legacy-held', 1000, NULL, 20, '/recordings/legacy.m4a',
+                   'held', 9, '2024-01-01', '2024-01-01')`,
+      );
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'legacy-held')).resolves.toBe('pending');
+    });
+
+    it("does not touch the drafter's own pending take on a shared device", async () => {
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-peer-ok')).resolves.toBe('pending');
+    });
+
+    it('holds a released loser take again when the server still denies it, until the assignment changes', async () => {
+      await setClaimConflict(1);
+      await reconcileHeldRecordings(1, [1, 2]);
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('pending');
+
+      await expect(returnRecordingToHold('beta-pending', 0)).resolves.toBe(
+        true,
+      );
+      await reconcileHeldRecordings(1, [1, 2]);
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+
+      await mockDb.execute(
+        `UPDATE chapter_assignments SET updated_at = '2024-03-01' WHERE id = 500`,
+      );
+      await reconcileHeldRecordings(1, [1, 2]);
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('pending');
+    });
+
+    it('keeps the takes held when the conflict belongs to another account', async () => {
+      await setClaimConflict(2);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+      const records = await getHeldRecordings(1);
+      expect(records.every(record => record.reason === 'unassigned')).toBe(
+        true,
+      );
+    });
+
+    it('keeps the takes held when the chapter has no claim conflict recorded', async () => {
+      await setClaimConflict(null);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+    });
+
+    it('keeps the takes held when the loser is no longer on the project (#855 rule stays)', async () => {
+      await mockDb.execute(
+        'DELETE FROM user_projects WHERE user_id = 1 AND project_id = 200',
+      );
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(1, [1, 2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+      const records = await getHeldRecordings(1);
+      expect(records.every(record => record.reason === 'removed')).toBe(true);
+    });
+
+    it('does not release the loser takes of an account whose membership was not verified', async () => {
+      await setClaimConflict(1);
+
+      await reconcileHeldRecordings(2, [2]);
+
+      await expect(statusOf(mockDb, 'beta-pending')).resolves.toBe('held');
+    });
+
+    it('keeps listing no unassigned reason for the loser while the release is pending', async () => {
+      await setClaimConflict(1);
+
+      const records = await getHeldRecordings(1);
+
+      expect(records.some(record => record.reason === 'unassigned')).toBe(
+        false,
+      );
+    });
+  });
+
   describe('a released take the server still denied', () => {
     beforeEach(async () => {
       await reconcileHeldRecordings(1, [1, 2]);

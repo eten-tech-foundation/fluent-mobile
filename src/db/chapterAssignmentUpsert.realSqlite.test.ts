@@ -133,6 +133,33 @@ describeReal('chapter assignment pull (real SQLite)', () => {
     expect(await row(db)).toMatchObject(expected);
   });
 
+  it('stores who lost the claim, clears it when the server sends null, and keeps it when the server does not say (#1094)', async () => {
+    expect(await writtenBy(db, [{ ...base, claimConflictUserId: 6 }])).toBe(1);
+    expect((await row(db)).claim_conflict_user_id).toBe(6);
+
+    // Same value again: no write.
+    expect(await writtenBy(db, [{ ...base, claimConflictUserId: 6 }])).toBe(0);
+
+    // Field omitted by the payload: kept, and no write for it.
+    expect(
+      await writtenBy(db, [{ ...base, claimConflictUserId: undefined }]),
+    ).toBe(0);
+    expect((await row(db)).claim_conflict_user_id).toBe(6);
+
+    // Explicit null (conflict resolved or chapter reassigned): cleared.
+    expect(await writtenBy(db, [{ ...base, claimConflictUserId: null }])).toBe(
+      1,
+    );
+    expect((await row(db)).claim_conflict_user_id).toBeNull();
+  });
+
+  it('does not need the loser to exist in users (no foreign key)', async () => {
+    await insertChapterAssignmentSyncData([
+      { ...base, claimConflictUserId: 4242 },
+    ]);
+    expect((await row(db)).claim_conflict_user_id).toBe(4242);
+  });
+
   it('keeps more verses than the server reports, without a write', async () => {
     expect(await writtenBy(db, [{ ...base, totalVerses: 30 }])).toBe(0);
     expect((await row(db)).total_verses).toBe(36);

@@ -144,6 +144,71 @@ async function seedAssignmentGraph(db: DB): Promise<void> {
       );
     });
 
+    it('adds recordings.recorded_with_pending_claim in v26 and leaves existing takes unknown (#1094)', async () => {
+      db = createRealSqliteDb();
+      await runMigrations(
+        db,
+        migrations.filter(step => step.version <= 25),
+      );
+      // The baseline schema already carries the column; drop it to stand in
+      // for a device that installed before v26.
+      await db.execute(
+        'ALTER TABLE recordings DROP COLUMN recorded_with_pending_claim',
+      );
+      await expect(columnNames(db, 'recordings')).resolves.not.toContain(
+        'recorded_with_pending_claim',
+      );
+      await seedAssignmentGraph(db);
+      await db.execute(
+        `INSERT INTO bible_texts (id, bible_id, book_id, chapter_number, verse_number, text)
+         VALUES (42, 1, 1, 1, 1, 'x')`,
+      );
+      await db.execute(
+        `INSERT INTO recordings (id, bible_text_id, local_file_path, created_at, updated_at)
+         VALUES ('old', 42, 'file:///old.m4a', '2024-01-01', '2024-01-01')`,
+      );
+
+      await runMigrations(db);
+
+      await expect(columnNames(db, 'recordings')).resolves.toContain(
+        'recorded_with_pending_claim',
+      );
+      const row = await db.execute(
+        `SELECT recorded_with_pending_claim AS mark,
+                upload_intent_version AS version
+         FROM recordings WHERE id = 'old'`,
+      );
+      expect(row.rows[0]).toEqual({ mark: null, version: 0 });
+    });
+
+    it('adds chapter_assignments.claim_conflict_user_id in v27 and leaves existing rows unknown (#1094)', async () => {
+      db = createRealSqliteDb();
+      await runMigrations(
+        db,
+        migrations.filter(step => step.version <= 26),
+      );
+      await expect(
+        columnNames(db, 'chapter_assignments'),
+      ).resolves.not.toContain('claim_conflict_user_id');
+      await seedAssignmentGraph(db);
+      await db.execute(
+        `INSERT INTO chapter_assignments (
+          id, project_unit_id, bible_id, book_id, chapter_number,
+          assigned_user_id, status, updated_at
+        ) VALUES (42, 10, 1, 1, 1, 5, 'draft', '2024-01-01')`,
+      );
+
+      await runMigrations(db);
+
+      await expect(columnNames(db, 'chapter_assignments')).resolves.toContain(
+        'claim_conflict_user_id',
+      );
+      const after = await db.execute(
+        'SELECT claim_conflict_user_id AS id FROM chapter_assignments WHERE id = 42',
+      );
+      expect(after.rows[0]).toEqual({ id: null });
+    });
+
     it('keeps a chapter_assignments row through rebuildTable', async () => {
       db = createRealSqliteDb();
       await runMigrations(

@@ -23,7 +23,7 @@ export type Migration = {
   up: (db: SqlExecutor) => Promise<void>;
 };
 
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 27;
 
 export async function getUserVersion(db: SqlExecutor): Promise<number> {
   const result = await db.execute('PRAGMA user_version');
@@ -762,6 +762,39 @@ export const migrations: Migration[] = [
         'INTEGER NOT NULL DEFAULT 0',
       );
       await db.execute(RECORDING_UPLOAD_INTENT_TRIGGER_SQL);
+    },
+  },
+  {
+    version: 26,
+    name: 'recording_recorded_with_pending_claim',
+    // NULL = unknown (taken before this column existed). Deliberately outside
+    // the upload-intent trigger: it is not selection or canonical intent.
+    up: async db => {
+      await addColumnIfMissing(
+        db,
+        'recordings',
+        'recorded_with_pending_claim',
+        'INTEGER',
+      );
+    },
+  },
+  {
+    version: 27,
+    name: 'chapter_assignments_claim_conflict_user_id',
+    // The first account that lost the claim, as the API reports it. No foreign
+    // key: it may name an account this device has never seen.
+    up: async db => {
+      // Older-shape migration fixtures run this step without the table.
+      const info = await db.execute('PRAGMA table_info(chapter_assignments)');
+      if (!info.rows.length) {
+        return;
+      }
+      await addColumnIfMissing(
+        db,
+        'chapter_assignments',
+        'claim_conflict_user_id',
+        'INTEGER',
+      );
     },
   },
 ];

@@ -4,6 +4,8 @@ export interface ClaimChapterAssignmentResponse {
   assignedUserId: number;
   status: string;
   hasClaimConflict?: boolean;
+  /** First account that lost the race for this chapter (fluent-api, #1094). */
+  claimConflictUserId?: number | null;
 }
 
 /** Normalized shape used by FluentAPI (compat with stub branch). */
@@ -12,6 +14,7 @@ export interface NormalizedClaimChapterAssignmentResponse {
   assignedUserId: number;
   status: string;
   hasClaimConflict: boolean;
+  claimConflictUserId: number | null;
 }
 
 export function normalizeClaimResponse(
@@ -22,5 +25,6 @@ export function normalizeClaimResponse(
     assignedUserId: api.assignedUserId,
     status: api.status,
     hasClaimConflict: api.hasClaimConflict ?? false,
+    claimConflictUserId: api.claimConflictUserId ?? null,
   };
 }

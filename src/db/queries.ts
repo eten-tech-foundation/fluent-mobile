@@ -772,6 +772,23 @@ export async function getPendingChapterClaims(): Promise<
   }
 }
 
+/**
+ * True while a queued claim is still waiting to be pushed. The sender
+ * snapshots the pending rows, so it re-checks each one right before the POST:
+ * deleting the account's last take undoes the claim meanwhile (#1094).
+ */
+export async function isChapterClaimQueueEntryPending(
+  id: number,
+): Promise<boolean> {
+  const db = getDatabase();
+  const result = await db.execute(
+    `SELECT 1 AS found FROM chapter_claim_queue
+     WHERE id = ? AND sync_status = 'pending'`,
+    [id],
+  );
+  return (result.rows?.length ?? 0) > 0;
+}
+
 /** True when the active user still has offline claims to push (#611). */
 export async function hasPendingChapterClaimsForUser(
   userId: number,

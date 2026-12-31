@@ -26,7 +26,7 @@ If R2 credentials are unset or the audio bucket probe failed at API boot, verse-
 | --- | --- | --- |
 | Method / path | `PUT /verse-audio/{projectUnitId}/{bibleTextId}` | `PUT /verse-audio/{projectUnitId}/range` ([fluent-api#377](https://github.com/eten-tech-foundation/fluent-api/issues/377) / mobile [#584](https://github.com/eten-tech-foundation/fluent-mobile/issues/584)) |
 | Content-Type | `multipart/form-data` (omit manual `Content-Type`; runtime sets boundary) | same |
-| Auth | Bearer session + server `CONTENT_UPDATE` / chapter-assignment edit gate | same |
+| Auth | Bearer session + header `x-client-type: mobileV2` (the API reads a Bearer upload without it as an older build and keeps the old edit-only gate, [fluent-api#552](https://github.com/eten-tech-foundation/fluent-api/issues/552)); server `CONTENT_UPDATE` / chapter-assignment gate | same |
 | Body | `file` (required), `durationSeconds` / `baseVersionToken` (optional) | same + `granularity=pericope`, `bibleTextId`, `startChapter`, `startVerse`, `endChapter`, `endVerse` |
 | IDs | Path carries `projectUnitId` + `bibleTextId`. **`bibleTextId` must be the Fluent API `bible_texts.id`** (same as bulk-texts `verses[].id`). Local SQLite `bible_texts.id` is that server id (#469), not an autoincrement surrogate. | Path carries `projectUnitId` only; `bibleTextId` + range in multipart |
 | Client | `FluentAPI.uploadVerseAudio()` → `src/services/api.ts` (`verseAudioUploadPath` / `verseAudioRangeUploadPath`) | same |
@@ -43,9 +43,10 @@ JSON matching `verseAudioResponseSchema`: `id`, `projectUnitId`, `bibleTextId`, 
 
 ### Every take uploads; per-take delete (#716 / fluent-api#465)
 
-- Every take (verse and pericope) uploads, not only the selected one. Canonical and selected takes send `activate=true`; other takes send `activate=false`, which stores the take without changing the server's active take, `versionToken`, or conflict status. A selected take is still deferred while its verse has a canonical take (#701).
+- Every take (verse and pericope) uploads, not only the selected one. Canonical and selected takes send `activate=true`; other takes send `activate=false`, which stores the take without changing the server's active take, `versionToken`, or conflict status. A selected take is still deferred while its verse has a canonical take (#701). A take with `holdPrimary` always sends `activate=false`, so it cannot replace the primary: the chapter has left Draft under another owner, and the take was recorded with a pending claim or before `recorded_with_pending_claim` existed (#1094).
 - The response `takeId` is stored as `recordings.server_take_id`. Without `takeId` (API not yet on #465), only an activated upload can fall back to `activeTakeId`.
 - Deleting a take that has a `server_take_id` queues a row in `recording_deletions`. The next upload pass sends `DELETE /verse-audio/{projectUnitId}/{bibleTextId}/takes/{takeId}` with the owner's token before uploading, treats `404` as done, and raises the unit's local `versionToken` from the response (the server promotes another take when the active one is deleted). Those rows are part of the pending-upload chapter list and badge count, so a chapter with no remaining recording still starts the worker.
+- Deleting an account's last take in a chapter also undoes its unsent claim, in the same transaction: the `pending` `chapter_claim_queue` row is deleted and `assigned_user_id` is cleared, but only while it is still that account. A claim the server confirmed or that went out online, a queue row that is not `pending`, and any remaining take of the account in the chapter (any status) leave it alone (#1094).
 - Takes uploaded before #716 have no `server_take_id`; deleting them locally does not delete the server copy.
 - Deploy gate is [fluent-api#467](https://github.com/eten-tech-foundation/fluent-api/pull/467), which implements fluent-api#465. Older APIs ignore `activate` and would make every uploaded take active.
 
@@ -65,8 +66,8 @@ JSON matching `verseAudioResponseSchema`: `id`, `projectUnitId`, `bibleTextId`, 
 
 An activating `PUT` is not idempotent across a lost response, and the API has no operation id. The worker keeps a per-generation operation in KV (`upload_op:{recordingId}`) with the `baseVersionToken` captured once for that `upload_intent_version`. The token is `null` when none was known locally; the client never invents `0`.
 
-- **200:** `takeId === activeTakeId` → uploaded. `takeId` stored but another take active (main's stale-duplicate no-op) → **needs attention**, never success. `conflictStatus: 'conflict'` → conflicted. HTTP 200 alone is never success.
-- **200 without `takeId`** (APIs before `takeId` was returned): uploaded only when the active take's `contentHash` is a SHA-256 hex equal to the local file's hash. A missing active take, a legacy (prefixed) hash or a mismatch → needs attention. Legacy hashes are never treated as verified.
+- **200:** `takeId === activeTakeId` → uploaded. `takeId` stored but another take active, with no `conflictStatus: 'conflict'`, is the server's alternate (a take without the turn, or a stale-duplicate no-op) → uploaded (#1094): the take leaves the queue and is not resent. `conflictStatus: 'conflict'` → conflicted. A 200 with no active take is not an alternate: it takes the unverified path below.
+- **200 without `takeId`** (APIs before `takeId` was returned) **or without an active take**: uploaded only when the active take's `contentHash` is a SHA-256 hex equal to the local file's hash. A missing active take, a legacy (prefixed) hash or a mismatch → needs attention. Legacy hashes are never treated as verified.
 - **Lost response, timeout, 5xx (including the terminal `503`) or 409:** the next attempt calls `GET /verse-audio/{projectUnitId}/{bibleTextId}` (range units by start `bibleTextId`) and matches the local file's SHA-256 against `takes[].contentHash`:
   - matched take active → uploaded;
   - matched take not active and `versionToken` unchanged → replay with the original token;
@@ -105,6 +106,7 @@ An activating `PUT` is not idempotent across a lost response, and the API has no
 | Column | `recordings.recorded_by_user_id` (nullable FK → `users(id)`, migration v5) |
 | Capture | `addRecordingTake` sets the column from `getActiveUserId()` |
 | Latest / takes | Scoped per `(bible_text_id, recorded_by_user_id)` so shared devices keep separate take stacks |
+| Claim mark | `recordings.recorded_with_pending_claim` (nullable, migration v26): `1` = recorded with a pending chapter claim, `0` = no pending claim, `NULL` = unknown (taken before v26). `addRecordingTake` writes `1` when the hook says a claim goes out with the take (`recordedWithPendingClaim`, the first take and online claims) or a claim is still queued for the chapter; otherwise `0`. It is not part of upload intent. `getPendingRecordings` turns it into `holdPrimary` (#1094) |
 | Aggregates | Project / My Work joins filter `r.recorded_by_user_id = ?` for the active user |
 | Upload | `recordingSync` prefers `getCredentials(recordedByUserId)` for each pending row; falls back to the pass token when owner credentials are missing or the row is unattributed (pre-v5) |
 

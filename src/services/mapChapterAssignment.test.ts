@@ -194,4 +194,32 @@ describe('mapApiChapterAssignment', () => {
     expect(claimOnly.hasConflict).toBe(true);
     expect(bothFalse.hasConflict).toBe(false);
   });
+
+  it('maps who lost the claim, and keeps "not sent" apart from "cleared" (#1094)', () => {
+    const base = {
+      chapterAssignmentId: 30,
+      projectId: 2,
+      projectUnitId: 2,
+      bibleId: 4,
+      bookId: 12,
+      chapterNumber: 1,
+      chapterStatus: 'draft',
+    };
+
+    expect(
+      mapApiChapterAssignment({ ...base, claimConflictUserId: 7 })
+        .claimConflictUserId,
+    ).toBe(7);
+    expect(
+      mapApiChapterAssignment({ ...base, claimConflictUserId: null })
+        .claimConflictUserId,
+    ).toBeNull();
+    expect(
+      mapApiChapterAssignment({ ...base, claimConflictUserId: 0 })
+        .claimConflictUserId,
+    ).toBeNull();
+    const omitted = mapApiChapterAssignment(base);
+    expect(omitted.claimConflictUserId).toBeUndefined();
+    expect('claimConflictUserId' in omitted).toBe(false);
+  });
 });

@@ -34,6 +34,12 @@ function mergeConflictFlags(
   return audioTakeConflict ?? claimConflict;
 }
 
+function readClaimConflictUserId(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
 export function mapApiChapterAssignment(
   api: ApiChapterAssignment,
 ): ChapterAssignment {
@@ -64,5 +70,12 @@ export function mapApiChapterAssignment(
     totalVerses: nonNegativeInt(api.totalVerses),
     completedVerses: nonNegativeInt(api.completedVerses),
     ...(typeof hasConflict === 'boolean' ? { hasConflict } : {}),
+    // `undefined` = the payload did not say (keep the stored value); anything
+    // that is not a real account id clears it, as an explicit null does.
+    ...(api.claimConflictUserId !== undefined
+      ? {
+          claimConflictUserId: readClaimConflictUserId(api.claimConflictUserId),
+        }
+      : {}),
   };
 }

@@ -710,6 +710,28 @@ describe('recordingSync', () => {
     ).toEqual([true, true, false]);
   });
 
+  it('sends a take that holds the primary (S6) with activate=false and counts it uploaded (#1094)', async () => {
+    mockGetPendingRecordings.mockResolvedValue([
+      pendingRecording({ id: 'sel', isSelected: true, holdPrimary: true }),
+      pendingRecording({
+        id: 'canon',
+        isSelected: false,
+        isCanonical: true,
+        holdPrimary: true,
+      }),
+      pendingRecording({ id: 'free', isSelected: true, holdPrimary: false }),
+    ]);
+
+    const result = await syncPendingRecordings('tok-1', { delay });
+
+    expect(
+      mockUploadVerseAudio.mock.calls.map(
+        ([params]) => (params as { activate?: boolean }).activate,
+      ),
+    ).toEqual([false, false, true]);
+    expect(result).toMatchObject({ uploaded: 3, failed: 0 });
+  });
+
   it('uses takeId for a stored-only take and ignores the unit conflict status (#716)', async () => {
     mockGetPendingRecordings.mockResolvedValue([
       pendingRecording({ id: 'alt', isSelected: false }),
@@ -1338,6 +1360,67 @@ describe('recordingSync', () => {
     for (const call of mockUploadVerseAudio.mock.calls) {
       expect(call[0]).toMatchObject({ baseVersionToken: 5 });
     }
+  });
+
+  describe('activating 200 stored as an alternate with no conflict', () => {
+    it.each([
+      ['a selected take', { isSelected: true, isCanonical: false }],
+      ['a canonical take', { isSelected: false, isCanonical: true }],
+    ])(
+      'marks %s uploaded when another take stays active and there is no conflict',
+      async (_label, flags) => {
+        mockGetPendingRecordings.mockResolvedValue([pendingRecording(flags)]);
+        mockUploadVerseAudio.mockResolvedValue(
+          successResponse({ takeId: 9, activeTakeId: 30 }),
+        );
+
+        const result = await syncPendingRecordings('tok-1', { delay });
+
+        expect(result).toEqual({
+          uploaded: 1,
+          conflicted: 0,
+          failed: 0,
+          deferred: 0,
+          deletionsFailed: 0,
+        });
+        expect(mockMarkRecordingUploaded).toHaveBeenCalledWith(
+          'rec-1',
+          expect.any(String),
+          2,
+          9,
+          0,
+          expect.anything(),
+        );
+        expect(mockMarkRecordingFailed).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not treat a response with no active take as an alternate', async () => {
+      mockUploadVerseAudio.mockResolvedValue(
+        successResponse({ takeId: 9, activeTakeId: null, takes: [] }),
+      );
+
+      const result = await syncPendingRecordings('tok-1', { delay });
+
+      expect(result).toMatchObject({ uploaded: 0, failed: 1 });
+      expect(mockMarkRecordingUploaded).not.toHaveBeenCalled();
+    });
+
+    it('still goes to conflicted when the alternate comes back with a conflict', async () => {
+      mockUploadVerseAudio.mockResolvedValue(
+        successResponse({
+          takeId: 9,
+          activeTakeId: 30,
+          conflictStatus: 'conflict',
+        }),
+      );
+
+      const result = await syncPendingRecordings('tok-1', { delay });
+
+      expect(result).toMatchObject({ uploaded: 0, conflicted: 1, failed: 0 });
+      expect(mockMarkRecordingFailed).not.toHaveBeenCalled();
+      expect(mockMarkRecordingUploaded).not.toHaveBeenCalled();
+    });
   });
 
   describe('activating 200 without takeId (pre-#465 API)', () => {

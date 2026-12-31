@@ -360,12 +360,14 @@ async function insertChapterAssignmentTx(
   }
 
   const hasConflictKnown = typeof assignment.hasConflict === 'boolean' ? 1 : 0;
+  const claimConflictUserIdKnown =
+    assignment.claimConflictUserId !== undefined ? 1 : 0;
   await tx.execute(
     `INSERT INTO chapter_assignments
     (id, project_unit_id, bible_id, book_id, chapter_number,
      assigned_user_id, peer_checker_id, status, submitted_time, updated_at,
-     total_verses, completed_verses, has_conflict)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     total_verses, completed_verses, has_conflict, claim_conflict_user_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project_unit_id = excluded.project_unit_id,
       bible_id = excluded.bible_id,
@@ -381,6 +383,10 @@ async function insertChapterAssignmentTx(
       has_conflict = CASE
         WHEN ? = 1 THEN excluded.has_conflict
         ELSE chapter_assignments.has_conflict
+      END,
+      claim_conflict_user_id = CASE
+        WHEN ? = 1 THEN excluded.claim_conflict_user_id
+        ELSE chapter_assignments.claim_conflict_user_id
       END
     WHERE project_unit_id IS NOT excluded.project_unit_id
       OR bible_id IS NOT excluded.bible_id
@@ -393,7 +399,8 @@ async function insertChapterAssignmentTx(
       OR updated_at IS NOT excluded.updated_at
       OR total_verses IS NOT ${TOTAL_VERSES_AFTER_PULL}
       OR completed_verses IS NOT excluded.completed_verses
-      OR (? = 1 AND has_conflict IS NOT excluded.has_conflict)`,
+      OR (? = 1 AND has_conflict IS NOT excluded.has_conflict)
+      OR (? = 1 AND claim_conflict_user_id IS NOT excluded.claim_conflict_user_id)`,
     [
       assignment.chapterAssignmentId,
       assignment.projectUnitId,
@@ -408,8 +415,11 @@ async function insertChapterAssignmentTx(
       assignment.totalVerses ?? 0,
       assignment.completedVerses ?? 0,
       assignment.hasConflict === true ? 1 : 0,
+      assignment.claimConflictUserId ?? null,
       hasConflictKnown,
+      claimConflictUserIdKnown,
       hasConflictKnown,
+      claimConflictUserIdKnown,
     ],
   );
 }
@@ -1367,9 +1377,35 @@ export async function userHasLocalChapterAssignments(
 }
 
 /**
+ * SQL boolean (1/0) for `PendingRecording.holdPrimary` (#1094, S6): the
+ * chapter has left Draft under another owner, and the take was recorded with a
+ * pending claim (mark 1) or before the mark existed (NULL, unknown: when in
+ * doubt it must not replace the primary). A take recorded without a pending
+ * claim (mark 0) had the turn, e.g. a peer checker, and follows the normal
+ * rule. "S6" is the scenario where a claim loser's take arrives after the
+ * chapter moved on (#1094). Needs `r` (recordings) and `bt` (bible_texts) in
+ * scope; `hca` must be unused elsewhere in the query.
+ */
+function holdPrimarySql(projectUnitExpr: string): string {
+  return `CASE WHEN IFNULL(r.recorded_with_pending_claim, 1) = 1
+      AND EXISTS (
+        SELECT 1 FROM chapter_assignments hca
+        WHERE hca.project_unit_id = ${projectUnitExpr}
+          AND hca.bible_id = bt.bible_id
+          AND hca.book_id = bt.book_id
+          AND hca.chapter_number = bt.chapter_number
+          AND hca.assigned_user_id IS NOT NULL
+          AND hca.assigned_user_id != r.recorded_by_user_id
+          AND LOWER(TRIM(IFNULL(hca.status, ''))) NOT IN ('', 'not_started', 'draft')
+      )
+    THEN 1 ELSE 0 END`;
+}
+
+/**
  * Every take not yet uploaded (not uploaded/conflicted), selected or not
  * (#716). Canonical and selected takes upload with `activate=true`; other
  * takes upload with `activate=false` so the server's active take is unchanged.
+ * A `holdPrimary` take (#1094) also uploads with `activate=false`.
  *
  * Pericope takes (#584) upload via PUT /verse-audio/{projectUnitId}/range
  * (fluent-api#377); verse takes keep the single-bibleTextId path.
@@ -1416,7 +1452,10 @@ export async function getPendingRecordings(chapter?: {
        r.upload_error AS upload_error,
        bt.book_id AS book_id,
        bt.chapter_number AS chapter_number,
-       ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id
+       ${uploadProjectUnitSql('r.project_unit_id')} AS project_unit_id,
+       ${holdPrimarySql(
+         uploadProjectUnitSql('r.project_unit_id'),
+       )} AS hold_primary
      FROM recordings r
      JOIN bible_texts bt ON bt.id = r.bible_text_id
      WHERE NOT (
@@ -1488,6 +1527,7 @@ export async function getPendingRecordings(chapter?: {
       isCanonical: Number(row.is_canonical) === 1,
       isSelected: Number(row.is_selected) === 1,
       uploadIntentVersion: Number(row.upload_intent_version ?? 0),
+      holdPrimary: Number(row.hold_primary) === 1,
       uploadError:
         row.upload_error === null || row.upload_error === undefined
           ? null
@@ -1521,16 +1561,63 @@ export async function setRecordingSyncStatus(
   return (result.rowsAffected ?? 0) > 0;
 }
 
-export async function claimChapterAssignment(
+/**
+ * What POST /chapter-assignments/:id/claim answered, written to the local
+ * assignment: the owner and the stage, for the winner and the loser alike.
+ *
+ * The owner is skipped when it is not a real id, and a missing user gets a stub
+ * row first because `assigned_user_id` has a foreign key. The stage is
+ * normalised like `normalizeChapterStatus` (kept in services, so mirrored here)
+ * and follows the assignment pull: a queued stage advance keeps the local
+ * stage, so an advance made offline is not taken back to Draft. `has_conflict`
+ * is not touched here (see `setChapterAssignmentConflict`). The account that
+ * lost the race is stored when the API names one and otherwise left as it is,
+ * unlike the assignment pull, where an explicit null clears it (#1094).
+ */
+export async function applyChapterClaimResponse(
   chapterAssignmentId: number,
-  userId: number,
+  response: {
+    assignedUserId: number;
+    status: string | null | undefined;
+    /** First account that lost the race, when the API says (#1094). */
+    claimConflictUserId?: number | null;
+  },
 ): Promise<void> {
   const db = getDatabase();
   const updatedAt = new Date().toISOString();
+  const ownerId =
+    Number.isFinite(response.assignedUserId) && response.assignedUserId > 0
+      ? response.assignedUserId
+      : null;
+  const status = response.status?.trim().toLowerCase() || null;
+  const loserId =
+    typeof response.claimConflictUserId === 'number' &&
+    Number.isFinite(response.claimConflictUserId) &&
+    response.claimConflictUserId > 0
+      ? response.claimConflictUserId
+      : null;
   await db.transaction(async (tx: Transaction) => {
+    const known = await tx.execute(
+      'SELECT 1 AS found FROM chapter_assignments WHERE id = ?',
+      [chapterAssignmentId],
+    );
+    if ((known.rows?.length ?? 0) === 0) {
+      return;
+    }
+    if (ownerId !== null) {
+      await ensureUserStubs(tx, [ownerId]);
+    }
     await tx.execute(
-      `UPDATE chapter_assignments SET assigned_user_id = ?, updated_at = ? WHERE id = ?`,
-      [userId, updatedAt, chapterAssignmentId],
+      `UPDATE chapter_assignments
+       SET assigned_user_id = COALESCE(?, assigned_user_id),
+           status = CASE
+             WHEN ? IS NULL OR ${STAGE_ADVANCE_PENDING} THEN status
+             ELSE ?
+           END,
+           claim_conflict_user_id = COALESCE(?, claim_conflict_user_id),
+           updated_at = ?
+       WHERE id = ?`,
+      [ownerId, status, status, loserId, updatedAt, chapterAssignmentId],
     );
   });
 }

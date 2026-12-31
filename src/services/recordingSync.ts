@@ -308,9 +308,11 @@ function createPassOwnerTokens() {
 
 /**
  * Canonical and selected takes become the server's active take; other takes
- * upload as stored-only alternates (#716).
+ * upload as stored-only alternates (#716). A take that may not have had the
+ * turn (S6, #1094) never activates: it arrives as an alternate.
  */
 function shouldActivateTake(recording: PendingRecording): boolean {
+  if (recording.holdPrimary) return false;
   return recording.isCanonical || recording.isSelected;
 }
 
@@ -915,17 +917,9 @@ async function uploadOneRecording(
         if (activation === 'conflicted') {
           return await commitConflicted(response.versionToken, serverTakeId);
         }
-        // A 200 that stored the bytes but left another take active (stale
-        // precondition on bytes the server already had) is not a selection.
-        if (activation === 'stored_not_active') {
-          return await markActivationUnresolved({
-            reason: ACTIVATION_OTHER_TAKE_ACTIVE_MESSAGE,
-            serverTakeId,
-            observedVersionToken: response.versionToken,
-          });
-        }
-        // No `takeId` (pre-#465 API): the 200 alone does not show which take
-        // is active, so confirm by content before reporting a selection.
+        // No `takeId` (pre-#465 API) or no active take: the 200 alone does
+        // not show which take is active, so confirm by content before
+        // reporting a selection.
         if (activation === 'unverified') {
           const activeTake = response.takes.find(
             take => take.id === response.activeTakeId,
@@ -949,7 +943,11 @@ async function uploadOneRecording(
       }
 
       // A stored-only take never changes the active selection, so a unit
-      // already in conflict says nothing about this take.
+      // already in conflict says nothing about this take. `stored_not_active`
+      // (bytes stored, another take still active, no conflict) also lands
+      // here: it is the server's alternate for a take that had no turn, e.g.
+      // the PM already resolved the passage (#1094). Failing it would resend
+      // it on every sync.
       return await commitUploaded(response, serverTakeId);
     } catch (error) {
       // A rejected PUT that the server cannot have applied needs no

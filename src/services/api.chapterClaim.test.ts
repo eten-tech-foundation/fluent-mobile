@@ -47,6 +47,7 @@ describe('FluentAPI.claimChapterAssignment', () => {
       assignedUserId: 99,
       status: 'draft',
       hasClaimConflict: false,
+      claimConflictUserId: null,
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -58,6 +59,24 @@ describe('FluentAPI.claimChapterAssignment', () => {
         Authorization: 'Bearer session-token',
         'Content-Type': 'application/json',
       }),
+    );
+  });
+
+  it('reads who lost the claim from the response (#1094)', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          id: 5,
+          assignedUserId: 99,
+          status: 'draft',
+          hasClaimConflict: true,
+          claimConflictUserId: 7,
+        }),
+    });
+
+    await expect(FluentAPI.claimChapterAssignment(5, 7)).resolves.toMatchObject(
+      { hasClaimConflict: true, claimConflictUserId: 7 },
     );
   });
 });

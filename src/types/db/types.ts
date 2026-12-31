@@ -239,6 +239,11 @@ export interface ChapterAssignment {
    * omitted the field — preserve the existing SQLite value on upsert.
    */
   hasConflict?: boolean;
+  /**
+   * First account that lost the claim race, from the API (#1094). `undefined`
+   * means the payload omitted it (keep the stored value); `null` clears it.
+   */
+  claimConflictUserId?: number | null;
 }
 
 export interface Verse {
@@ -462,6 +467,13 @@ export interface PendingRecording {
   isSelected: boolean;
   /** Incremented atomically when selection/canonical intent changes. */
   uploadIntentVersion?: number;
+  /**
+   * The chapter has left Draft under another owner and this take may not have
+   * had the turn (it was recorded with a pending claim, or before the mark
+   * existed). It uploads with `activate=false` so it cannot replace the
+   * primary (#1094, S6).
+   */
+  holdPrimary?: boolean;
   /**
    * Last upload error. On a pending take it is only ever the released-from-hold
    * marker (#855), which lets a still-denied upload return to `held`.

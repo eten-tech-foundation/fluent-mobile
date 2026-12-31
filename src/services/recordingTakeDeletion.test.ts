@@ -35,7 +35,10 @@ describe('deleteRecordingTakeWithUploadState', () => {
     jest.clearAllMocks();
     mockReadServerTakeId.mockReturnValue(null);
     mockReadUploadOperation.mockReturnValue(null);
-    mockDeleteRecordingTake.mockResolvedValue(true);
+    mockDeleteRecordingTake.mockResolvedValue({
+      applied: true,
+      claimUndone: false,
+    });
   });
 
   it('passes the receipt take id so the server copy is queued for deletion', async () => {
@@ -66,7 +69,10 @@ describe('deleteRecordingTakeWithUploadState', () => {
   });
 
   it('keeps upload state when the delete did not apply', async () => {
-    mockDeleteRecordingTake.mockResolvedValue(false);
+    mockDeleteRecordingTake.mockResolvedValue({
+      applied: false,
+      claimUndone: false,
+    });
 
     await deleteRecordingTakeWithUploadState('rec-1');
 
@@ -79,8 +85,30 @@ describe('deleteRecordingTakeWithUploadState', () => {
       throw new Error('kv down');
     });
 
-    await expect(
-      deleteRecordingTakeWithUploadState('rec-1'),
-    ).resolves.toBeUndefined();
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toEqual({
+      claimUndone: false,
+    });
+  });
+
+  it('reports that the delete undid the unsent chapter claim (#1094)', async () => {
+    mockDeleteRecordingTake.mockResolvedValue({
+      applied: true,
+      claimUndone: true,
+    });
+
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toEqual({
+      claimUndone: true,
+    });
+  });
+
+  it('reports no undo when the delete did not apply', async () => {
+    mockDeleteRecordingTake.mockResolvedValue({
+      applied: false,
+      claimUndone: true,
+    });
+
+    await expect(deleteRecordingTakeWithUploadState('rec-1')).resolves.toEqual({
+      claimUndone: false,
+    });
   });
 });

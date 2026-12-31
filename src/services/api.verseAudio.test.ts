@@ -306,6 +306,8 @@ describe('FluentAPI.uploadVerseAudio', () => {
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer session-token');
     expect(headers['Content-Type']).toBeUndefined();
+    // The API treats a Bearer upload without this header as an older build.
+    expect(headers['x-client-type']).toBe('mobileV2');
   });
 
   it('PUTs pericope takes to /verse-audio/{projectUnitId}/range (#584)', async () => {
@@ -326,8 +328,11 @@ describe('FluentAPI.uploadVerseAudio', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('http://localhost:9999/verse-audio/12/range');
+    expect((init.headers as Record<string, string>)['x-client-type']).toBe(
+      'mobileV2',
+    );
   });
 
   it('throws when a 200 body is missing required fields', async () => {
