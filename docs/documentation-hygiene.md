@@ -50,6 +50,7 @@ them rather than weakening their rules.
 | 39–43 | [assessments/maestro-acceptance-coverage/](./assessments/maestro-acceptance-coverage/) (5 files) | historical | #717 Maestro procedures + run evidence; files listed in [assessments/README.md](./assessments/README.md) |
 | — | [features/official-take-replacement/design.md](./features/official-take-replacement/design.md) | design | #895 contract; not implemented. Added 2026-11-13. |
 | — | [guides/waveform-device-measurements.md](./guides/waveform-device-measurements.md) | operational | #1004 before/after waveform device measurements. Added 2026-12-28. |
+| — | [guides/cold-start-baseline.md](./guides/cold-start-baseline.md) | operational | #971 cold-start measurement steps and SDK 58 emulator baseline. Added 2026-12-28. |
 
 The full #717 Maestro acceptance ledger is **not** on `main`; see
 [assessments/README.md](./assessments/README.md#maestro-acceptance-ledger-717).
