@@ -335,6 +335,16 @@ describe('startDraftDownload', () => {
     expect(mockWorkerEnqueueAdditional).toHaveBeenCalled();
   });
 
+  it('hands the batch to enqueueAdditional while Cancel owns the worker', async () => {
+    mockWorkerGetState.mockReturnValueOnce('cancelled');
+    const result = await startDraftDownload(request);
+    expect(result.ok).toBe(true);
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+    expect(mockWorkerEnqueueAdditional).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ status: 'queued' })]),
+    );
+  });
+
   it('replaces existing draft text row on re-download (stable resource id)', async () => {
     mockGetByPrefix.mockResolvedValue([
       {

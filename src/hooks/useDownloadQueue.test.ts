@@ -524,11 +524,12 @@ describe('useDownloadQueue idle discovery and active flags (#147)', () => {
       expect(result.current.hasDownloads).toBe(true);
     });
 
+    const beforeRelease = jest.fn(async () => undefined);
     await act(async () => {
-      await result.current.cancel();
+      await result.current.cancel(undefined, beforeRelease);
     });
 
-    expect(mockWorkerCancel).toHaveBeenCalled();
+    expect(mockWorkerCancel).toHaveBeenCalledWith(beforeRelease);
     await waitFor(() => {
       expect(result.current.hasDownloads).toBe(false);
     });

@@ -216,6 +216,64 @@ describe('downloadQueueAutoResume', () => {
     expect(mockWorkerPause).not.toHaveBeenCalled();
   });
 
+  it('does not queue a restart while Cancel still owns the worker', async () => {
+    mockGetState.mockReturnValue('cancelled');
+
+    await fireConnectivity();
+
+    expect(mockGetResumable).not.toHaveBeenCalled();
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+
+  it('does not queue a restart when Cancel begins during the resumable read', async () => {
+    mockGetResumable.mockImplementation(async () => {
+      mockGetState.mockReturnValue('cancelled');
+      return [
+        {
+          id: 'tier-1-source-bible-text',
+          tier: 1,
+          label: 'Text',
+          progress: 0.5,
+          status: 'queued',
+          projectId: 1,
+          userId: 7,
+        },
+      ];
+    });
+
+    await fireConnectivity();
+
+    expect(mockGetResumable).toHaveBeenCalledWith(7, true);
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+  });
+
+  it('starts cancelled items on the next transport event once Cancel has finished', async () => {
+    mockGetResumable.mockResolvedValue([
+      {
+        id: 'tier-1-source-bible-text',
+        tier: 1,
+        label: 'Text',
+        progress: 0.5,
+        status: 'cancelled',
+        projectId: 1,
+        userId: 7,
+      },
+    ]);
+    mockGetState.mockReturnValue('cancelled');
+    await fireConnectivity();
+    expect(mockWorkerStart).not.toHaveBeenCalled();
+
+    mockGetState.mockReturnValue('idle');
+    const listener = mockSubscribe.mock.calls[0][0] as () => void;
+    listener();
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    expect(mockWorkerStart).toHaveBeenCalledTimes(1);
+    expect(mockWorkerStart).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'tier-1-source-bible-text' }),
+    ]);
+  });
+
   it('pauses an active download when transport becomes blocked', async () => {
     mockGetState.mockReturnValue('downloading');
     mockTransport({

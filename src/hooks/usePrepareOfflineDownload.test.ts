@@ -208,7 +208,12 @@ describe('usePrepareOfflineDownload', () => {
     mockPause.mockResolvedValue(undefined);
     mockIsUserPausedItem.mockReset().mockReturnValue(false);
     mockResume.mockResolvedValue({ ok: true });
-    mockCancel.mockResolvedValue(true);
+    mockCancel.mockImplementation(
+      async (_scope?: unknown, beforeRelease?: () => Promise<void>) => {
+        await beforeRelease?.();
+        return true;
+      },
+    );
     mockRefresh.mockResolvedValue(undefined);
   });
 
@@ -596,6 +601,88 @@ describe('usePrepareOfflineDownload', () => {
       jest.requireMock('../db/repository').cancelProjectDownloadTransfers,
     ).toHaveBeenCalledWith(1, 42);
   });
+
+  it('cancels the project rows before the worker releases waiting starts', async () => {
+    const events: string[] = [];
+    jest
+      .requireMock('../db/repository')
+      .cancelProjectDownloadTransfers.mockImplementation(async () => {
+        events.push('project-cancelled');
+      });
+    mockCancel.mockImplementationOnce(
+      async (_scope?: unknown, beforeRelease?: () => Promise<void>) => {
+        await beforeRelease?.();
+        events.push('released');
+        return true;
+      },
+    );
+    const { result } = await renderHook(() =>
+      usePrepareOfflineDownload({
+        projectId: 1,
+        userId: 42,
+        catalog,
+        selectedItems: catalog.items,
+        canDownload: true,
+        bibleTextChapters: [],
+        manifestContexts: [],
+      }),
+    );
+
+    await act(async () => {
+      await result.current.cancel();
+    });
+
+    expect(events).toEqual(['project-cancelled', 'released']);
+  });
+
+  it.each([
+    ['project', { projectId: 2, userId: 42 }],
+    ['account', { projectId: 1, userId: 77 }],
+  ])(
+    'skips the project cancel when the %s changes before beforeRelease runs',
+    async (_label, nextProps) => {
+      let runBeforeRelease!: () => void;
+      const gate = new Promise<void>(resolve => {
+        runBeforeRelease = resolve;
+      });
+      const released = jest.fn();
+      mockCancel.mockImplementationOnce(
+        async (_scope?: unknown, beforeRelease?: () => Promise<void>) => {
+          await gate;
+          await beforeRelease!();
+          released();
+          return true;
+        },
+      );
+      const { result, rerender } = await renderHook(
+        (props: { projectId: number; userId: number }) =>
+          usePrepareOfflineDownload({
+            ...props,
+            catalog,
+            selectedItems: catalog.items,
+            canDownload: true,
+            bibleTextChapters: [],
+            manifestContexts: [],
+          }),
+        { initialProps: { projectId: 1, userId: 42 } },
+      );
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.cancel();
+      });
+
+      await rerender(nextProps);
+      await act(async () => {
+        runBeforeRelease();
+        await pending;
+      });
+
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(
+        jest.requireMock('../db/repository').cancelProjectDownloadTransfers,
+      ).not.toHaveBeenCalled();
+    },
+  );
 
   it('stays idle when worker is paused for a different project', async () => {
     mockWorkerState = 'paused';

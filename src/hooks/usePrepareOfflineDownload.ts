@@ -521,11 +521,14 @@ export function usePrepareOfflineDownload({
       log.info('Prepare offline download cancelled', { projectId });
       const cancelled = detachedPause
         ? await cancel(detachedPause)
-        : await cancel();
+        : await cancel(undefined, async () => {
+            // Before the worker is released: a draft download waiting on this
+            // cancel must not start and then have its row cancelled here.
+            if (stillCurrent() && projectId !== null && userId !== null) {
+              await cancelProjectDownloadTransfers(projectId, userId);
+            }
+          });
       if (!cancelled || !stillCurrent()) return;
-      if (!detachedPause && projectId !== null && userId !== null) {
-        await cancelProjectDownloadTransfers(projectId, userId);
-      }
       await refresh();
       if (!stillCurrent()) return;
       userCancelledRef.current = true;
