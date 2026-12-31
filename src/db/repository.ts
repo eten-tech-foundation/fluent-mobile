@@ -1647,6 +1647,28 @@ export async function setChapterAssignmentStatus(
   });
 }
 
+/**
+ * Write the server's peer checker, nothing else. Used when a queued advance is
+ * dropped because another device already sent the chapter to that stage. The
+ * write applies only while the local stage still equals `expectedStatus` (the
+ * stage the dropped row targeted); if a newer local advance has moved the
+ * chapter on, the local peer checker is kept. The status and `updated_at` are
+ * left as they were.
+ */
+export async function setChapterAssignmentPeerChecker(
+  chapterAssignmentId: number,
+  peerCheckerId: number,
+  expectedStatus: string,
+): Promise<void> {
+  const db = getDatabase();
+  await db.transaction(async (tx: Transaction) => {
+    await tx.execute(
+      `UPDATE chapter_assignments SET peer_checker_id = ? WHERE id = ? AND status = ?`,
+      [peerCheckerId, chapterAssignmentId, expectedStatus],
+    );
+  });
+}
+
 export async function markRecordingUploaded(
   id: string,
   blobKey: string,

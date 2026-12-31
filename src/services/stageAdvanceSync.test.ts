@@ -12,6 +12,7 @@ jest.mock('../db/stageAdvanceQueueRepository', () => ({
 
 jest.mock('../db/repository', () => ({
   setChapterAssignmentStatus: jest.fn(),
+  setChapterAssignmentPeerChecker: jest.fn(),
 }));
 
 jest.mock('../db/queries', () => ({
@@ -24,7 +25,10 @@ import {
   getPendingStageAdvances,
 } from '../db/stageAdvanceQueueRepository';
 import { assignmentHasPendingUploads } from '../db/queries';
-import { setChapterAssignmentStatus } from '../db/repository';
+import {
+  setChapterAssignmentPeerChecker,
+  setChapterAssignmentStatus,
+} from '../db/repository';
 import { ApiError } from '../types/api/errors';
 import {
   __resetStageAdvanceSyncForTests,
@@ -36,6 +40,7 @@ const submitAssignment = jest.mocked(FluentAPI.submitChapterAssignment);
 const listPending = jest.mocked(getPendingStageAdvances);
 const deleteRow = jest.mocked(deleteStageAdvanceQueueEntry);
 const setStatus = jest.mocked(setChapterAssignmentStatus);
+const setPeerChecker = jest.mocked(setChapterAssignmentPeerChecker);
 const hasPendingUploads = jest.mocked(assignmentHasPendingUploads);
 
 const draftToPeerCheck = {
@@ -55,6 +60,7 @@ describe('syncPendingStageAdvances', () => {
     listPending.mockResolvedValue([draftToPeerCheck]);
     deleteRow.mockResolvedValue(undefined);
     setStatus.mockResolvedValue(undefined);
+    setPeerChecker.mockResolvedValue(undefined);
     submitAssignment.mockResolvedValue({ chapterAssignmentId: 7 });
     hasPendingUploads.mockResolvedValue(false);
   });
@@ -176,6 +182,112 @@ describe('syncPendingStageAdvances', () => {
     expect(submitAssignment).not.toHaveBeenCalled();
     expect(deleteRow).toHaveBeenCalledWith(1);
     expect(setStatus).not.toHaveBeenCalled();
+  });
+
+  describe('when another device already sent the chapter to the same stage', () => {
+    const serverAtTarget = {
+      chapterAssignmentId: 7,
+      projectId: 1,
+      projectUnitId: 1,
+      bibleId: 1,
+      bookId: 1,
+      chapterNumber: 4,
+      status: 'peer_check',
+    };
+
+    it("takes the server's peer checker, then drops the row", async () => {
+      const order: string[] = [];
+      setPeerChecker.mockImplementation(async () => {
+        order.push('peer-checker');
+      });
+      deleteRow.mockImplementation(async () => {
+        order.push('delete');
+      });
+      getAssignment.mockResolvedValue({ ...serverAtTarget, peerCheckerId: 5 });
+
+      await expect(syncPendingStageAdvances(9)).resolves.toEqual({
+        synced: 0,
+        dropped: 1,
+        failed: 0,
+      });
+
+      expect(setPeerChecker).toHaveBeenCalledWith(7, 5, 'peer_check');
+      expect(order).toEqual(['peer-checker', 'delete']);
+      expect(submitAssignment).not.toHaveBeenCalled();
+    });
+
+    it('passes the normalized to-status when the queued status has case and spaces', async () => {
+      listPending.mockResolvedValue([
+        { ...draftToPeerCheck, toStatus: ' Peer_Check ' },
+      ]);
+      getAssignment.mockResolvedValue({ ...serverAtTarget, peerCheckerId: 5 });
+
+      await syncPendingStageAdvances(9);
+
+      expect(setPeerChecker).toHaveBeenCalledWith(7, 5, 'peer_check');
+    });
+
+    it('leaves the local peer checker alone when the server does not send one', async () => {
+      getAssignment.mockResolvedValue(serverAtTarget);
+
+      await syncPendingStageAdvances(9);
+
+      expect(setPeerChecker).not.toHaveBeenCalled();
+      expect(deleteRow).toHaveBeenCalledWith(1);
+    });
+
+    it('leaves the row pending when the peer checker cannot be stored', async () => {
+      setPeerChecker.mockRejectedValue(new Error('disk'));
+      getAssignment.mockResolvedValue({ ...serverAtTarget, peerCheckerId: 5 });
+
+      await expect(syncPendingStageAdvances(9)).resolves.toEqual({
+        synced: 0,
+        dropped: 0,
+        failed: 1,
+      });
+
+      expect(deleteRow).not.toHaveBeenCalled();
+    });
+
+    it.each([0, -3, '5', null, Number.NaN])(
+      'ignores a peer checker the server sends as %p',
+      async peerCheckerId => {
+        getAssignment.mockResolvedValue({
+          ...serverAtTarget,
+          peerCheckerId: peerCheckerId as number | null,
+        });
+
+        await syncPendingStageAdvances(9);
+
+        expect(setPeerChecker).not.toHaveBeenCalled();
+        expect(deleteRow).toHaveBeenCalledWith(1);
+      },
+    );
+
+    it('holds a later chained row for the chapter when the peer checker cannot be stored', async () => {
+      const peerToCommunity = {
+        id: 2,
+        chapterAssignmentId: 7,
+        userId: 9,
+        fromStatus: 'peer_check',
+        toStatus: 'community_review',
+        peerCheckerId: null,
+        createdAt: '2026-10-22T12:01:00.000Z',
+      };
+      listPending.mockResolvedValue([draftToPeerCheck, peerToCommunity]);
+      setPeerChecker.mockRejectedValue(new Error('disk'));
+      getAssignment.mockResolvedValue({ ...serverAtTarget, peerCheckerId: 5 });
+
+      await expect(syncPendingStageAdvances(9)).resolves.toEqual({
+        synced: 0,
+        dropped: 0,
+        failed: 1,
+      });
+
+      expect(getAssignment).toHaveBeenCalledTimes(1);
+      expect(submitAssignment).not.toHaveBeenCalled();
+      expect(deleteRow).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps the lower stage and drops the row when the server is ahead', async () => {
