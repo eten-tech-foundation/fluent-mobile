@@ -132,7 +132,10 @@ export function usePlaybackEngine(): UsePlaybackEngineApi {
     },
     [engine],
   );
-  const pause = useCallback(() => engine.pause(), [engine]);
+  const pause = useCallback(
+    (options?: Parameters<typeof engine.pause>[0]) => engine.pause(options),
+    [engine],
+  );
   const seek = useCallback((ms: number) => engine.seek(ms), [engine]);
   const stop = useCallback(() => engine.stop(), [engine]);
 

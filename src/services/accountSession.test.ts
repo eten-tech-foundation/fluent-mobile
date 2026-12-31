@@ -7,6 +7,10 @@ import {
   readDraftListingSnapshot,
   seedDraftListingSnapshot,
 } from './draftListingSnapshot';
+import {
+  readStitchedDraftSpot,
+  rememberStitchedDraftSpot,
+} from './stitchedDraftSpots';
 
 const mockSignOutApi = jest.fn();
 jest.mock('./api', () => ({
@@ -139,6 +143,27 @@ describe('accountSession', () => {
 
       expect(readDraftListingSnapshot(chapter, 'active-1')).toBeNull();
       expect(readDraftListingSnapshot(chapter, 'good-3')).not.toBeNull();
+    });
+
+    it("forgets where the signed-out account's drafts were left, not the next account's (#1080)", async () => {
+      for (const userId of [1, 3]) {
+        rememberStitchedDraftSpot({
+          key: `draft-${userId}`,
+          userId,
+          rowId: 'stitched',
+          segments: [],
+          queue: { uris: ['/recordings/a.m4a'], index: 0 },
+          offsetMs: 1300,
+        });
+      }
+      mockGetActiveUserId.mockReturnValue('1');
+      mockGetKnownUserIds.mockReturnValue(['1', '3']);
+      mockGetCredentials.mockResolvedValueOnce({ token: 'next-token' });
+
+      await signOutCurrentDeviceAccount();
+
+      expect(readStitchedDraftSpot('draft-1')).toBeNull();
+      expect(readStitchedDraftSpot('draft-3')).not.toBeNull();
     });
 
     it('fully signs out when no remaining accounts have a token', async () => {

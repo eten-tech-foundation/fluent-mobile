@@ -70,6 +70,10 @@ import {
   switchActiveUser,
   clearReauthRequired,
 } from './storage';
+import {
+  readStitchedDraftSpot,
+  rememberStitchedDraftSpot,
+} from './stitchedDraftSpots';
 import { emitAuthReauthResolved } from './syncEvents';
 import {
   restoreSession,
@@ -328,5 +332,20 @@ describe('signOut', () => {
     signOut();
 
     expect(readDraftListingSnapshot(chapter, '7')).toBeNull();
+  });
+
+  it('forgets where stitched drafts were left (#1080)', () => {
+    rememberStitchedDraftSpot({
+      key: 'draft',
+      userId: 7,
+      rowId: 'stitched',
+      segments: [],
+      queue: { uris: ['/recordings/a.m4a'], index: 0 },
+      offsetMs: 1300,
+    });
+
+    signOut();
+
+    expect(readStitchedDraftSpot('draft')).toBeNull();
   });
 });
