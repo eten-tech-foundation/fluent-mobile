@@ -58,6 +58,12 @@ jest.mock('../../../services/storage', () => ({
     getItemSync: jest.fn(),
     setItemSync: jest.fn(),
   },
+  getActiveUserId: () => mockActiveUserId,
+}));
+
+const mockHomePull = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../../services/sync', () => ({
+  refreshChapterMetadataIfOnline: (...args: unknown[]) => mockHomePull(...args),
 }));
 
 jest.mock('../../../hooks/useHaptics', () => ({
@@ -590,8 +596,12 @@ describe('Next HomeScreen', () => {
     await act(() => {
       void refreshControl().onRefresh();
     });
+    expect(mockHomePull).toHaveBeenCalledWith(7, 'home-pull');
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(mockRefreshBooks).toHaveBeenCalledTimes(1);
+    expect(mockHomePull.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRefresh.mock.invocationCallOrder[0],
+    );
     expect(refreshControl().refreshing).toBe(true);
 
     await act(async () => {

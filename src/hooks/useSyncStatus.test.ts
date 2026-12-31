@@ -45,7 +45,8 @@ jest.mock('../services/storage', () => {
   };
 });
 
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+import { emitMetadataSyncStatusChanged } from '../services/syncEvents';
 import {
   addKnownUserId,
   clearReauthRequired,
@@ -367,6 +368,56 @@ describe('useSyncStatus metadata / reauth retry work', () => {
     const { result } = await renderHook(() =>
       useSyncStatus({ isSyncing: false, refreshKey: 0 }),
     );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('online_synced');
+      expect(result.current.hasSyncRetryWork).toBe(false);
+    });
+  });
+
+  it('shows Updates available after a Home pull stores a metadata error', async () => {
+    const { result } = await renderHook(() =>
+      useSyncStatus({ isSyncing: false, refreshKey: 0 }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('online_synced');
+    });
+
+    mockGetSyncError.mockImplementation((key: string) =>
+      key === KV_KEYS.SYNC_ERROR_PROJECTS ? 'upstream' : undefined,
+    );
+    expect(result.current.status).toBe('online_synced');
+
+    await act(() => {
+      emitMetadataSyncStatusChanged();
+    });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('online_needs_sync');
+      expect(result.current.hasSyncRetryWork).toBe(true);
+    });
+  });
+
+  it('returns to All synced after a later Home pull clears the metadata error', async () => {
+    mockGetSyncError.mockImplementation((key: string) =>
+      key === KV_KEYS.SYNC_ERROR_PROJECTS ? 'upstream' : undefined,
+    );
+
+    const { result } = await renderHook(() =>
+      useSyncStatus({ isSyncing: false, refreshKey: 0 }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('online_needs_sync');
+    });
+
+    mockGetSyncError.mockReturnValue(undefined);
+    expect(result.current.status).toBe('online_needs_sync');
+
+    await act(() => {
+      emitMetadataSyncStatusChanged();
+    });
 
     await waitFor(() => {
       expect(result.current.status).toBe('online_synced');
