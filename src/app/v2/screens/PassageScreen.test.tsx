@@ -15,6 +15,7 @@ import { useAccountActions } from '../../../hooks/useAccountActions';
 import type { TranslationNoteItem } from '../../../types/resources/translationNotes';
 import type { TranslationNotesLoadState } from '../../../hooks/useTranslationNotesForUnit';
 import type { Passage, PassageDownload } from '../../../hooks/usePassage';
+import type { BiblePericopeGroup } from '../../../utils/bibleTabUnits';
 import { UNDO_MS } from '../../../hooks/usePendingDelete';
 import { hrefs } from '../../../navigation/hrefs';
 import {
@@ -45,15 +46,20 @@ const mockRepeat = jest.fn();
 
 const mockPush = jest.fn();
 const mockBack = jest.fn();
+const mockSetParams = jest.fn();
 const mockDownload = jest.fn();
 const mockStart = jest.fn(async () => {});
 const mockStop = jest.fn(async () => {});
 const mockPause = jest.fn(async () => {});
 const mockResume = jest.fn(async () => {});
 const mockDiscard = jest.fn(async () => {});
-const publishedControls = {
+const mockPublishedControls = {
   resume: mockResume,
   discardCapture: mockDiscard,
+  getCaptureToken: () => mockGetCaptureToken(),
+  isLive: () => mockSession.state === 'recording' || mockResumePending,
+  pauseForLeave: (token: object) => mockPauseForLeave(token),
+  resumeForLeave: (token: object) => mockResumeForLeave(token),
 };
 const mockEnsureMic = jest.fn(async () => true);
 const mockRetryTakesLoad = jest.fn();
@@ -100,6 +106,18 @@ const sessionDefaults = {
   hasMultipleRecorders: false,
 };
 let mockSession = { ...sessionDefaults };
+let mockCaptureToken = {};
+let mockResumePending = false;
+const mockGetCaptureToken = () =>
+  mockSession.captureActive ? mockCaptureToken : null;
+const mockPauseForLeave = jest.fn(async (_token: object) => {
+  await mockPause();
+  return true;
+});
+const mockResumeForLeave = jest.fn(async (token: object) => {
+  if (mockGetCaptureToken() === token) await mockResume();
+});
+
 const mockSeekTake = jest.fn(async () => {});
 const take = (n: number): MockTake => ({
   id: `t${n}`,
@@ -111,6 +129,8 @@ const take = (n: number): MockTake => ({
   endChapter: 14,
 });
 let mockPassage: Passage = { status: 'loading' };
+/** `mockPassage` is the last pericope, held while the next one loads. */
+let mockTurning = false;
 let mockDownloadState: PassageDownload = 'idle';
 let mockReduceMotion = false;
 let mockFocused = true;
@@ -136,7 +156,11 @@ const baseParams = {
 let mockParams: Record<string, string> = { ...baseParams };
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: mockBack }),
+  useRouter: () => ({
+    push: mockPush,
+    back: mockBack,
+    setParams: mockSetParams,
+  }),
   useFocusEffect: (effect: () => void) =>
     require('react').useEffect(effect, [effect]),
   useLocalSearchParams: () => mockParams,
@@ -163,10 +187,7 @@ jest.mock('../../../hooks/useRecordSession', () => {
       draftingUnit: string;
       onCaptureActiveChange?: (active: boolean) => void;
       onRegisterCaptureControls?: (
-        controls: {
-          resume: () => Promise<void>;
-          discardCapture: () => Promise<void>;
-        } | null,
+        controls: typeof mockPublishedControls | null,
       ) => void;
     }) => {
       mockSessionArgs(args);
@@ -180,7 +201,7 @@ jest.mock('../../../hooks/useRecordSession', () => {
       React.useEffect(() => {
         onCaptureActiveChange?.(blocked);
         onRegisterCaptureControls?.(
-          mockSession.captureActive ? publishedControls : null,
+          mockSession.captureActive ? mockPublishedControls : null,
         );
       }, [blocked, onCaptureActiveChange, onRegisterCaptureControls]);
       return {
@@ -198,6 +219,10 @@ jest.mock('../../../hooks/useRecordSession', () => {
           isStopPending: () => false,
           pause: mockPause,
           resume: mockResume,
+          getCaptureToken: mockGetCaptureToken,
+          pauseForLeave: mockPauseForLeave,
+          resumeForLeave: mockResumeForLeave,
+          isResumePending: () => mockResumePending,
           discardCapture: mockDiscard,
           pausePlayback: mockPauseTake,
           stopPlayback: mockStopPlayback,
@@ -348,12 +373,27 @@ jest.mock('../../../hooks/useDraftingUnit', () => ({
 }));
 
 const mockUnuploadable = jest.fn(async () => false);
+const mockPericopes = jest.fn(async (): Promise<BiblePericopeGroup[]> => []);
 const mockReadPassageAssignment = jest.fn();
+/** The real usePassage's pericope read; only its own tests reach it. */
+const mockPericopeForVerse = jest.fn(
+  async (_verse: number): Promise<BiblePericopeGroup | null> => null,
+);
+jest.mock('../../../db/repository', () => ({
+  ...jest.requireActual('../../../db/repository'),
+  getProjectPericopeSetId: async () => 9,
+}));
 jest.mock('../../../db/queries', () => ({
   chapterHasUnuploadableSelectedTakes: () => mockUnuploadable(),
+  getPericopesForChapter: () => mockPericopes(),
   getChapterAssignmentById: () => mockReadPassageAssignment(),
+  getPericopeForVerse: (_book: number, _chapter: number, verse: number) =>
+    mockPericopeForVerse(verse),
+  getBibleTextId: async () => null,
   getBibleTexts: async () => [
     { chapterNumber: 14, verseNumber: 22, text: 'While they were eating' },
+    { chapterNumber: 14, verseNumber: 23, text: 'Then he took a cup' },
+    { chapterNumber: 14, verseNumber: 24, text: 'This is my blood' },
   ],
   getSelectedTakeCoverages: async () => [],
   hasPendingStageAdvance: async () => false,
@@ -462,6 +502,7 @@ jest.mock('../../../hooks/usePassage', () => ({
     mockUsePassage(...args);
     return {
       passage: mockPassage,
+      turning: mockTurning,
       download: mockDownload,
       downloadState: mockDownloadState,
       reload: mockReload,
@@ -592,10 +633,13 @@ describe('PassageScreen', () => {
     jest.clearAllMocks();
     resetRecordCaptureGateForTests();
     mockSession = { ...sessionDefaults };
+    mockCaptureToken = {};
+    mockResumePending = false;
     mockMissingAudio.clear();
     mockParams = { ...baseParams };
     mockPassage = ready;
     mockUseRealPassage = false;
+    mockTurning = false;
     mockDownloadState = 'idle';
     mockRefreshSync.mockClear();
     mockSource = { ...sourceDefaults };
@@ -607,6 +651,7 @@ describe('PassageScreen', () => {
     mockOnline = true;
     mockDraftingUnit = 'pericope';
     mockUnuploadable.mockResolvedValue(false);
+    mockPericopes.mockResolvedValue([]);
     mockObserverGrant = false;
     mockTranslatorGrant = false;
     mockLoadQuestions.mockResolvedValue([]);
@@ -944,7 +989,373 @@ describe('PassageScreen', () => {
     expect(screen.getByText('The text isn’t on this phone yet.')).toBeTruthy();
   });
 
+  describe('the open pericope pager', () => {
+    beforeEach(() => {
+      mockPassage = {
+        ...ready,
+        assignment: { ...ready.assignment, bookId: 41 },
+      };
+      // Open a verse inside a unit rather than its navigation anchor.
+      mockParams = { ...baseParams, anchorVerse: '23' };
+      mockPericopes.mockResolvedValue([
+        {
+          pericopeNumber: '1',
+          pericopeTitle: null,
+          section: null,
+          verses: [22, 23].map(verseNumber => ({
+            chapterNumber: 14,
+            verseNumber,
+          })),
+        },
+        {
+          pericopeNumber: '2',
+          pericopeTitle: null,
+          section: null,
+          verses: [{ chapterNumber: 14, verseNumber: 24 }],
+        },
+      ]);
+      mockNotes = [
+        {
+          id: 'cup',
+          title: 'Mark 14:23',
+          quote: 'took a cup',
+          body: 'The cup held wine.',
+          verse: { chapterNumber: 14, verseNumber: 23 },
+        },
+        {
+          id: 'unplaced',
+          title: 'Mark 14:22',
+          quote: 'a phrase from another translation',
+          body: 'This note quotes another translation.',
+          verse: { chapterNumber: 14, verseNumber: 22 },
+        },
+      ];
+    });
+
+    async function openPages(mode: 'listen' | 'record' = 'listen') {
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId(`passage-${mode}`));
+      await settle();
+      await fireEvent(screen.getByTestId('passage-pericope-pages'), 'layout', {
+        nativeEvent: { layout: { width: 300, height: 600 } },
+      });
+    }
+
+    async function swipeToNextPage() {
+      await fireEvent(
+        screen.getByTestId('passage-pericope-pager'),
+        'momentumScrollEnd',
+        { nativeEvent: { contentOffset: { x: 300 } } },
+      );
+    }
+
+    it.each(['swipe', 'Next'])(
+      'keeps the player open while the real query loads the next passage (%s)',
+      async turn => {
+        mockUseRealPassage = true;
+        mockReadPassageAssignment.mockResolvedValue({
+          ...ready.assignment,
+          bookId: 41,
+          bookName: 'Mark',
+        });
+        const [first, second] = await mockPericopes();
+        let finishLoad: (() => void) | undefined;
+        mockPericopeForVerse.mockImplementation(async verse => {
+          if (verse !== 24) return first;
+          await new Promise<void>(resolve => {
+            finishLoad = resolve;
+          });
+          return second;
+        });
+        jest.useFakeTimers();
+        await render(
+          <QueryClientTestWrapper client={createTestQueryClient()}>
+            <PassageScreen />
+          </QueryClientTestWrapper>,
+        );
+        await screen.findByTestId('passage-listen');
+        await settle();
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        await fireEvent(
+          await screen.findByTestId('passage-pericope-pages'),
+          'layout',
+          { nativeEvent: { layout: { width: 300, height: 600 } } },
+        );
+        expect(screen.getByTestId('passage-script-text')).toBeTruthy();
+
+        if (turn === 'swipe') await swipeToNextPage();
+        else await fireEvent.press(screen.getByTestId('passage-key-next'));
+        await waitFor(() => expect(finishLoad).toBeDefined());
+
+        // The sheet is the same one, still open, without the old script.
+        expect(screen.getByTestId('passage-player')).toBeTruthy();
+        expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+        const page = within(screen.getByTestId('passage-pericope-page-24'));
+        expect(page.getByText('Loading passage…')).toBeTruthy();
+        expect(screen.queryByTestId('passage-script-text')).toBeNull();
+
+        await act(async () => finishLoad?.());
+        const script = await screen.findByTestId('passage-script-text');
+        expect(script).toHaveTextContent(/This is my blood/);
+        expect(screen.getByTestId('passage-player')).toBeTruthy();
+        expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('keeps the current page if saving starts during a swipe', async () => {
+      await openPages('record');
+      mockSession = { ...mockSession, state: 'saving' };
+      await screen.rerender(<PassageScreen />);
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(false);
+      await swipeToNextPage();
+      expect(mockSetParams).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Mark 14:22–23, 1 of 2')).toBeTruthy();
+
+      mockSession = { ...mockSession, state: 'idle' };
+      await screen.rerender(<PassageScreen />);
+      await swipeToNextPage();
+      expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+    });
+
+    it('keeps the current page while the recorder is starting', async () => {
+      let started!: () => void;
+      mockStart.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            started = resolve;
+          }),
+      );
+      await openPages('record');
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(false);
+      await swipeToNextPage();
+      expect(mockSetParams).not.toHaveBeenCalled();
+
+      await act(async () => started());
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(true);
+      await swipeToNextPage();
+      expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+    });
+
+    it('refuses a swipe that lands as the recorder starts, before the lock renders', async () => {
+      let started!: () => void;
+      await openPages('record');
+      // The handler as rendered before Record was pressed.
+      const { onMomentumScrollEnd } = screen.getByTestId(
+        'passage-pericope-pager',
+      ).props;
+      const swipe = () =>
+        onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 300 } } });
+      mockStart.mockImplementationOnce(() => {
+        swipe();
+        return new Promise<void>(resolve => {
+          started = resolve;
+        });
+      });
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      await act(async () => started());
+      expect(mockSetParams).not.toHaveBeenCalled();
+    });
+
+    it('finishes a pending delete in the old pericope before navigating', async () => {
+      mockSession = { ...mockSession, takes: [take(1)] };
+      let deleted!: () => void;
+      mockDeleteTake.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            deleted = resolve;
+          }),
+      );
+      await openPages('record');
+      await fireEvent(
+        screen.getByLabelText('Take 1, selected'),
+        'accessibilityAction',
+        { nativeEvent: { actionName: 'delete' } },
+      );
+      expect(mockDeleteTake).not.toHaveBeenCalled();
+
+      await swipeToNextPage();
+      expect(mockDeleteTake).toHaveBeenCalledWith('t1');
+      expect(mockSetParams).not.toHaveBeenCalled();
+      expect(
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled,
+      ).toBe(false);
+
+      await act(async () => deleted());
+      expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+    });
+
+    describe('with a recovered take still to come back (#884)', () => {
+      const lastSession = () => mockSessionArgs.mock.calls.at(-1)?.[0];
+      const scrollEnabled = () =>
+        screen.getByTestId('passage-pericope-pager').props.scrollEnabled;
+
+      beforeEach(() => {
+        mockStoredMarkers = [
+          {
+            sessionKey: '5:23',
+            segments: ['file:///paused.aac'],
+            elapsedMs: 4000,
+            startedAt: '2026-11-01T10:00:00Z',
+            chapterAssignmentId: 5,
+            verseNumber: 23,
+            userId: 7,
+            capture: {
+              bibleTextId: 1022,
+              granularity: 'pericope',
+              startChapter: 14,
+              startVerse: 22,
+              endChapter: 14,
+              endVerse: 23,
+            },
+          },
+        ];
+        mockParams = {
+          ...baseParams,
+          anchorVerse: '23',
+          recoverSessionKey: '5:23',
+          recoverVerse: '23',
+        };
+        mockSession = { ...mockSession, takesLoaded: false };
+      });
+
+      it('stays on its pericope until the take is back and finished', async () => {
+        await openPages();
+        expect(scrollEnabled()).toBe(false);
+        await swipeToNextPage();
+        await fireEvent.press(screen.getByTestId('passage-key-next'));
+        expect(mockSetParams).not.toHaveBeenCalled();
+        expect(lastSession()).toMatchObject({ selectedVerse: 23 });
+
+        mockSession = {
+          ...mockSession,
+          takesLoaded: true,
+          state: 'paused',
+          captureActive: true,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(false);
+        expect(lastSession()).toMatchObject({ selectedVerse: 23 });
+
+        mockSession = {
+          ...mockSession,
+          state: 'recorded',
+          captureActive: false,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(true);
+        await swipeToNextPage();
+        expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+      });
+
+      it('lets go once the check finds no take to bring back', async () => {
+        await openPages();
+        expect(scrollEnabled()).toBe(false);
+
+        // Without a text id nothing was checked, though no takes are waiting.
+        mockSession = {
+          ...mockSession,
+          takesLoaded: true,
+          captureBibleTextId: null,
+        };
+        await screen.rerender(<PassageScreen />);
+        expect(scrollEnabled()).toBe(false);
+
+        mockSession = { ...mockSession, captureBibleTextId: 1023 };
+        await screen.rerender(<PassageScreen />);
+        expect(lastSession()).toMatchObject({ selectedVerse: 22 });
+        expect(scrollEnabled()).toBe(true);
+        await swipeToNextPage();
+        expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+      });
+    });
+
+    it('preserves note chips and the playing verse on the active page', async () => {
+      mockSource = {
+        ...mockSource,
+        verseTimestamps: [
+          { verse: 22, startSeconds: 0 },
+          { verse: 23, startSeconds: 6 },
+        ],
+      };
+      await openPages();
+      const page = within(screen.getByTestId('passage-pericope-page-22'));
+      const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
+        -1,
+      )?.[0] as {
+        onPlayingVerseChange: (verse: number | null) => void;
+      };
+      await act(() => onPlayingVerseChange(23));
+      const playing = page.getByTestId('passage-script-playing');
+      expect(playing).toHaveTextContent(/23 Then he/);
+      await fireEvent.press(
+        within(playing).getByLabelText('Translation note: took a cup'),
+      );
+      expect(screen.getByText('The cup held wine.')).toBeTruthy();
+    });
+
+    it('opens an unmatched note with More and turns the page from a non-anchor verse', async () => {
+      await openPages();
+      await fireEvent.press(screen.getByLabelText('1 more translation note'));
+      expect(
+        screen.getByText('This note quotes another translation.'),
+      ).toBeTruthy();
+
+      await fireEvent.press(screen.getByLabelText('Close the note'));
+      await settle();
+
+      await fireEvent(
+        screen.getByTestId('passage-pericope-pager'),
+        'momentumScrollEnd',
+        {
+          nativeEvent: { contentOffset: { x: 300 } },
+        },
+      );
+      expect(mockSetParams).toHaveBeenCalledWith({ anchorVerse: '24' });
+      expect(screen.queryByTestId('passage-script-text')).toBeNull();
+      expect(screen.queryByTestId('passage-more-notes')).toBeNull();
+    });
+  });
+
+  it('claims no verse playing in a pericope without verse timings (#884)', async () => {
+    mockSource = { ...mockSource, isPlaying: true, durationMs: 10000 };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-listen'));
+    const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
+      -1,
+    )?.[0] as { onPlayingVerseChange: (verse: number | null) => void };
+
+    await act(() => onPlayingVerseChange(22));
+
+    expect(screen.queryByTestId('passage-script-playing', hidden)).toBeNull();
+    // One track: bars, with no chip to light up as it plays.
+    expect(screen.getByTestId('passage-waveform-bar-0', hidden)).toBeTruthy();
+    expect(
+      screen.queryByTestId('passage-waveform-verse-22', hidden),
+    ).toBeNull();
+  });
+
   it('highlights the verse the source audio is on', async () => {
+    mockSource = {
+      ...mockSource,
+      verseTimestamps: [
+        { verse: 22, startSeconds: 0 },
+        { verse: 23, startSeconds: 6 },
+      ],
+    };
     await render(<PassageScreen />);
     const { onPlayingVerseChange } = mockUseSourceAudio.mock.calls.at(
       -1,
@@ -983,6 +1394,7 @@ describe('PassageScreen', () => {
 
     expect(mockPauseTake).toHaveBeenCalled();
     expect(mockPlaySource).toHaveBeenCalledTimes(1);
+    expect(mockPlaySource).toHaveBeenCalledWith();
     expect(mockPauseTake.mock.invocationCallOrder[0]).toBeLessThan(
       mockPlaySource.mock.invocationCallOrder[0],
     );
@@ -1068,6 +1480,116 @@ describe('PassageScreen', () => {
     await rerender(<PassageScreen />);
 
     expect(mockPauseSource).toHaveBeenCalledTimes(1);
+  });
+
+  describe('turning to a pericope that is still loading (#884)', () => {
+    // Verses 22–23 run 20s to 40s, where the next pericope starts.
+    const timings = [
+      { verse: 22, startSeconds: 20 },
+      { verse: 24, startSeconds: 40 },
+      { verse: 25, startSeconds: 50 },
+    ];
+
+    it('keeps Listen playing through the seek to its start', async () => {
+      const playing = {
+        ...mockSource,
+        isPlaying: true,
+        durationMs: 100000,
+        positionMs: 30000,
+        verseTimestamps: timings,
+      };
+      mockSource = playing;
+      const { rerender } = await render(<PassageScreen />);
+
+      mockTurning = true;
+      await rerender(<PassageScreen />);
+      expect(mockSessionArgs.mock.calls.at(-1)?.[0]).toMatchObject({
+        turning: true,
+      });
+      mockSource = { ...playing, positionMs: 40000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      mockTurning = false;
+      mockPassage = {
+        ...ready,
+        reference: 'Mark 14:24',
+        verses: [
+          {
+            chapterNumber: 14,
+            verseNumber: 24,
+            text: 'This is my blood',
+            recorded: null,
+          },
+        ],
+      };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      // The new passage still stops at its own end.
+      mockSource = { ...playing, positionMs: 50000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops Listen if it passed the new end before the passage loaded', async () => {
+      const playing = {
+        ...mockSource,
+        isPlaying: true,
+        durationMs: 100000,
+        positionMs: 40000,
+        verseTimestamps: timings,
+      };
+      mockTurning = true;
+      mockSource = playing;
+      const { rerender } = await render(<PassageScreen />);
+      mockSource = { ...playing, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+
+      mockTurning = false;
+      mockPassage = {
+        ...ready,
+        reference: 'Mark 14:24',
+        verses: [
+          {
+            chapterNumber: 14,
+            verseNumber: 24,
+            text: 'This is my blood',
+            recorded: null,
+          },
+        ],
+      };
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+
+      // A replay still reads the old end for a tick, and must keep playing.
+      mockSource = { ...playing, isPlaying: false, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      mockSource = { ...playing, positionMs: 51000 };
+      await rerender(<PassageScreen />);
+      mockSource = playing;
+      await rerender(<PassageScreen />);
+      expect(mockPauseSource).toHaveBeenCalledTimes(1);
+    });
+
+    it("plays from its start, not back at the held passage's", async () => {
+      mockTurning = true;
+      mockSource = {
+        ...mockSource,
+        durationMs: 100000,
+        positionMs: 40000,
+        verseTimestamps: timings,
+      };
+      await render(<PassageScreen />);
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await act(async () => {
+        await fireEvent.press(screen.getByLabelText('Play source audio'));
+      });
+
+      expect(mockPlaySource).toHaveBeenCalledTimes(1);
+      expect(mockSeekSource).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps playing a replay while the position still reads the old end', async () => {
@@ -2504,7 +3026,7 @@ describe('PassageScreen', () => {
     it('keeps the saved verse while the take is still loading', async () => {
       mockDraftingUnit = 'verse';
       mockStoredMarkers = [stored({ capture: passageCapture })];
-      mockSession = { ...sessionDefaults };
+      mockSession = { ...sessionDefaults, takesLoaded: false };
       await render(<PassageScreen />);
       await screen.rerender(<PassageScreen />);
 
@@ -2796,7 +3318,38 @@ describe('PassageScreen', () => {
         verse: 22,
         enabled: true,
       });
+      // Seek even when the verse starts at 0s so Listen does not keep an old place (#884).
       expect(mockPlaySource).toHaveBeenCalledTimes(1);
+      expect(mockPlaySource).toHaveBeenCalledWith(0);
+    });
+
+    it('restarts Listen at a tapped verse while source audio is already playing (#884)', async () => {
+      mockSource = {
+        ...mockSource,
+        isPlaying: true,
+        status: 'playing',
+        verseTimestamps: [
+          { verse: 22, startSeconds: 0 },
+          { verse: 23, startSeconds: 6 },
+        ],
+      };
+      mockPassage = {
+        ...ready,
+        verses: [ready.verses[0]!, { ...ready.verses[1]!, recorded: null }],
+      };
+      await render(<PassageScreen />);
+      mockPauseSource.mockClear();
+      mockSeekSource.mockClear();
+      mockPlaySource.mockClear();
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-verse-row-23'));
+      });
+
+      expect(mockPlaySource).toHaveBeenCalledTimes(1);
+      expect(mockPlaySource).toHaveBeenCalledWith(6000);
+      expect(mockPauseSource).not.toHaveBeenCalled();
+      expect(mockSeekSource).not.toHaveBeenCalled();
     });
 
     it("opens a row's verse without playing when the source has no verse timings", async () => {
@@ -2838,8 +3391,8 @@ describe('PassageScreen', () => {
         await fireEvent.press(screen.getByTestId('passage-verse-row-23'));
       });
 
-      expect(mockSeekSource).toHaveBeenCalledWith(6000);
       expect(mockPlaySource).toHaveBeenCalledTimes(1);
+      expect(mockPlaySource).toHaveBeenCalledWith(6000);
     });
 
     it('steps verses with Previous and Next in Listen', async () => {
@@ -4151,18 +4704,115 @@ describe('PassageScreen', () => {
     await render(<PassageScreen />);
     await fireEvent.press(screen.getByTestId('passage-record'));
 
-    await fireEvent.press(screen.getByTestId('passage-close'));
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-close'));
+    });
     expect(screen.getByTestId('passage-confirm')).toBeTruthy();
     expect(screen.getByLabelText('Close the player')).toBeTruthy();
+    // Pause while the leave prompt is open so Resume does not leave silence (#884).
+    expect(mockPause).toHaveBeenCalledTimes(1);
 
-    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    });
     expect(mockDiscard).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(mockResume).toHaveBeenCalledTimes(1);
+
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    mockPause.mockClear();
+    await screen.rerender(<PassageScreen />);
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-close'));
+    });
     await act(async () => {
       await fireEvent.press(screen.getByTestId('passage-confirm-confirm'));
     });
+    expect(mockPause).toHaveBeenCalledTimes(1);
     expect(mockDiscard).toHaveBeenCalledTimes(1);
   });
+
+  it('asks before closing an already paused take without restarting it', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockPauseForLeave).not.toHaveBeenCalled();
+    expect(mockResumeForLeave).not.toHaveBeenCalled();
+    expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  it('pauses before asking when Close lands on a Resume still starting', async () => {
+    let finishPause!: (paused: boolean) => void;
+    mockPauseForLeave.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishPause = resolve;
+        }),
+    );
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    mockResumePending = true;
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(mockPauseForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    expect(screen.queryByTestId('passage-confirm')).toBeNull();
+
+    mockResumePending = false;
+    await act(async () => finishPause(true));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockResumeForLeave).toHaveBeenCalledWith(mockCaptureToken);
+  });
+
+  it('reserves one Close attempt while pause is pending', async () => {
+    let finishPause!: (paused: boolean) => void;
+    mockPauseForLeave.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishPause = resolve;
+        }),
+    );
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    const close = screen.getByTestId('passage-close');
+    await fireEvent.press(close);
+    await fireEvent.press(close);
+    expect(mockPauseForLeave).toHaveBeenCalledTimes(1);
+    await act(async () => finishPause(true));
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockResumeForLeave).toHaveBeenCalledTimes(1);
+    expect(mockResumeForLeave).toHaveBeenCalledWith(mockCaptureToken);
+  });
+
+  it.each(['ended', 'replaced', 'not paused'])(
+    'does not display stale Close when the capture is %s',
+    async kind => {
+      let finishPause!: (paused: boolean) => void;
+      mockPauseForLeave.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishPause = resolve;
+          }),
+      );
+      mockSession = { ...mockSession, state: 'recording', captureActive: true };
+      await render(<PassageScreen />);
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      if (kind === 'ended') {
+        mockSession = { ...mockSession, state: 'idle', captureActive: false };
+      } else if (kind === 'replaced') {
+        mockCaptureToken = {};
+      }
+      await screen.rerender(<PassageScreen />);
+      await act(async () => finishPause(kind !== 'not paused'));
+      expect(screen.queryByTestId('passage-confirm')).toBeNull();
+      expect(mockResumeForLeave).not.toHaveBeenCalled();
+      expect(mockStart).not.toHaveBeenCalled();
+    },
+  );
 
   it('leaves back presses to a screen pushed over the open player', async () => {
     const remove = jest.fn();
@@ -4204,6 +4854,26 @@ describe('PassageScreen', () => {
 
     await view.unmount();
     expect(getRecordCaptureGate()).toBe(false);
+  });
+
+  it('pauses a live take while header Back asks, and Resume continues it (#884)', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await waitFor(() => expect(getRecordCaptureGate()).toBe(true));
+
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('passage-back', hidden));
+    });
+    expect(mockPauseForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    const buttons = alert.mock.calls.at(-1)?.[2];
+    const resume = buttons?.find(button => button.text === 'Resume');
+    await act(async () => resume?.onPress?.());
+
+    expect(mockResumeForLeave).toHaveBeenCalledWith(mockCaptureToken);
+    expect(mockDiscard).not.toHaveBeenCalled();
+    expect(mockBack).not.toHaveBeenCalled();
+    alert.mockRestore();
   });
 
   it('blocks account, settings and drawer exits from the shared gate', async () => {

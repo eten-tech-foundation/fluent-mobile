@@ -47,22 +47,6 @@ export function usePlaybackEngine(): UsePlaybackEngineApi {
     setStatus(current => (current === next.status ? current : next.status));
   }, []);
 
-  // Not useAudioPlayerStatus: that hook setStates on every event object, and a
-  // follow-up effect setStates again. React counts those nested passive updates
-  // until "Maximum update depth exceeded" (#569).
-  useEventListener(player, 'playbackStatusUpdate', sample => {
-    const next = applyNativePlaybackStatus(mirrorRef.current, sample);
-    publishMirror(next);
-    if (next.pausePlayer) {
-      // After a natural finish the native player can keep its play intent, so a
-      // later seekTo (waveform scrub) restarts audio while the row still shows
-      // Play. Pause off this turn so the emit cannot re-enter the listener (#176).
-      void Promise.resolve().then(() => {
-        player.pause();
-      });
-    }
-  });
-
   const onStatusChange = useCallback((next: PlayerStatus) => {
     mirrorRef.current = { ...mirrorRef.current, status: next };
     setStatus(next);
@@ -89,6 +73,23 @@ export function usePlaybackEngine(): UsePlaybackEngineApi {
       }),
     [onPositionChange, onStatusChange, player],
   );
+
+  // Not useAudioPlayerStatus: that hook setStates on every event object, and a
+  // follow-up effect setStates again. React counts those nested passive updates
+  // until "Maximum update depth exceeded" (#569).
+  useEventListener(player, 'playbackStatusUpdate', sample => {
+    const next = applyNativePlaybackStatus(mirrorRef.current, sample);
+    publishMirror(next);
+    if (next.pausePlayer) {
+      engine.finish();
+      // After a natural finish the native player can keep its play intent, so a
+      // later seekTo (waveform scrub) restarts audio while the row still shows
+      // Play. Pause off this turn so the emit cannot re-enter the listener (#176).
+      void Promise.resolve().then(() => {
+        player.pause();
+      });
+    }
+  });
 
   useEffect(() => {
     return () => {

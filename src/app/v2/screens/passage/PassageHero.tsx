@@ -8,6 +8,7 @@ import Animated, {
   useAnimatedStyle,
   type SharedValue,
 } from 'react-native-reanimated';
+import type { ChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
 import type { HeaderSync } from '../../../../hooks/useHeaderSync';
 import type { PassageTake, usePassage } from '../../../../hooks/usePassage';
 import { useThemedStyles } from '../../../../theme/useTheme';
@@ -46,6 +47,8 @@ export function PassageHero({
   verseSteps,
   versesAreDraft,
   versePages,
+  pericopeSteps,
+  pericopePages,
   recordBlocked,
   notices,
   layout,
@@ -77,6 +80,9 @@ export function PassageHero({
   versesAreDraft: boolean;
   /** Record in verse mode: a page per verse instead of the script. */
   versePages: boolean;
+  /** Pericope mode: swipe between units in the chapter (#884). */
+  pericopeSteps: ChapterPericopeSteps | null;
+  pericopePages: boolean;
   /** Why Record can't start here; the hero's Record is off with it. */
   recordBlocked: string | null;
   notices: RecordNotice[];
@@ -121,6 +127,8 @@ export function PassageHero({
           playingVerse={playingVerse}
           verseSteps={verseSteps}
           versePages={versePages}
+          pericopeSteps={pericopeSteps}
+          pericopePages={pericopePages}
           top={layout.scriptTop}
           height={layout.scriptHeight}
           scriptRef={scriptRef}

@@ -13,4 +13,12 @@ export interface CaptureControls {
    * after it settles.
    */
   discardCapture: () => Promise<void>;
+  /** The take in progress; its identity changes when it ends or is replaced. */
+  getCaptureToken: () => object | null;
+  /** The mic is live, or a Resume is about to make it so. */
+  isLive: () => boolean;
+  /** Pause this take for the leave prompt. False when it couldn't be. */
+  pauseForLeave: (token: object) => Promise<boolean>;
+  /** Resume this take, only if `pauseForLeave` paused it and it's unchanged. */
+  resumeForLeave: (token: object) => Promise<void>;
 }

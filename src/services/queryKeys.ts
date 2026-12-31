@@ -28,8 +28,9 @@ export const queryKeys = {
         p.userSwitchEpoch,
         p.chapterAssignmentId,
         p.projectUnitId,
-        p.anchorVerse,
         p.draftingUnit,
+        // Last, so the rest is the prefix usePassage holds a passage across.
+        p.anchorVerse,
       ] as const,
   },
 } as const;

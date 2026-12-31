@@ -44,6 +44,12 @@ export interface RecordSessionArgs {
   /** The chapter's verse count; re-resolves the text id once verses load. */
   versesLength: number;
   draftingUnit: DraftingUnit;
+  /**
+   * `selectedVerse` is still the last pericope's while the next one loads.
+   * There is no text id until this clears, so nothing records on the old one;
+   * clearing it looks the id up again, even back on the same verse (#884).
+   */
+  turning?: boolean;
   onChapterClaimed?: () => void;
   onCaptureActiveChange?: (active: boolean) => void;
   /** Resume/Discard while a take is in progress, null when it ends (#49). */
@@ -64,6 +70,7 @@ export function useRecordSession({
   selectedVerse,
   versesLength,
   draftingUnit,
+  turning = false,
   onChapterClaimed,
   onCaptureActiveChange,
   onRegisterCaptureControls,
@@ -162,11 +169,11 @@ export function useRecordSession({
   const effectiveUnit = pericopeUnavailable ? 'verse' : draftingUnit;
 
   const captureBibleTextId = useMemo(() => {
-    if (bibleTextId === null || bibleTextVerse !== selectedVerse) {
+    if (turning || bibleTextId === null || bibleTextVerse !== selectedVerse) {
       return null;
     }
     return bibleTextId;
-  }, [bibleTextId, bibleTextVerse, selectedVerse]);
+  }, [turning, bibleTextId, bibleTextVerse, selectedVerse]);
 
   const recordingCaptureReady = useMemo(() => {
     if (captureBibleTextId === null) {
@@ -327,6 +334,7 @@ export function useRecordSession({
     const verse = selectedVerse;
     setBibleTextId(null);
     setBibleTextVerse(null);
+    if (turning) return;
     void resolveBibleTextId().then(id => {
       if (requestId === bibleTextRequestIdRef.current) {
         setBibleTextId(id);
@@ -336,7 +344,7 @@ export function useRecordSession({
     return () => {
       bibleTextRequestIdRef.current += 1;
     };
-  }, [resolveBibleTextId, selectedVerse, versesLength]);
+  }, [resolveBibleTextId, selectedVerse, versesLength, turning]);
 
   useEffect(() => {
     if (verseAudio.state !== 'recording') {
@@ -376,19 +384,19 @@ export function useRecordSession({
   // parent one stable controls object that delegates to the latest callbacks via
   // a ref, otherwise the registration effect below re-registers every render and
   // loops through the parent's `setCaptureControls`.
-  const captureActionsRef = useRef({
-    resume: verseAudio.resume,
-    discardCapture: verseAudio.discardCapture,
-  });
-  captureActionsRef.current = {
-    resume: verseAudio.resume,
-    discardCapture: verseAudio.discardCapture,
-  };
+  const captureActionsRef = useRef(verseAudio);
+  captureActionsRef.current = verseAudio;
 
   const captureControls = useMemo<CaptureControls>(
     () => ({
       resume: () => captureActionsRef.current.resume(),
       discardCapture: () => captureActionsRef.current.discardCapture(),
+      getCaptureToken: () => captureActionsRef.current.getCaptureToken(),
+      isLive: () =>
+        captureActionsRef.current.state === 'recording' ||
+        captureActionsRef.current.isResumePending(),
+      pauseForLeave: token => captureActionsRef.current.pauseForLeave(token),
+      resumeForLeave: token => captureActionsRef.current.resumeForLeave(token),
     }),
     [],
   );

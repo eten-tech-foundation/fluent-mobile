@@ -8,14 +8,13 @@ export type StopResult = {
   durationMs: number;
 };
 
-export type PauseResult = {
-  uri: string;
-  durationMs: number;
-};
+/** A successful native pause, with a recovery file when available. */
+export type PauseResult = StopResult | { uri: null };
 
 export type RecorderApi = {
   status: RecorderStatus;
   start(): Promise<void>;
+  /** Null means this call did not pause the recorder. */
   pause(): Promise<PauseResult | null>;
   resume(): Promise<void>;
   /** Resolves null when the recorder finished without writing a file (#979). */

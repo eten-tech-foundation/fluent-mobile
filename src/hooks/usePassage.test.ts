@@ -1275,6 +1275,102 @@ describe('usePassage', () => {
     await waitFor(() => expect(result.current.passage.status).toBe('error'));
   });
 
+  describe('turning to another pericope', () => {
+    type Args = {
+      id: number;
+      anchor: number;
+      projectUnit: number;
+      unit: 'verse' | 'pericope';
+    };
+    const start: Args = { id: 5, anchor: 22, projectUnit: 3, unit: 'pericope' };
+
+    async function renderReady() {
+      const view = await renderHook(
+        ({ id, anchor, projectUnit, unit }: Args) =>
+          usePassage(id, anchor, projectUnit, unit),
+        { initialProps: start, wrapper },
+      );
+      await waitFor(() =>
+        expect(view.result.current.passage.status).toBe('ready'),
+      );
+      return view;
+    }
+
+    it('keeps the last ready passage until the new one loads', async () => {
+      const { result, rerender } = await renderReady();
+      const held = result.current.passage;
+
+      const release = holdNextCall(mockAssignment);
+      mockPericope.mockResolvedValue({
+        pericopeNumber: '3',
+        pericopeTitle: 'Gethsemane',
+        section: null,
+        verses: [{ chapterNumber: 14, verseNumber: 32 }],
+      });
+      await rerender({ ...start, anchor: 32 });
+      expect(result.current.passage).toBe(held);
+
+      await act(async () => release());
+      await waitFor(() =>
+        expect(result.current.passage).toMatchObject({ title: 'Gethsemane' }),
+      );
+    });
+
+    // The second turn starts while a passage is already held, where
+    // react-query would reuse it if the placeholder function were stable.
+    it.each<[string, Partial<Args>, () => void]>([
+      ['chapter', { id: 6 }, () => undefined],
+      ['project unit', { projectUnit: 4 }, () => undefined],
+      ['drafting unit', { unit: 'verse' }, () => undefined],
+      ['account', {}, () => (mockOwner = 43)],
+      ['account session', {}, () => (mockEpoch = 1)],
+    ])('drops a held passage for another %s', async (_name, next, change) => {
+      const { result, rerender } = await renderReady();
+      const releaseAnchor = holdNextCall(mockAssignment);
+      await rerender({ ...start, anchor: 32 });
+      expect(result.current.passage.status).toBe('ready');
+
+      const releaseNext = holdNextCall(mockAssignment);
+      change();
+      await rerender({ ...start, anchor: 32, ...next });
+      expect(result.current.passage.status).toBe('loading');
+
+      await act(async () => {
+        releaseAnchor();
+        releaseNext();
+      });
+      await waitFor(() => expect(result.current.passage.status).toBe('ready'));
+    });
+
+    it('shows an error when the new passage fails to load', async () => {
+      const { result, rerender } = await renderReady();
+      mockAssignment.mockRejectedValueOnce(new Error('db'));
+      await rerender({ ...start, anchor: 32 });
+      await waitFor(() => expect(result.current.passage.status).toBe('error'));
+    });
+
+    it('shows missing when the chapter is gone', async () => {
+      const { result, rerender } = await renderReady();
+      mockAssignment.mockResolvedValue(null);
+      await rerender({ ...start, anchor: 32 });
+      await waitFor(() =>
+        expect(result.current.passage.status).toBe('missing'),
+      );
+    });
+
+    it("doesn't download from a held passage's verses", async () => {
+      mockTexts.mockResolvedValue([]);
+      const { result, rerender } = await renderReady();
+      const release = holdNextCall(mockAssignment);
+      await rerender({ ...start, anchor: 32 });
+      expect(result.current.passage).toMatchObject({ downloaded: false });
+
+      await act(() => result.current.download());
+      expect(mockSync).not.toHaveBeenCalled();
+      await act(async () => release());
+    });
+  });
+
   it('reloads when the screen is focused again', async () => {
     const { result } = await renderHook(() => usePassage(5, 22, 3), {
       wrapper,

@@ -1905,10 +1905,15 @@ export interface PericopeGroupResult {
   verses: { chapterNumber: number; verseNumber: number }[];
 }
 
+/**
+ * Every pericope that touches the chapter. An unreadable answer is `[]`;
+ * `onError` tells a caller it was not a real one.
+ */
 export async function getPericopesForChapter(
   bookId: number,
   chapterNumber: number,
   pericopeSetId: number,
+  onError?: () => void,
 ): Promise<PericopeGroupResult[]> {
   const db = getDatabase();
   try {
@@ -1975,6 +1980,7 @@ export async function getPericopesForChapter(
       chapterNumber,
       pericopeSetId,
     });
+    onError?.();
     return [];
   }
 }

@@ -165,6 +165,76 @@ describe('createRecordingEngine', () => {
     expect(recorder.calls).toEqual(['prepare', 'record', 'pause', 'stop']);
   });
 
+  it('does not restart native capture while Stop owns a still-paused take', async () => {
+    const recorder = makeFakeRecorder();
+    let finishPrepare!: () => void;
+    let finishNativeStop!: () => void;
+    const prepareAudioMode = jest
+      .fn<Promise<void>, []>()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishPrepare = resolve;
+          }),
+      );
+    const originalStop = recorder.stop;
+    recorder.stop = jest.fn(async () => {
+      await new Promise<void>(resolve => {
+        finishNativeStop = resolve;
+      });
+      await originalStop();
+    });
+    const engine = makeEngine({ recorder, prepareAudioMode });
+
+    await engine.start();
+    await engine.pause();
+    const resumed = engine.resume();
+    const stopped = engine.stop({ immediate: true });
+    expect(recorder.stop).toHaveBeenCalledTimes(1);
+    expect(engine.getStatus()).toBe('paused');
+
+    finishPrepare();
+    await resumed;
+    expect(recorder.calls).toEqual(['prepare', 'record', 'pause']);
+    expect(recorder.isRecording).toBe(false);
+
+    finishNativeStop();
+    await stopped;
+    expect(engine.getStatus()).toBe('idle');
+  });
+
+  it('does not resume a replacement take that is also paused', async () => {
+    const recorder = makeFakeRecorder();
+    let finishPrepare!: () => void;
+    const prepareAudioMode = jest
+      .fn<Promise<void>, []>()
+      .mockResolvedValue(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishPrepare = resolve;
+          }),
+      );
+    const engine = makeEngine({ recorder, prepareAudioMode });
+
+    await engine.start();
+    await engine.pause();
+    const staleResume = engine.resume();
+    await engine.stop();
+    await engine.start();
+    await engine.pause();
+    expect(engine.getStatus()).toBe('paused');
+    const callsBefore = [...recorder.calls];
+
+    finishPrepare();
+    await staleResume;
+    expect(recorder.calls).toEqual(callsBefore);
+    expect(recorder.isRecording).toBe(false);
+    expect(engine.getStatus()).toBe('paused');
+  });
+
   it('does not call native record if Android resumes during audio-mode setup', async () => {
     const recorder = makeFakeRecorder();
     let resolvePrepareAudioMode!: () => void;
@@ -301,7 +371,7 @@ describe('createRecordingEngine', () => {
 
     await engine.start();
     expect(recorder.uri).toBeNull();
-    await expect(engine.pause()).resolves.toBeNull();
+    await expect(engine.pause()).resolves.toEqual({ uri: null });
     expect(engine.getStatus()).toBe('paused');
     expect(recorder.isRecording).toBe(false);
 

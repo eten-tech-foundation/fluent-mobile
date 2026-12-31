@@ -971,69 +971,230 @@ export function useVerseAudio({
     verseNumber,
   ]);
 
-  const pause = useCallback(async () => {
-    try {
-      const paused = await recording.pause();
-      if (paused && sessionKey !== null) {
-        const segments = appendSegment(
-          recoveredSegmentsRef.current,
-          paused.uri,
-        );
-        recoveredSegmentsRef.current = segments;
-        const snapshot = capturePersistRef.current;
-        // A failed Stop left a take id on the marker; keep it so the eventual
-        // save still commits under that id (#1047).
-        const priorMarker = findOwnPausedTake(sessionKey, userId);
-        upsertPausedTake({
-          sessionKey,
-          segments,
-          elapsedMs: recoveredElapsedMsRef.current + paused.durationMs,
-          startedAt: new Date().toISOString(),
-          chapterAssignmentId: chapterAssignmentId ?? undefined,
-          verseNumber,
-          // Freeze the capture span so recovery persists the same unit even if
-          // the drafting mode changed before the take is resumed (#567).
-          capture: snapshot ? toMarkerCapture(snapshot) : undefined,
-          userId: userId ?? undefined,
-          ...(priorMarker?.takeId !== undefined
-            ? { takeId: priorMarker.takeId, phase: 'paused' as const }
-            : {}),
-        });
+  const pauseImpl = useCallback(
+    async (expectedCapture?: object) => {
+      if (
+        expectedCapture &&
+        (capturePersistRef.current !== expectedCapture ||
+          recording.getStatus() !== 'recording' ||
+          isStopPending())
+      )
+        return false;
+      try {
+        const paused = await recording.pause();
+        if (
+          expectedCapture &&
+          (capturePersistRef.current !== expectedCapture ||
+            recording.getStatus() !== 'paused' ||
+            isStopPending())
+        )
+          return false;
+        if (!paused) return false;
+        if (paused.uri !== null && sessionKey !== null) {
+          const segments = appendSegment(
+            recoveredSegmentsRef.current,
+            paused.uri,
+          );
+          recoveredSegmentsRef.current = segments;
+          const snapshot = capturePersistRef.current;
+          // A failed Stop left a take id on the marker; keep it so the eventual
+          // save still commits under that id (#1047).
+          // The marker is recovery insurance: a KV failure must not report a
+          // recorder that did pause as failed.
+          try {
+            const priorMarker = findOwnPausedTake(sessionKey, userId);
+            upsertPausedTake({
+              sessionKey,
+              segments,
+              elapsedMs: recoveredElapsedMsRef.current + paused.durationMs,
+              startedAt: new Date().toISOString(),
+              chapterAssignmentId: chapterAssignmentId ?? undefined,
+              verseNumber,
+              // Freeze the capture span so recovery persists the same unit even if
+              // the drafting mode changed before the take is resumed (#567).
+              capture: snapshot ? toMarkerCapture(snapshot) : undefined,
+              userId: userId ?? undefined,
+              ...(priorMarker?.takeId !== undefined
+                ? { takeId: priorMarker.takeId, phase: 'paused' as const }
+                : {}),
+            });
+          } catch (markerError) {
+            log.warn('Failed to write paused-take marker', {
+              error: markerError,
+            });
+          }
+        }
+        dispatch({ type: 'PAUSE' });
+        return true;
+      } catch (error) {
+        if (expectedCapture && capturePersistRef.current !== expectedCapture)
+          return false;
+        const message = error instanceof Error ? error.message : 'pause failed';
+        setErrorMessage(message);
+        // Follow the recorder: while the take is still live or paused, Pause,
+        // Finish, Discard and the leave prompt must reach it. ERROR would
+        // strand it with the mic on.
+        const status = recording.getStatus();
+        if (status === 'paused') {
+          dispatch({ type: 'PAUSE' });
+        } else if (status !== 'recording') {
+          dispatch({ type: 'ERROR', message });
+        }
+        return false;
       }
-      dispatch({ type: 'PAUSE' });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'pause failed';
-      setErrorMessage(message);
-      dispatch({ type: 'ERROR', message });
-    }
-  }, [chapterAssignmentId, recording, sessionKey, userId, verseNumber]);
+    },
+    [
+      chapterAssignmentId,
+      isStopPending,
+      recording,
+      sessionKey,
+      userId,
+      verseNumber,
+    ],
+  );
+
+  const pause = useCallback(async () => {
+    await pauseImpl();
+  }, [pauseImpl]);
+  // An object identity changes when a take ends or a replacement capture starts.
+  const getCaptureToken = useCallback(
+    (): object | null => capturePersistRef.current,
+    [],
+  );
+  const pausedForLeaveRef = useRef<object | null>(null);
+  // The Resume in flight, from the press until native settles. The reducer
+  // still reads `paused` meanwhile, so Close needs this to know the mic is
+  // about to go live (#884). Keyed to its take, so an abandoned take's Resume
+  // can't stand in for its replacement's.
+  const resumeInFlightRef = useRef<{
+    token: object | null;
+    run: Promise<void>;
+  } | null>(null);
+  const isResumePending = useCallback(
+    () =>
+      resumeInFlightRef.current !== null &&
+      resumeInFlightRef.current.token === capturePersistRef.current,
+    [],
+  );
+  const trackResume = useCallback(
+    (token: object | null, action: () => Promise<void>) => {
+      const run: Promise<void> = action().finally(() => {
+        if (resumeInFlightRef.current === entry) {
+          resumeInFlightRef.current = null;
+        }
+      });
+      const entry = { token, run };
+      resumeInFlightRef.current = entry;
+      return run;
+    },
+    [],
+  );
+  const pauseForLeave = useCallback(
+    async (token: object) => {
+      const resuming = resumeInFlightRef.current;
+      if (resuming !== null && resuming.token === token) {
+        await resuming.run;
+        if (capturePersistRef.current !== token || isStopPending()) {
+          return false;
+        }
+        const status = recording.getStatus();
+        if (status !== 'recording') {
+          // Resume failed, so the take is still paused. A recovered take has no
+          // native recorder yet and reads idle.
+          if (
+            status !== 'paused' &&
+            !(status === 'idle' && recoveredSegmentsRef.current.length > 0)
+          ) {
+            return false;
+          }
+          pausedForLeaveRef.current = token;
+          return true;
+        }
+      }
+      if (
+        !(await pauseImpl(token)) ||
+        capturePersistRef.current !== token ||
+        recording.getStatus() !== 'paused'
+      )
+        return false;
+      pausedForLeaveRef.current = token;
+      return true;
+    },
+    [isStopPending, pauseImpl, recording],
+  );
+  const resumeForLeave = useCallback(
+    async (token: object) => {
+      if (pausedForLeaveRef.current !== token) return;
+      pausedForLeaveRef.current = null;
+      if (
+        capturePersistRef.current !== token ||
+        recording.getStatus() !== 'paused' ||
+        isStopPending() ||
+        isResumePending()
+      )
+        return;
+      setErrorMessage(null);
+      await trackResume(token, async () => {
+        try {
+          // Never use the generic recovery path, which can start a new segment.
+          await recording.resume();
+          if (
+            capturePersistRef.current === token &&
+            recording.getStatus() === 'recording' &&
+            !isStopPending()
+          ) {
+            dispatch({ type: 'RESUME' });
+          }
+        } catch (error) {
+          if (capturePersistRef.current !== token) return;
+          // Stay paused: the take is intact, so Resume, Finish and Discard must
+          // still reach it. ERROR would strand it.
+          setErrorMessage(
+            error instanceof Error ? error.message : 'resume failed',
+          );
+        }
+      });
+    },
+    [isResumePending, isStopPending, recording, trackResume],
+  );
 
   // Background auto-pause runs the exact same path as the Pause button (#567).
   autoPauseRef.current = () => {
     void pause();
   };
 
-  const resume = useCallback(async () => {
+  const resume = useCallback((): Promise<void> => {
+    // Set for every paused take, recovered ones included.
+    const token = capturePersistRef.current;
+    const resuming = resumeInFlightRef.current;
+    if (resuming !== null && resuming.token === token) return resuming.run;
+    pausedForLeaveRef.current = null;
     const recovering = recording.status === 'idle';
     setErrorMessage(null);
-    try {
-      if (recovering) {
-        // Recovered-paused: no native recorder yet, so start a new segment.
-        await recording.start();
-      } else {
-        await recording.resume();
+    return trackResume(token, async () => {
+      try {
+        if (recovering) {
+          // Recovered-paused: no native recorder yet, so start a new segment.
+          await recording.start();
+        } else {
+          await recording.resume();
+        }
+        // The take was stopped, discarded or replaced meanwhile.
+        if (capturePersistRef.current !== token) return;
+        dispatch({ type: 'RESUME' });
+      } catch (error) {
+        if (capturePersistRef.current !== token) return;
+        const message =
+          error instanceof Error ? error.message : 'resume failed';
+        setErrorMessage(message);
+        // A take that is still paused stays paused so the user can retry, or
+        // Stop and save it; ERROR would strand it (#567).
+        if (!recovering && recording.getStatus() !== 'paused') {
+          dispatch({ type: 'ERROR', message });
+        }
       }
-      dispatch({ type: 'RESUME' });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'resume failed';
-      setErrorMessage(message);
-      // A failed recovered-resume must stay paused so the user can retry or Stop
-      // and save the recovered segments; ERROR would strand them (#567).
-      if (!recovering) {
-        dispatch({ type: 'ERROR', message });
-      }
-    }
-  }, [recording]);
+    });
+  }, [recording, trackResume]);
 
   /**
    * Abandon the in-progress capture (#49): stop the recorder, delete the temp
@@ -1977,6 +2138,10 @@ export function useVerseAudio({
     start,
     pause,
     resume,
+    getCaptureToken,
+    pauseForLeave,
+    resumeForLeave,
+    isResumePending,
     stop,
     isStopPending,
     discardCapture,

@@ -32,7 +32,9 @@ import { type Ready } from './ready';
 
 export type { ScriptNotes } from './noteWords';
 import { useScriptMetrics } from './scriptMetrics';
+import type { ChapterPericopeSteps } from '../../../../hooks/useChapterPericopeSteps';
 import type { VerseSteps } from './useRecorder';
+import { PericopePages } from './PericopePages';
 import { VersePages } from './VersePages';
 
 /**
@@ -49,6 +51,8 @@ export function ScriptPager({
   playingVerse,
   verseSteps,
   versePages,
+  pericopeSteps,
+  pericopePages,
   top,
   height,
   scriptRef,
@@ -65,6 +69,9 @@ export function ScriptPager({
   verseSteps: VerseSteps | null;
   /** The open player in verse mode shows a page per verse instead. */
   versePages: boolean;
+  /** Pericope mode: swipe between units in the chapter (#884). */
+  pericopeSteps: ChapterPericopeSteps | null;
+  pericopePages: boolean;
   /** Where the script sits, hero then player. */
   top: readonly [number, number];
   height: readonly [number, number];
@@ -111,13 +118,33 @@ export function ScriptPager({
   // Notes quoting another translation have no phrase to tap. The script lists
   // the passage's; a verse page, its verse's.
   const [pageMore, setPageMore] = useState<number[]>([]);
-  const onPages = versePages && verseSteps !== null;
+  const onVersePages = versePages && verseSteps !== null;
+  // A pericope page shows the entire current passage, unlike a verse page.
+  const onPericopePages = pericopePages && pericopeSteps !== null;
+  const selectedUnit = onPericopePages
+    ? pericopeSteps.units[pericopeSteps.index]
+    : undefined;
+  // The new page can be selected before its SQLite read finishes. Do not show
+  // the previous script or its unplaced notes under the new heading.
+  const pericopeReady =
+    selectedUnit !== undefined &&
+    selectedUnit.verses.length === passage.verses.length &&
+    selectedUnit.verses.every(
+      (verse, i) =>
+        verse.chapterNumber === passage.verses[i]?.chapterNumber &&
+        verse.verseNumber === passage.verses[i]?.verseNumber,
+    );
   const allMore = useMemo(() => {
     const count = notes?.unplaced ?? 0;
     const from = (notes?.quotes.length ?? 0) - count;
     return Array.from({ length: count }, (_, i) => from + i);
   }, [notes?.unplaced, notes?.quotes.length]);
-  const more = !expanded || !notes?.onOpen ? [] : onPages ? pageMore : allMore;
+  const more =
+    !expanded || !notes?.onOpen || (onPericopePages && !pericopeReady)
+      ? []
+      : onVersePages
+      ? pageMore
+      : allMore;
   // Legacy shows whatever verses are on the phone; so does the script.
   const shown = useMemo(
     () => passage.verses.filter(v => v.text),
@@ -257,6 +284,18 @@ export function ScriptPager({
     [shown],
   );
 
+  const readingScript = (
+    <Animated.Text
+      style={[styles.reading, textStyle]}
+      maxFontSizeMultiplier={theme.fontScale.readingMax}
+      accessibilityLabel={spoken}
+      onTextLayout={e => onLines(e.nativeEvent.lines)}
+      testID="passage-script-text"
+    >
+      {script}
+    </Animated.Text>
+  );
+
   return (
     <>
       <Animated.View style={[styles.pager, pagerStyle]} testID="passage-pager">
@@ -268,47 +307,47 @@ export function ScriptPager({
             onMoreNotes={setPageMore}
           />
         ) : null}
-        <ScrollView
-          style={versePages && verseSteps ? styles.hidden : undefined}
-          ref={scriptRef}
-          // Room for the first line's chip outlines.
-          contentContainerStyle={
-            more.length > 0 ? styles.scriptRoom : styles.scriptTop
-          }
-          scrollEnabled={expanded}
-          showsVerticalScrollIndicator={false}
-          testID="passage-script-frame"
-        >
-          {shown.length > 0 ? (
-            <Pressable
-              onPress={expanded ? undefined : onOpen}
-              // Open, the chips inside are the buttons.
-              accessible={!expanded}
-              focusable={!expanded}
-              importantForAccessibility={expanded ? 'no' : 'auto'}
-              accessibilityRole={expanded ? undefined : 'button'}
-              accessibilityLabel={
-                expanded ? undefined : 'Open the script in the player'
-              }
-              testID="passage-script"
-            >
-              <Animated.Text
-                style={[styles.reading, textStyle]}
-                maxFontSizeMultiplier={theme.fontScale.readingMax}
-                accessibilityLabel={spoken}
-                onTextLayout={e => onLines(e.nativeEvent.lines)}
-                testID="passage-script-text"
+        {onPericopePages ? (
+          <PericopePages
+            steps={pericopeSteps}
+            script={pericopeReady ? readingScript : null}
+            hasMoreNotes={more.length > 0}
+          />
+        ) : (
+          <ScrollView
+            style={onVersePages ? styles.hidden : undefined}
+            ref={scriptRef}
+            // Room for the first line's chip outlines.
+            contentContainerStyle={
+              more.length > 0 ? styles.scriptRoom : styles.scriptTop
+            }
+            scrollEnabled={expanded}
+            showsVerticalScrollIndicator={false}
+            testID="passage-script-frame"
+          >
+            {shown.length > 0 ? (
+              <Pressable
+                onPress={expanded ? undefined : onOpen}
+                // Open, the chips inside are the buttons.
+                accessible={!expanded}
+                focusable={!expanded}
+                importantForAccessibility={expanded ? 'no' : 'auto'}
+                accessibilityRole={expanded ? undefined : 'button'}
+                accessibilityLabel={
+                  expanded ? undefined : 'Open the script in the player'
+                }
+                testID="passage-script"
               >
-                {script}
-              </Animated.Text>
-              {passage.downloaded ? null : (
-                <Text style={styles.note}>{missingNote}</Text>
-              )}
-            </Pressable>
-          ) : (
-            <Text style={styles.note}>{missingNote}</Text>
-          )}
-        </ScrollView>
+                {readingScript}
+                {passage.downloaded ? null : (
+                  <Text style={styles.note}>{missingNote}</Text>
+                )}
+              </Pressable>
+            ) : (
+              <Text style={styles.note}>{missingNote}</Text>
+            )}
+          </ScrollView>
+        )}
       </Animated.View>
       <Animated.View
         style={[styles.fade, fadeStyle]}

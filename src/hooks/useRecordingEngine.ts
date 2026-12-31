@@ -13,6 +13,8 @@ import type { RecorderApi, RecorderStatus } from '../audio/types';
 import { setMicActive } from '../audio/micActivity';
 
 export type UseRecordingEngineApi = RecorderApi & {
+  /** Live engine state for guards that cross an await. */
+  getStatus(): RecorderStatus;
   requestMicPermission: typeof requestMicPermission;
   /** Input level in dBFS while recording (Q6), or null when there's none. */
   getMetering: () => number | null;
@@ -127,6 +129,7 @@ export function useRecordingEngine({
 
   return {
     status,
+    getStatus: () => engine.getStatus(),
     start: () => engine.start(),
     pause: () => engine.pause(),
     resume: () => engine.resume(),

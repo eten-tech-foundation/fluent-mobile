@@ -16,10 +16,21 @@ import {
 import { setRecordCaptureGate } from '../navigation/recordCaptureGate';
 import type { CaptureControls } from '../types/captureControls';
 
+type LeaveAttempt = {
+  /** The take the prompt is about. */
+  token: object;
+  /** Waiting for the recorder to pause; the prompt isn't up yet. */
+  pausing: boolean;
+  /** The prompt paused it, so Resume may restart it. */
+  pausedByPrompt: boolean;
+};
+
 /**
  * Capture gate and leave prompt for the passage screen. While a take is
  * recording, paused, recovered or saving, drawer and
  * account exits see the shared gate, and removing this route prompts first.
+ * A live take pauses while the prompt is up, and Resume picks it back up; one
+ * the user had already paused stays paused (#884).
  *
  * `onLeaveAttempt` runs when the route starts disappearing (a pop, or another
  * screen opening over it) and again when a removal is blocked by the prompt,
@@ -50,22 +61,43 @@ export function useRecordCaptureLeaveGuard(onLeaveAttempt?: () => void) {
   }, []);
   const discardPendingRemoval = useRef(false);
   const disablePreventionRef = useRef<() => void>(() => {});
+  /** The prompt pausing its take or on screen. Only the latest one answers. */
+  const leaveAttempt = useRef<LeaveAttempt | null>(null);
+  useEffect(
+    () => () => {
+      leaveAttempt.current = null;
+    },
+    [],
+  );
 
-  const alertRecordingInProgress = useCallback(
-    (continueAfterDiscard?: () => void) => {
-      const controls = controlsRef.current;
-      if (!controls) {
-        Alert.alert(CAPTURE_SAVING_TITLE, CAPTURE_SAVING_MESSAGE, [
-          { text: 'OK', style: 'cancel' },
-        ]);
-        return;
-      }
+  const showLeavePrompt = useCallback(
+    (
+      controls: CaptureControls,
+      attempt: LeaveAttempt,
+      continueAfterDiscard?: () => void,
+    ) => {
+      attempt.pausing = false;
       Alert.alert(CAPTURE_LEAVE_TITLE, CAPTURE_LEAVE_MESSAGE, [
-        { text: CAPTURE_LEAVE_RESUME, style: 'cancel' },
+        {
+          text: CAPTURE_LEAVE_RESUME,
+          style: 'cancel',
+          onPress: () => {
+            if (leaveAttempt.current !== attempt) return;
+            leaveAttempt.current = null;
+            // Does nothing if the take ended or was replaced meanwhile.
+            if (attempt.pausedByPrompt) {
+              void controls.resumeForLeave(attempt.token);
+            }
+          },
+        },
         {
           text: CAPTURE_LEAVE_DISCARD,
           style: 'destructive',
           onPress: () => {
+            if (leaveAttempt.current !== attempt) return;
+            leaveAttempt.current = null;
+            // Never discard a take the prompt wasn't about.
+            if (controls.getCaptureToken() !== attempt.token) return;
             // A second removal while the discard is in flight stays blocked
             // without a new prompt. Reset the flag before continuing, since
             // the continuation can itself remove this route.
@@ -94,6 +126,48 @@ export function useRecordCaptureLeaveGuard(onLeaveAttempt?: () => void) {
       ]);
     },
     [],
+  );
+
+  const alertRecordingInProgress = useCallback(
+    (continueAfterDiscard?: () => void) => {
+      const controls = controlsRef.current;
+      // A Stop takes the token before the state reads saving.
+      const token = controls?.getCaptureToken() ?? null;
+      if (!controls || token === null) {
+        Alert.alert(CAPTURE_SAVING_TITLE, CAPTURE_SAVING_MESSAGE, [
+          { text: 'OK', style: 'cancel' },
+        ]);
+        return;
+      }
+      const previous = leaveAttempt.current;
+      const sameTake = previous?.token === token;
+      if (sameTake && previous.pausing) return;
+      const needsPause = controls.isLive();
+      const attempt: LeaveAttempt = {
+        token,
+        pausing: needsPause,
+        // A prompt replacing one still up keeps its claim on the pause.
+        pausedByPrompt: sameTake && previous.pausedByPrompt,
+      };
+      leaveAttempt.current = attempt;
+      if (!needsPause) {
+        showLeavePrompt(controls, attempt, continueAfterDiscard);
+        return;
+      }
+      void (async () => {
+        const paused = await controls.pauseForLeave(token);
+        if (leaveAttempt.current !== attempt) return;
+        // The take ended, was replaced or wouldn't pause, so there is nothing
+        // to ask about. Leaving again checks afresh.
+        if (!paused || controls.getCaptureToken() !== token) {
+          leaveAttempt.current = null;
+          return;
+        }
+        attempt.pausedByPrompt = true;
+        showLeavePrompt(controls, attempt, continueAfterDiscard);
+      })();
+    },
+    [showLeavePrompt],
   );
 
   const disablePrevention = usePreventRemove(

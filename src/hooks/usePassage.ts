@@ -9,6 +9,7 @@ import {
 import {
   hashKey,
   isCancelledError,
+  partialMatchKey,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -139,6 +140,8 @@ export function usePassage(
   unit?: DraftingUnit,
 ): {
   passage: Passage;
+  /** `passage` is the last pericope, held while the requested one loads. */
+  turning: boolean;
   download: () => void;
   downloadState: PassageDownload;
   reload: () => void;
@@ -186,8 +189,20 @@ export function usePassage(
       }),
     networkMode: 'always',
     retry: false,
+    // Turning to another pericope keeps the last ready passage while the new
+    // one loads, so the open player stays mounted (#884). Only the anchor may
+    // differ: another account, chapter, project unit or drafting unit loads
+    // from nothing. Keep this inline: react-query reuses the last placeholder
+    // without asking again while the function's identity is stable, which
+    // would carry it into another chapter.
+    placeholderData: (previous, previousQuery) =>
+      previous?.status === 'ready' &&
+      previousQuery !== undefined &&
+      partialMatchKey(previousQuery.queryKey, queryKey.slice(0, -1))
+        ? previous
+        : undefined,
   });
-  const { data } = query;
+  const { data, isPlaceholderData } = query;
   // A refetch that fails keeps the passage it had, so a recording in progress
   // isn't unmounted by a transient read error.
   let passage: Passage = LOADING;
@@ -219,6 +234,8 @@ export function usePassage(
   );
 
   const download = useCallback(() => {
+    // A held passage's verses aren't the ones this key would download.
+    if (isPlaceholderData) return;
     if (!assignment || getDownloadState() === 'downloading') return;
     // Check the current cache, not the render snapshot: another observer's
     // transfer may have just completed while this button is still visible.
@@ -307,6 +324,7 @@ export function usePassage(
       });
   }, [
     assignment,
+    isPlaceholderData,
     passage,
     queryKey,
     queryClient,
@@ -368,5 +386,11 @@ export function usePassage(
     download();
   }, [needsText, online, downloadState, downloadKey, download]);
 
-  return { passage, download, downloadState, reload };
+  return {
+    passage,
+    turning: isPlaceholderData,
+    download,
+    downloadState,
+    reload,
+  };
 }

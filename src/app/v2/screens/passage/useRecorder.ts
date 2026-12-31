@@ -106,6 +106,7 @@ export interface VerseSteps {
  */
 export function useRecorder({
   passage,
+  turning,
   userId,
   unit,
   openVerse,
@@ -119,6 +120,8 @@ export function useRecorder({
   onRegisterCaptureControls,
 }: {
   passage: Ready;
+  /** `passage` is the last one, held while another loads; Record waits. */
+  turning?: boolean;
   userId: number | null;
   /** Whole passages, or verse by verse. */
   unit: DraftingUnit;
@@ -177,21 +180,27 @@ export function useRecorder({
       : (holdingSaved ? sessionVerse : undefined) ?? anchorVerse,
     versesLength: passage.chapterVerseCount,
     draftingUnit: unit,
+    turning,
     onChapterClaimed: onReload,
     onCaptureActiveChange,
     onRegisterCaptureControls,
   });
   const { verseAudio } = session;
   const sawSaved = useRef(false);
+  // Takes only count as loaded once the paused-take check is done, so with no
+  // paused take by then there is none to bring back, e.g. its audio is gone.
+  // Without a text id nothing has been checked yet.
+  const recoveryChecked =
+    session.captureBibleTextId !== null && verseAudio.takesLoaded;
   useEffect(() => {
     if (!holdingSaved) return;
     const s = verseAudio.state;
     if (s === 'paused' || s === 'recording' || s === 'saving') {
       sawSaved.current = true;
-    } else if (sawSaved.current) {
+    } else if (sawSaved.current || recoveryChecked) {
       setHoldingSaved(false);
     }
-  }, [holdingSaved, verseAudio.state]);
+  }, [holdingSaved, verseAudio.state, recoveryChecked]);
   const step = useVerseStep({
     verses: stepVerses,
     selectedVerse: verse,
@@ -466,6 +475,11 @@ export function useRecorder({
   const [stepping, setStepping] = useState(false);
   const steppingRef = useRef(false);
   const steps = useRef(0);
+  // From the native start call until it settles. The recorder still reads idle
+  // then, so a step would move the passage under a take about to go live. The
+  // ref blocks a step before the lock has rendered.
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
   const pendingId = deletion.pending?.id ?? null;
   // Only while that take's undo is open; after that the selected take leads.
   const overrideId = frontOverride === pendingId ? frontOverride : null;
@@ -935,7 +949,14 @@ export function useRecorder({
     session.setElapsedMs(0);
     // start() reports recorder failures itself (Audio error); only its take
     // count, read before the recorder starts, rejects.
-    await explainSetupFailure(() => latestAudio.current.start());
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      await explainSetupFailure(() => latestAudio.current.start());
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
   }
 
   /**
@@ -1073,6 +1094,22 @@ export function useRecorder({
     take,
     firstVerse: verseMode ? verse : first?.verseNumber ?? 1,
   };
+  // A pending delete belongs to the current take list: finish it before a
+  // verse or pericope change swaps out the recording session's scope.
+  function stepAfterDelete(request: () => void) {
+    justSaved.current = false;
+    steps.current += 1;
+    steppingRef.current = true;
+    setStepping(true);
+    void deletion
+      .commit()
+      .then(request)
+      .finally(() => {
+        steppingRef.current = false;
+        setStepping(false);
+      });
+  }
+
   const verseSteps: VerseSteps | null = verseMode
     ? {
         current: verse,
@@ -1080,24 +1117,14 @@ export function useRecorder({
         verses: stepVerses,
         previous: step.previous,
         next: step.next,
-        locked: held || stepping,
+        locked: held || stepping || starting,
         go: verseNumber => {
-          justSaved.current = false;
+          if (startingRef.current) return;
           // A passage take playing over the next verse too picks up there.
           if (playingCover && verseAudio.state === 'playing') {
             setParked({ id: frontCover.id, ms: verseAudio.positionMs });
           }
-          steps.current += 1;
-          steppingRef.current = true;
-          setStepping(true);
-          // A delete waiting on undo belongs to this verse, so it goes first.
-          void deletion
-            .commit()
-            .then(() => step.request(verseNumber))
-            .finally(() => {
-              steppingRef.current = false;
-              setStepping(false);
-            });
+          stepAfterDelete(() => step.request(verseNumber));
         },
       }
     : null;
@@ -1160,6 +1187,34 @@ export function useRecorder({
     /** Stops review before leaving for another screen, e.g. Book. */
     releaseReview,
     discardCapture: verseAudio.discardCapture,
+    getCaptureToken: verseAudio.getCaptureToken,
+    pauseForLeave: verseAudio.pauseForLeave,
+    resumeForLeave: verseAudio.resumeForLeave,
+    isResumePending: verseAudio.isResumePending,
+    captureState: verseAudio.state,
+    /** Shared leave-prompt guards for pericope swipe (#884). */
+    stepGuard: {
+      // The session stays on a recovered take's verse until it settles, so
+      // another pericope would show that take as its own.
+      locked: held || holdingSaved || stepping || starting,
+      stepAfterDelete: (request: () => void) => {
+        if (
+          held ||
+          holdingSaved ||
+          steppingRef.current ||
+          startingRef.current ||
+          latestAudio.current.isStopPending()
+        ) {
+          return false;
+        }
+        stepAfterDelete(request);
+        return true;
+      },
+      audioState: verseAudio.state,
+      discardCapture: verseAudio.discardCapture,
+      isStopPending: verseAudio.isStopPending,
+      resetCapture: session.resetCapture,
+    },
     /**
      * Makes one of this account's takes official. Only while someone else's
      * take is official, and only from Everyone's takes, where that take is

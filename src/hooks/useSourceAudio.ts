@@ -108,6 +108,18 @@ export function useSourceAudio({
 
   const requestIdRef = useRef(0);
   const playGenerationRef = useRef(0);
+  const positionIntentRef = useRef(0);
+  const loadingPlayGenerationRef = useRef<number | null>(null);
+  const targetedPreparationRef = useRef<{
+    uri: string;
+    ready: Promise<void>;
+  } | null>(null);
+  /** A scrub that hasn't reached native yet; ordinary Play starts from it. */
+  const pendingScrubRef = useRef<{ uri: string; ms: number } | null>(null);
+  /** Same for an explicit `play(atMs)` that ordinary Play supersedes. */
+  const pendingExplicitStartRef = useRef<{ uri: string; ms: number } | null>(
+    null,
+  );
   /** Keyed by `identity`, so another account or a clear misses. */
   const responseCacheRef = useRef<Map<string, ApiSourceAudioResponse>>(
     new Map(),
@@ -146,12 +158,56 @@ export function useSourceAudio({
   }, []);
 
   const stopAndClearPlaying = useCallback(async () => {
-    playGenerationRef.current += 1;
+    const generation = ++playGenerationRef.current;
+    const intent = ++positionIntentRef.current;
+    targetedPreparationRef.current = null;
+    pendingExplicitStartRef.current = null;
+    loadingPlayGenerationRef.current = null;
+    setIsLoadingAudio(false);
     playingVerseRef.current = null;
     seekToVerseOnNextPlayRef.current = true;
     await playbackRef.current.stop();
-    onPlayingVerseChangeRef.current?.(null);
+    if (
+      generation === playGenerationRef.current &&
+      intent === positionIntentRef.current
+    ) {
+      onPlayingVerseChangeRef.current?.(null);
+    }
   }, []);
+
+  const handlePlayStartFailure = useCallback(
+    async (
+      playGeneration: number,
+      currentUri: string,
+      mode: 'ordinary' | 'paused' | 'explicit',
+    ) => {
+      if (
+        playGeneration !== playGenerationRef.current ||
+        uriRef.current !== currentUri
+      ) {
+        return;
+      }
+      log.error('Failed to start source audio playback', { mode });
+      const cleanupGeneration = ++playGenerationRef.current;
+      const cleanupIntent = ++positionIntentRef.current;
+      playingVerseRef.current = null;
+      seekToVerseOnNextPlayRef.current = true;
+      setLoadState('error');
+      try {
+        await playbackRef.current.stop();
+      } catch {
+        // Best-effort native stop after a source playback start failure.
+      }
+      if (
+        cleanupGeneration === playGenerationRef.current &&
+        cleanupIntent === positionIntentRef.current &&
+        uriRef.current === currentUri
+      ) {
+        onPlayingVerseChangeRef.current?.(null);
+      }
+    },
+    [],
+  );
 
   const resetLoadChrome = useCallback((next: SourceAudioLoadState) => {
     chapterKeyRef.current = null;
@@ -318,6 +374,7 @@ export function useSourceAudio({
     return () => {
       requestIdRef.current += 1;
       playGenerationRef.current += 1;
+      positionIntentRef.current += 1;
       playingVerseRef.current = null;
       void playbackRef.current.stop();
       onPlayingVerseChangeRef.current?.(null);
@@ -344,6 +401,10 @@ export function useSourceAudio({
     if (verseTimestamps?.length && !timed) return;
     playingVerseRef.current = verse;
     if (timed) {
+      positionIntentRef.current += 1;
+      if (playback.status === 'paused') {
+        seekToVerseOnNextPlayRef.current = true;
+      }
       const startMs = verseStartMs(verse, verseTimestamps, dblAudioBibleId);
       void playbackRef.current.seek(startMs);
     }
@@ -397,58 +458,238 @@ export function useSourceAudio({
     }
   }, [playback.status]);
 
-  const play = useCallback(async () => {
-    const currentUri = uriRef.current;
-    if (!currentUri) return;
-    const playGeneration = ++playGenerationRef.current;
-    playingVerseRef.current = verseRef.current;
+  const play = useCallback(
+    async (atMs?: number) => {
+      const currentUri = uriRef.current;
+      if (!currentUri) return;
+      const playGeneration = ++playGenerationRef.current;
+      let positionIntent = ++positionIntentRef.current;
+      const ownsVerse = () =>
+        playGeneration === playGenerationRef.current &&
+        positionIntent === positionIntentRef.current;
+      playingVerseRef.current = verseRef.current;
 
-    // Pause → play usually resumes. If the selected verse changed while
-    // paused, seek to that verse first instead of staying mid-old-verse.
-    if (playbackRef.current.status === 'paused') {
-      if (seekToVerseOnNextPlayRef.current) {
+      // An explicit Listen row target belongs to this play operation. The
+      // native player may drop a seek issued separately before play.
+      if (atMs !== undefined) {
         seekToVerseOnNextPlayRef.current = false;
-        const startMs = verseStartMs(
-          verseRef.current,
-          timestampsRef.current,
-          dblIdRef.current,
-        );
-        if (startMs > 0) {
-          await playbackRef.current.seek(startMs);
+        pendingScrubRef.current = null;
+        const explicitStart = { uri: currentUri, ms: atMs };
+        pendingExplicitStartRef.current = explicitStart;
+        // Already playing: keep Pause available while the row seek lands.
+        if (playbackRef.current.status !== 'playing') {
+          loadingPlayGenerationRef.current = playGeneration;
+          setIsLoadingAudio(true);
+        }
+        // Share the initial load with scrubs while native is starting but the
+        // public status is still idle. A redundant load would supersede play.
+        const pending = targetedPreparationRef.current;
+        const preparation = {
+          uri: currentUri,
+          ready:
+            pending?.uri === currentUri
+              ? pending.ready
+              : playbackRef.current.status === 'idle'
+              ? playbackRef.current.load(currentUri)
+              : Promise.resolve(),
+        };
+        targetedPreparationRef.current = preparation;
+        const settle = () => {
+          if (targetedPreparationRef.current === preparation) {
+            targetedPreparationRef.current = null;
+          }
+          if (pendingExplicitStartRef.current === explicitStart) {
+            pendingExplicitStartRef.current = null;
+          }
+          if (loadingPlayGenerationRef.current === playGeneration) {
+            loadingPlayGenerationRef.current = null;
+            setIsLoadingAudio(false);
+          }
+        };
+        try {
+          await preparation.ready;
           if (playGeneration !== playGenerationRef.current) return;
+          // A scrub during load already owns positioning; still start playback.
+          await playbackRef.current.resume(
+            ownsVerse() ? atMs : undefined,
+            currentUri,
+          );
+          if (!ownsVerse()) return;
+          const activeVerse = verseAtPositionMs(
+            atMs,
+            timestampsRef.current,
+            dblIdRef.current,
+          );
+          playingVerseRef.current = activeVerse;
+          onPlayingVerseChangeRef.current?.(activeVerse);
+        } catch {
+          settle();
+          await handlePlayStartFailure(playGeneration, currentUri, 'explicit');
+        } finally {
+          settle();
+        }
+        return;
+      }
+
+      // Pause → play usually resumes. If the selected verse changed while
+      // paused, resume at that verse offset so a dropped pre-play seek retries.
+      if (playbackRef.current.status === 'paused') {
+        const shouldSeekToVerse = seekToVerseOnNextPlayRef.current;
+        seekToVerseOnNextPlayRef.current = false;
+        // As below: a superseded explicit start still applies, unless the verse
+        // changed since.
+        if (shouldSeekToVerse) pendingExplicitStartRef.current = null;
+        const pendingStart = pendingExplicitStartRef.current;
+        const pendingStartMs =
+          pendingStart?.uri === currentUri ? pendingStart.ms : null;
+        const startMs =
+          shouldSeekToVerse &&
+          hasVerseStart(
+            verseRef.current,
+            timestampsRef.current,
+            dblIdRef.current,
+          )
+            ? verseStartMs(
+                verseRef.current,
+                timestampsRef.current,
+                dblIdRef.current,
+              )
+            : pendingStartMs;
+        try {
+          if (startMs !== null) {
+            await playbackRef.current.resume(
+              ownsVerse() ? startMs : undefined,
+              currentUri,
+            );
+          } else {
+            await playbackRef.current.play(currentUri);
+          }
+          if (ownsVerse()) {
+            if (pendingStartMs !== null && timestampsRef.current?.length) {
+              playingVerseRef.current = verseAtPositionMs(
+                pendingStartMs,
+                timestampsRef.current,
+                dblIdRef.current,
+              );
+              onPlayingVerseChangeRef.current?.(playingVerseRef.current);
+            } else {
+              onPlayingVerseChangeRef.current?.(verseRef.current);
+            }
+          }
+        } catch {
+          await handlePlayStartFailure(playGeneration, currentUri, 'paused');
+        }
+        return;
+      }
+
+      const shouldSeekToVerse = seekToVerseOnNextPlayRef.current;
+      seekToVerseOnNextPlayRef.current = false;
+      const selectedVerseStart = () =>
+        hasVerseStart(verseRef.current, timestampsRef.current, dblIdRef.current)
+          ? verseStartMs(
+              verseRef.current,
+              timestampsRef.current,
+              dblIdRef.current,
+            )
+          : null;
+      // A scrub or explicit start still loading was superseded by this play, so
+      // start from its position here. Changing verse since then takes over. The
+      // explicit entry stays until its own play settles, so another Play during
+      // the same load keeps it too.
+      if (shouldSeekToVerse) pendingExplicitStartRef.current = null;
+      const pendingStart =
+        pendingScrubRef.current ?? pendingExplicitStartRef.current;
+      let pendingStartMs =
+        !shouldSeekToVerse && pendingStart?.uri === currentUri
+          ? pendingStart.ms
+          : null;
+      let startMs = shouldSeekToVerse ? selectedVerseStart() : pendingStartMs;
+      // False when a verse picked mid-load has no timing, so play() can't report it.
+      let reportsVerse = true;
+      // Load + optional verse offset via resume so a dropped pre-play seek retries.
+      // Keep even 0ms timed starts attached to resume (verse 1 timed at top) (#884).
+      loadingPlayGenerationRef.current = playGeneration;
+      setIsLoadingAudio(true);
+      const pending = targetedPreparationRef.current;
+      const preparation = {
+        uri: currentUri,
+        ready:
+          pending?.uri === currentUri
+            ? pending.ready
+            : playbackRef.current.status === 'idle'
+            ? playbackRef.current.load(currentUri)
+            : Promise.resolve(),
+      };
+      targetedPreparationRef.current = preparation;
+      try {
+        await preparation.ready;
+        if (playGeneration !== playGenerationRef.current) return;
+        // Set again only by a verse change since this play or its last scrub,
+        // so the new verse takes over from both. Claiming the position drops a
+        // scrub still waiting on the load.
+        if (seekToVerseOnNextPlayRef.current) {
+          seekToVerseOnNextPlayRef.current = false;
+          positionIntent = ++positionIntentRef.current;
+          pendingExplicitStartRef.current = null;
+          pendingStartMs = null;
+          startMs = selectedVerseStart();
+          // In a timed chapter, a verse without a timing can't claim playback;
+          // the poll reports what's playing.
+          reportsVerse = startMs !== null || !timestampsRef.current?.length;
+          playingVerseRef.current = reportsVerse ? verseRef.current : null;
+        }
+        if (startMs !== null) {
+          await playbackRef.current.resume(
+            ownsVerse() ? startMs : undefined,
+            currentUri,
+          );
+        } else {
+          await playbackRef.current.play(currentUri);
+        }
+        if (ownsVerse() && reportsVerse) {
+          if (pendingStartMs !== null && timestampsRef.current?.length) {
+            playingVerseRef.current = verseAtPositionMs(
+              pendingStartMs,
+              timestampsRef.current,
+              dblIdRef.current,
+            );
+            onPlayingVerseChangeRef.current?.(playingVerseRef.current);
+          } else {
+            onPlayingVerseChangeRef.current?.(verseRef.current);
+          }
+        }
+      } catch {
+        if (targetedPreparationRef.current === preparation) {
+          targetedPreparationRef.current = null;
+        }
+        if (loadingPlayGenerationRef.current === playGeneration) {
+          loadingPlayGenerationRef.current = null;
+          setIsLoadingAudio(false);
+        }
+        await handlePlayStartFailure(playGeneration, currentUri, 'ordinary');
+      } finally {
+        if (targetedPreparationRef.current === preparation) {
+          targetedPreparationRef.current = null;
+        }
+        if (loadingPlayGenerationRef.current === playGeneration) {
+          loadingPlayGenerationRef.current = null;
+          setIsLoadingAudio(false);
         }
       }
-      await playbackRef.current.play(currentUri);
-      if (playGeneration !== playGenerationRef.current) return;
-      onPlayingVerseChangeRef.current?.(verseRef.current);
-      return;
-    }
-
-    const shouldSeekToVerse = seekToVerseOnNextPlayRef.current;
-    seekToVerseOnNextPlayRef.current = false;
-    const startMs = shouldSeekToVerse
-      ? verseStartMs(verseRef.current, timestampsRef.current, dblIdRef.current)
-      : 0;
-    // Load + optional verse seek before play so first start is not 0:00.
-    setIsLoadingAudio(true);
-    try {
-      await playbackRef.current.load(currentUri);
-      if (playGeneration !== playGenerationRef.current) return;
-      if (startMs > 0) {
-        await playbackRef.current.seek(startMs);
-        if (playGeneration !== playGenerationRef.current) return;
-      }
-      await playbackRef.current.play(currentUri);
-      if (playGeneration !== playGenerationRef.current) return;
-      onPlayingVerseChangeRef.current?.(verseRef.current);
-    } finally {
-      setIsLoadingAudio(false);
-    }
-  }, []);
+    },
+    [handlePlayStartFailure],
+  );
 
   const pause = useCallback(async () => {
-    playGenerationRef.current += 1;
+    const generation = ++playGenerationRef.current;
+    const intent = ++positionIntentRef.current;
+    pendingExplicitStartRef.current = null;
     await playbackRef.current.pause();
+    if (
+      generation !== playGenerationRef.current ||
+      intent !== positionIntentRef.current
+    )
+      return;
     const activeVerse = timestampsRef.current?.length
       ? verseAtPositionMs(
           playbackRef.current.positionMs,
@@ -463,12 +704,34 @@ export function useSourceAudio({
   const seek = useCallback(async (ms: number) => {
     const currentUri = uriRef.current;
     if (!currentUri) return;
+    const intent = ++positionIntentRef.current;
+    const generation = playGenerationRef.current;
+    const isCurrent = () =>
+      intent === positionIntentRef.current &&
+      generation === playGenerationRef.current &&
+      uriRef.current === currentUri;
     // Scrub owns the resume position; do not snap back to verse start on play.
     seekToVerseOnNextPlayRef.current = false;
-    if (playbackRef.current.status === 'idle') {
-      await playbackRef.current.load(currentUri);
+    const scrub = { uri: currentUri, ms };
+    pendingScrubRef.current = scrub;
+    pendingExplicitStartRef.current = null;
+    try {
+      const pending = targetedPreparationRef.current;
+      if (pending?.uri === currentUri) {
+        try {
+          await pending.ready;
+        } catch {
+          return;
+        }
+      } else if (playbackRef.current.status === 'idle') {
+        await playbackRef.current.load(currentUri);
+      }
+      if (!isCurrent()) return;
+      await playbackRef.current.seek(ms);
+    } finally {
+      if (pendingScrubRef.current === scrub) pendingScrubRef.current = null;
     }
-    await playbackRef.current.seek(ms);
+    if (!isCurrent()) return;
     const activeVerse = timestampsRef.current?.length
       ? verseAtPositionMs(ms, timestampsRef.current, dblIdRef.current)
       : verseRef.current;

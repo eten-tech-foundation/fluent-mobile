@@ -124,6 +124,27 @@ describe('getPericopesForChapter', () => {
     expect(groups[0]?.section).toBe(51);
     expect(groups[1]?.section).toBe(2);
   });
+
+  it('reports a failed read through onError and still returns empty', async () => {
+    const onError = jest.fn();
+    mockExecute.mockRejectedValue(new Error('SQLite read failed'));
+
+    const groups = await getPericopesForChapter(41, 1, 1, onError);
+
+    expect(groups).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    await expect(getPericopesForChapter(41, 1, 1)).resolves.toEqual([]);
+  });
+
+  it('does not call onError for a chapter with no pericopes', async () => {
+    const onError = jest.fn();
+    mockExecute.mockResolvedValue({ rows: [] });
+
+    const groups = await getPericopesForChapter(41, 1, 1, onError);
+
+    expect(groups).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
 
 describe('getSelectedTakeCoverages', () => {

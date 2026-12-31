@@ -44,7 +44,7 @@ export default function PassageScreen() {
     recoverVerse?: string;
   }>();
   const chapterId = parseRequiredNumber(raw.chapterId, 'chapterId');
-  const anchorVerse = parseRequiredNumber(raw.anchorVerse, 'anchorVerse');
+  const routeAnchorVerse = parseRequiredNumber(raw.anchorVerse, 'anchorVerse');
   const projectId = parseOptionalNumber(raw.projectId);
   const projectUnitId = parseRequiredNumber(raw.projectUnitId, 'projectUnitId');
   const chapterName = parseRequiredString(raw.chapterName, 'chapterName');
@@ -67,12 +67,24 @@ export default function PassageScreen() {
     ),
   );
   const openVerse = recovery?.verse ?? parseOptionalNumber(raw.verse);
+  // Pericope swipe updates this without stacking passage routes (#884).
+  const [activeAnchorVerse, setActiveAnchorVerse] = useState(routeAnchorVerse);
+  useEffect(() => {
+    setActiveAnchorVerse(routeAnchorVerse);
+  }, [routeAnchorVerse]);
+  const onPericopeAnchorChange = useCallback(
+    (anchor: number) => {
+      setActiveAnchorVerse(anchor);
+      router.setParams({ anchorVerse: String(anchor) });
+    },
+    [router],
+  );
   const { onCaptureActiveChange, onRegisterCaptureControls, guardAction } =
     useRecordCaptureLeaveGuard();
   useDraftingUploadHold();
-  const { passage, download, downloadState, reload } = usePassage(
+  const { passage, turning, download, downloadState, reload } = usePassage(
     chapterId,
-    anchorVerse,
+    activeAnchorVerse,
     projectUnitId,
     recovery?.unit,
   );
@@ -179,11 +191,12 @@ export default function PassageScreen() {
     <View style={styles.screen}>
       <Sheet
         passage={passage}
+        turning={turning}
         userId={userId}
         onReload={reload}
         chapterName={chapterName}
         milestoneName={milestoneName}
-        anchorVerse={anchorVerse}
+        anchorVerse={activeAnchorVerse}
         openVerse={openVerse}
         recovery={recovery}
         onBack={() => guardAction(() => router.back())}
@@ -193,6 +206,7 @@ export default function PassageScreen() {
         onRegisterCaptureControls={onRegisterCaptureControls}
         onDownload={download}
         downloadState={downloadState}
+        onPericopeAnchorChange={onPericopeAnchorChange}
       />
     </View>
   );
