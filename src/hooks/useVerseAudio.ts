@@ -33,6 +33,13 @@ import { getConnectivitySnapshot } from '../services/connectivity';
 import { notifyPendingUploads } from '../services/uploadOrchestrator';
 import { deleteRecordingTakeWithUploadState } from '../services/recordingTakeDeletion';
 import { onRecordingDataChanged } from '../services/recordingDataEvents';
+import {
+  dropStitchedDraftSpot,
+  forgetStitchedDraftSpot,
+  readStitchedDraftSpot,
+  rememberStitchedDraftSpot,
+  type StitchedDraftSpot,
+} from '../services/stitchedDraftSpots';
 import { onUploadSessionEvent } from '../services/syncEvents';
 import { shouldEndPlaybackOnIdle } from './playbackStatusGuards';
 import { verseAudioReducer, type VerseAudioState } from './verseAudioReducer';
@@ -533,6 +540,35 @@ export function useVerseAudio({
     offset: number;
   } | null>(null);
 
+  /**
+   * Account, chapter, project unit and covered verses of the draft whose spot
+   * outlives this screen. Null until the pericope is resolved, when the takes
+   * listed may still be one verse's (#1080).
+   */
+  const draftSpotOwner =
+    draftingUnit === 'pericope' &&
+    coveredViewsKey !== '' &&
+    chapterAssignmentId !== null &&
+    userId !== null
+      ? {
+          key: JSON.stringify([
+            userId,
+            chapterAssignmentId,
+            projectUnitId,
+            coveredViewsKey,
+          ]),
+          userId,
+        }
+      : null;
+  const draftSpotOwnerRef = useRef(draftSpotOwner);
+  draftSpotOwnerRef.current = draftSpotOwner;
+  /** The spot this screen last played from; another screen's may replace it. */
+  const draftSpotRef = useRef<StitchedDraftSpot | null>(null);
+
+  /**
+   * Clears this screen's queue and the spot it saved. A spot saved by another
+   * Passage stays, so loading takes on open or a late stop can't lose it.
+   */
   const clearStitchQueue = useCallback(() => {
     stitchPlaybackGenerationRef.current += 1;
     stitchQueueRef.current = null;
@@ -543,7 +579,50 @@ export function useVerseAudio({
     setStitchBaseMs(0);
     setStitchHoldMs(0);
     setStitchSeekHoldMs(null);
+    if (draftSpotRef.current !== null) {
+      dropStitchedDraftSpot(draftSpotRef.current);
+      draftSpotRef.current = null;
+    }
   }, []);
+
+  /** The user moved on to another take or a capture: no spot survives it. */
+  const abandonStitchedDraft = useCallback(() => {
+    clearStitchQueue();
+    if (draftSpotOwnerRef.current !== null) {
+      forgetStitchedDraftSpot(draftSpotOwnerRef.current.key);
+    }
+  }, [clearStitchQueue]);
+
+  /** Makes this screen's queue the draft's remembered spot. */
+  const claimDraftSpot = useCallback((offsetMs: number) => {
+    const owner = draftSpotOwnerRef.current;
+    const queue = stitchQueueRef.current;
+    const rowId = stitchRowIdRef.current;
+    if (owner === null || queue === null || rowId === null) return;
+    const spot: StitchedDraftSpot = {
+      ...owner,
+      rowId,
+      segments: stitchSegmentsRef.current,
+      queue,
+      offsetMs,
+    };
+    draftSpotRef.current = spot;
+    rememberStitchedDraftSpot(spot);
+  }, []);
+
+  // Every render, since the queue and pending seek are refs. Keeps the spot
+  // current through segment changes, scrubs and the final pause on leaving.
+  useEffect(() => {
+    const spot = draftSpotRef.current;
+    const queue = stitchQueueRef.current;
+    if (spot === null || queue === null) return;
+    const pendingSeek = stitchPendingSeekRef.current;
+    spot.queue = queue;
+    spot.offsetMs =
+      pendingSeek !== null && pendingSeek.index === queue.index
+        ? pendingSeek.offset
+        : stitchSeekHoldMs ?? playback.positionMs;
+  });
 
   /** Recompute the current segment's start offset for queue position `index`. */
   const syncStitchBase = useCallback((index: number) => {
@@ -956,7 +1035,7 @@ export function useVerseAudio({
       }
       setPlayingTakeId(null);
       setLoadedTakeId(null);
-      clearStitchQueue();
+      abandonStitchedDraft();
       const anchorBibleTextId = recordingUnit?.anchorBibleTextId ?? bibleTextId;
       capturePersistRef.current = {
         bibleTextId: anchorBibleTextId,
@@ -986,10 +1065,10 @@ export function useVerseAudio({
       dispatch({ type: 'ERROR', message });
     }
   }, [
+    abandonStitchedDraft,
     bibleTextId,
     canRecordNewTake,
     chapterNumber,
-    clearStitchQueue,
     countTakesAtView,
     draftingUnit,
     playback,
@@ -1423,7 +1502,7 @@ export function useVerseAudio({
     /** `fromMs` starts partway in, e.g. where the take was scrubbed to. */
     async (take: Recording, fromMs?: number) => {
       playbackLoadInFlightRef.current = true;
-      clearStitchQueue();
+      abandonStitchedDraft();
       // Same generation `stopPlayback` bumps via `clearStitchQueue`, so a
       // leave/Sync during file checks cannot restore playing/loaded ids (#866).
       const generation = stitchPlaybackGenerationRef.current;
@@ -1453,7 +1532,7 @@ export function useVerseAudio({
         }
       }
     },
-    [clearStitchQueue, playUri],
+    [abandonStitchedDraft, playUri],
   );
 
   /**
@@ -1521,6 +1600,27 @@ export function useVerseAudio({
   /** Play a synthetic stitched row's verse takes back to back (#411). */
   const playStitched = useCallback(
     async (row: StitchedTakeRow) => {
+      // Another Passage played this draft last, usually one that Book has since
+      // unmounted: take over its spot. The checks below still start over when
+      // the takes changed (#1080).
+      const owner = draftSpotOwnerRef.current;
+      const spot = owner === null ? null : readStitchedDraftSpot(owner.key);
+      if (spot !== null && spot !== draftSpotRef.current) {
+        const { index } = spot.queue;
+        stitchQueueRef.current = spot.queue;
+        stitchRowIdRef.current = spot.rowId;
+        stitchSegmentsRef.current = spot.segments;
+        stitchDurationsRef.current = spot.segments.map(
+          segment => segment.durationMs ?? 0,
+        );
+        stitchPendingSeekRef.current = {
+          rowId: spot.rowId,
+          index,
+          offset: spot.offsetMs,
+        };
+        setStitchSeekHoldMs(null);
+        syncStitchBase(index);
+      }
       // Resume mid-row after a pause or a scrub — keep queue position and
       // segment. play(uri) skips `replace` when that file is already loaded,
       // so playback continues from the current position (#544).
@@ -1545,7 +1645,9 @@ export function useVerseAudio({
           // Hold the bar at the current in-segment position during the load.
           // An existing hold wins over the native position, which is still the
           // previous segment's end if a blur cut off this segment's load.
-          setStitchHoldMs(fromMs ?? stitchSeekHoldMs ?? positionMsRef.current);
+          const holdMs = fromMs ?? stitchSeekHoldMs ?? positionMsRef.current;
+          setStitchHoldMs(holdMs);
+          claimDraftSpot(holdMs);
           await playStitchedSegment(resumeUri, row.id, true, fromMs);
           return;
         }
@@ -1578,6 +1680,7 @@ export function useVerseAudio({
         segment => segment.durationMs ?? 0,
       );
       syncStitchBase(0);
+      claimDraftSpot(0);
       // An explicit 0, since the first file may still be loaded partway in.
       await playStitchedSegment(
         uri,
@@ -1586,7 +1689,7 @@ export function useVerseAudio({
         replacesQueue ? 0 : undefined,
       );
     },
-    [playStitchedSegment, stitchSeekHoldMs, syncStitchBase],
+    [claimDraftSpot, playStitchedSegment, stitchSeekHoldMs, syncStitchBase],
   );
 
   /**
@@ -1629,6 +1732,7 @@ export function useVerseAudio({
         stitchSegmentsRef.current = row.segments;
         stitchQueueRef.current = { uris, index };
         stitchPendingSeekRef.current = { rowId: row.id, index, offset };
+        claimDraftSpot(offset);
         setStitchBaseMs(base);
         setStitchHoldMs(offset);
         setStitchSeekHoldMs(offset);
@@ -1664,7 +1768,7 @@ export function useVerseAudio({
         }
       }
     },
-    [beginStitchLoad, endStitchLoad, playback, state],
+    [beginStitchLoad, claimDraftSpot, endStitchLoad, playback, state],
   );
 
   /**
@@ -1698,7 +1802,7 @@ export function useVerseAudio({
           );
         }
         // Scrubbing a real row abandons a stitched row's remaining segments.
-        clearStitchQueue();
+        abandonStitchedDraft();
         generation = stitchPlaybackGenerationRef.current;
         setErrorMessage(null);
         await playback.load(path);
@@ -1722,7 +1826,14 @@ export function useVerseAudio({
         }
       }
     },
-    [allTakes, clearStitchQueue, loadedTakeId, playback, selectedTake, takes],
+    [
+      abandonStitchedDraft,
+      allTakes,
+      loadedTakeId,
+      playback,
+      selectedTake,
+      takes,
+    ],
   );
 
   /**
@@ -1747,6 +1858,8 @@ export function useVerseAudio({
   playbackStopRef.current = playback.stop;
   useEffect(() => {
     return () => {
+      // A load or seek still in flight must not start audio after this (#1080).
+      stitchPlaybackGenerationRef.current += 1;
       // Engine-only: do not setState after unmount. Drafting also calls
       // stopPlayback while still mounted (Back / Sync).
       void playbackStopRef.current().catch(() => {
@@ -1866,7 +1979,7 @@ export function useVerseAudio({
       try {
         const target = takes.find(t => t.id === id);
         // A deleted take may be a stitched segment — drop the queue either way.
-        clearStitchQueue();
+        abandonStitchedDraft();
         // The player still holds this file even after playback ended.
         if (loadedTakeId === id) {
           try {
@@ -1933,8 +2046,8 @@ export function useVerseAudio({
       }
     },
     [
+      abandonStitchedDraft,
       bibleTextId,
-      clearStitchQueue,
       loadTakesFn,
       loadedTakeId,
       playback,
@@ -1985,7 +2098,7 @@ export function useVerseAudio({
         if (!overlapChecked && (await blockUnsupportedReplacement(id))) {
           return false;
         }
-        clearStitchQueue();
+        abandonStitchedDraft();
         setPlayingTakeId(null);
         const current = takes.find(take => take.id === id);
         // Selecting is a no-op on an already-selected take; when its upload
@@ -2012,9 +2125,9 @@ export function useVerseAudio({
       }
     },
     [
+      abandonStitchedDraft,
       bibleTextId,
       blockUnsupportedReplacement,
-      clearStitchQueue,
       loadTakesFn,
       reassertTakeFn,
       selectTakeFn,

@@ -11,6 +11,7 @@ import {
   switchActiveUser,
 } from './storage';
 import { clearPassageResourceReuse } from './passageResourceReuse';
+import { clearStitchedDraftSpots } from './stitchedDraftSpots';
 import { clearUserOrgGrantSnapshot } from './userOrgGrants';
 import { logger } from '../utils/logger';
 
@@ -63,6 +64,7 @@ export async function signOutCurrentDeviceAccount(): Promise<SignOutDeviceAccoun
   clearDraftListingSnapshotsForUser(currentUserId);
   clearUserOrgGrantSnapshot(currentUserId);
   clearPassageResourceReuse(currentUserId);
+  clearStitchedDraftSpots(currentUserId);
 
   const remaining = getKnownUserIds().filter(id => id !== currentUserId);
   kvStorage.setItemSync(KV_KEYS.KNOWN_USER_IDS, remaining.join(','));

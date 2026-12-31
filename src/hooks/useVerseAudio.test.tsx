@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { getConnectivitySnapshot } from '../services/connectivity';
 import { emitUploadSessionEvent } from '../services/syncEvents';
 import { emitRecordingDataChanged } from '../services/recordingDataEvents';
+import { clearStitchedDraftSpots } from '../services/stitchedDraftSpots';
 import { useVerseAudio } from './useVerseAudio';
 import type { Recording } from '../types/db/types';
 import { logger } from '../utils/logger';
@@ -2490,6 +2491,167 @@ describe('useVerseAudio', () => {
     mockPlaybackStop.mockClear();
     await unmount();
     expect(mockPlaybackStop).toHaveBeenCalled();
+  });
+
+  it('does not start a stitched draft whose file check outlives the hook (#1080)', async () => {
+    loadTakes.mockResolvedValue([makeTake()]);
+    const { result, unmount } = await renderHook(() =>
+      useVerseAudio(verseAudioArgs()),
+    );
+    await waitFor(() => expect(result.current.state).toBe('recorded'));
+
+    let releaseFileCheck!: (exists: boolean) => void;
+    mockFileExists.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          releaseFileCheck = resolve;
+        }),
+    );
+    let playDone!: Promise<void>;
+    await act(async () => {
+      playDone = result.current.playStitched(makeStitchedRow());
+    });
+    expect(mockFileExists).toHaveBeenCalledWith('/recordings/v3.m4a');
+
+    // Straight to unmount: no pausePlayback or stopPlayback cancels it first.
+    await unmount();
+    await act(async () => {
+      releaseFileCheck(true);
+      await playDone;
+    });
+
+    expect(mockPlaybackPlay).not.toHaveBeenCalled();
+    expect(mockPlaybackResume).not.toHaveBeenCalled();
+  });
+
+  describe('a stitched draft left mid-way by an unmounted screen (#1080)', () => {
+    const stitchedRow = makeStitchedRow();
+    const otherTake = makeTake();
+    const countTakesAtView = jest.fn();
+    const recordingUnit = {
+      granularity: 'pericope' as const,
+      startChapter: 1,
+      startVerse: 3,
+      endChapter: 1,
+      endVerse: 4,
+      anchorBibleTextId: 103,
+      coveredViews: [
+        { bibleTextId: 103, chapterNumber: 1, verseNumber: 3 },
+        { bibleTextId: 104, chapterNumber: 1, verseNumber: 4 },
+      ],
+    };
+
+    beforeEach(() => {
+      clearStitchedDraftSpots();
+      countTakesAtView.mockResolvedValue(0);
+      loadTakes.mockResolvedValue([otherTake]);
+    });
+
+    /** A newly mounted screen on the same draft, with its takes loaded. */
+    async function open() {
+      playbackState.positionMs = 0;
+      const view = await renderHook(() =>
+        useVerseAudio({
+          ...verseAudioArgs(),
+          bibleTextId: 103,
+          chapterAssignmentId: 5,
+          projectUnitId: 3,
+          userId: 7,
+          chapterNumber: 1,
+          verseNumber: 3,
+          draftingUnit: 'pericope',
+          recordingUnit,
+          countTakesAtView,
+        }),
+      );
+      await waitFor(() => {
+        expect(view.result.current.takesLoaded).toBe(true);
+        expect(view.result.current.state).toBe('recorded');
+      });
+      return view;
+    }
+
+    /** Leaves the draft 400 ms into its second verse. */
+    async function leaveMidDraft() {
+      const { result, rerender, unmount } = await open();
+      await act(async () => {
+        await result.current.playStitched(stitchedRow);
+      });
+      playbackState.status = 'idle';
+      await act(async () => {
+        await rerender(undefined);
+      });
+      await waitFor(() =>
+        expect(mockPlaybackPlay).toHaveBeenLastCalledWith('/recordings/v4.m4a'),
+      );
+      playbackState.positionMs = 400;
+      await act(async () => {
+        await rerender(undefined);
+      });
+      await act(async () => {
+        await result.current.pausePlayback({ cancelPending: true });
+      });
+      await unmount();
+    }
+
+    async function reopenAndPlayDraft() {
+      const { result } = await open();
+      mockPlaybackPlay.mockClear();
+      mockPlaybackResume.mockClear();
+      await act(async () => {
+        await result.current.playStitched(stitchedRow);
+      });
+    }
+
+    it('resumes there when nothing else was played or recorded', async () => {
+      await leaveMidDraft();
+      const { unmount } = await open();
+      await unmount();
+
+      await reopenAndPlayDraft();
+
+      expect(mockPlaybackResume).toHaveBeenCalledWith(
+        400,
+        '/recordings/v4.m4a',
+      );
+      expect(mockPlaybackPlay).not.toHaveBeenCalled();
+    });
+
+    it('starts over once another take was played', async () => {
+      await leaveMidDraft();
+      const { result, unmount } = await open();
+      await act(async () => {
+        await result.current.playTake(otherTake);
+      });
+      expect(mockPlaybackPlay).toHaveBeenLastCalledWith(
+        otherTake.localFilePath,
+      );
+      await unmount();
+
+      await reopenAndPlayDraft();
+
+      expect(mockPlaybackPlay).toHaveBeenCalledWith('/recordings/v3.m4a');
+      expect(mockPlaybackResume).not.toHaveBeenCalled();
+    });
+
+    it('starts over once a recording was started, even if discarded', async () => {
+      await leaveMidDraft();
+      const { result, unmount } = await open();
+      await act(async () => {
+        await result.current.start();
+      });
+      expect(mockRecordingStart).toHaveBeenCalled();
+      // Discarded, so the draft's own takes are unchanged.
+      await act(async () => {
+        await result.current.discardCapture();
+      });
+      await unmount();
+
+      await reopenAndPlayDraft();
+
+      expect(mockPlaybackPlay).toHaveBeenCalledWith('/recordings/v3.m4a');
+      expect(mockPlaybackResume).not.toHaveBeenCalled();
+    });
   });
 
   it('pausePlayback is a no-op when draft is not playing', async () => {

@@ -24,6 +24,7 @@ import {
   switchActiveUser,
   clearReauthRequired,
 } from './storage';
+import { clearStitchedDraftSpots } from './stitchedDraftSpots';
 import { emitAuthReauthResolved } from './syncEvents';
 
 const log = logger.create('AuthSession');
@@ -111,6 +112,7 @@ export function signOut(): void {
   // Per-user chapter listing snapshots are keyed and gated by account, but
   // there is no reason to keep another account's signed URLs in memory.
   clearDraftListingSnapshots();
+  clearStitchedDraftSpots();
 }
 
 /** Clears the soft-reauth flag and notifies UI listeners (Home banner, Settings). */
