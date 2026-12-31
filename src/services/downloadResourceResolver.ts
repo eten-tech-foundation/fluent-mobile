@@ -4,6 +4,7 @@ import {
   contentTypeToAudioExt,
   resolveActiveTakeDownload,
 } from './draftAudioActiveTake';
+import { filterChapterVerseAudioListItems } from './verseAudioContract';
 import { isDraftAudioResourceId } from './draftDownloadIds';
 import {
   draftListingSnapshotEpoch,
@@ -143,9 +144,10 @@ async function resolveDraftAudioItem(
   const matchExpected = (
     candidate: VerseAudioListResponse,
   ): ReturnType<typeof resolveActiveTakeDownload> | string => {
-    const unit = candidate.items.find(
-      entry => entry.bibleTextId === meta.bibleTextId,
-    );
+    const unit = filterChapterVerseAudioListItems(
+      candidate.items,
+      meta.chapterNumber,
+    ).find(entry => entry.bibleTextId === meta.bibleTextId);
     if (!unit) {
       return `Draft audio refresh: bibleTextId ${meta.bibleTextId} not in chapter listing`;
     }
