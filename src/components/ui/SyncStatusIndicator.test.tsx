@@ -89,6 +89,52 @@ describe('SyncStatusIndicator', () => {
       'online_pending',
       false,
     ],
+    // A metadata error only replaces the online synced cloud (#670).
+    [
+      { status: 'pending', hasMetadataSyncError: true },
+      'online_needs_sync',
+      false,
+    ],
+    [
+      { status: 'allComplete', hasMetadataSyncError: true },
+      'online_needs_sync',
+      false,
+    ],
+    [
+      { status: 'pending', hasMetadataSyncError: true, isOnline: false },
+      'offline_synced',
+      false,
+    ],
+    [
+      { status: 'allComplete', hasMetadataSyncError: true, isOnline: false },
+      'online_synced',
+      false,
+    ],
+    [
+      {
+        status: 'pending',
+        hasMetadataSyncError: true,
+        hasPendingUploads: true,
+      },
+      'online_pending',
+      false,
+    ],
+    [
+      { status: 'pending', hasMetadataSyncError: true, hasFailedUploads: true },
+      'online_failed',
+      false,
+    ],
+    [
+      {
+        status: 'allComplete',
+        hasMetadataSyncError: true,
+        hasHeldRecordings: true,
+      },
+      'online_pending',
+      false,
+    ],
+    [{ status: 'syncing', hasMetadataSyncError: true }, 'online_syncing', true],
+    [{ status: 'paused', hasMetadataSyncError: true }, 'online_syncing', false],
   ] as const)(
     'preserves status mapping for %o',
     async (props, status, animated) => {

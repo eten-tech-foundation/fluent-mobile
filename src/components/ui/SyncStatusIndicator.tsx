@@ -70,6 +70,8 @@ interface SyncStatusIndicatorProps {
   isMetadataSyncing?: boolean;
   /** Recordings are held on the device because of a project removal (#855). */
   hasHeldRecordings?: boolean;
+  /** A metadata sync step failed, so online must not look synced (#670). */
+  hasMetadataSyncError?: boolean;
 }
 
 export function SyncStatusIndicator({
@@ -80,10 +82,11 @@ export function SyncStatusIndicator({
   isUploading = false,
   isMetadataSyncing = false,
   hasHeldRecordings = false,
+  hasMetadataSyncError = false,
 }: SyncStatusIndicatorProps) {
   const theme = useTheme();
   const styles = useStyles();
-  const { status: iconStatus, animated } = resolveIconState(
+  const { status: resolvedStatus, animated } = resolveIconState(
     status,
     isOnline,
     hasPendingUploads,
@@ -92,6 +95,10 @@ export function SyncStatusIndicator({
     isMetadataSyncing,
     hasHeldRecordings,
   );
+  const iconStatus: SyncStatus =
+    hasMetadataSyncError && isOnline && resolvedStatus === 'online_synced'
+      ? 'online_needs_sync'
+      : resolvedStatus;
 
   return (
     <View style={styles.circle}>

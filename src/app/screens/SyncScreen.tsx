@@ -218,12 +218,23 @@ export default function SyncScreen() {
   const startBusy =
     controlStatus === 'paused' ? false : isStartControlPending || isUploading;
 
+  // A failed metadata step with no upload work to report: the status must not
+  // claim "all synced" above the "Sync failed" line (#670).
+  const metadataErrorOnly =
+    stateType === 'error' &&
+    !countsUnknown &&
+    !hasPendingUploads &&
+    !hasFailedUploads &&
+    !hasUnuploadablePending;
+
   // Zero unread counts derive "All synced"; see the status section below.
-  // Held recordings suppress the "All synced"/"Upload complete" label, and a
-  // metadata-only sync has no upload progress to show.
+  // Held recordings suppress the "All synced"/"Upload complete" label, a
+  // metadata error suppresses "All synced", and a metadata-only sync has no
+  // upload progress to show.
   const secondaryContent =
     !countsRead ||
     metadataOnlySyncing ||
+    (stateType === 'error' && status === 'allComplete') ||
     (heldRecordingsVisible &&
       !hasPendingUploads &&
       (status === 'allComplete' || status === 'uploadComplete'))
@@ -268,6 +279,7 @@ export default function SyncScreen() {
                 isUploading={isUploading}
                 isMetadataSyncing={metadataOnlySyncing}
                 hasHeldRecordings={heldRecordingsVisible}
+                hasMetadataSyncError={metadataErrorOnly}
               />
 
               {renderStatusLine(
@@ -282,6 +294,7 @@ export default function SyncScreen() {
                 countsUnknown,
                 heldRecordingsVisible ? heldRecordings.length : 0,
                 metadataOnlySyncing,
+                metadataErrorOnly,
               )}
             </>
           ) : null}
@@ -383,6 +396,7 @@ function renderStatusLine(
   countsUnknown: boolean,
   heldCount: number,
   metadataOnlySyncing: boolean,
+  metadataErrorOnly: boolean,
 ) {
   // Paused wins over a lingering take-upload flag so the status line, the
   // progress card, and the controls all describe the same state (#600).
@@ -501,6 +515,11 @@ function renderStatusLine(
         {!isOnline && <CantReachFluentPill hasPendingUploads={false} />}
       </>
     );
+  }
+
+  if (metadataErrorOnly && isOnline) {
+    // Same visible copy as online_needs_sync on Home and SyncStatusButton.
+    return <Text style={styles.statusTitle}>Updates available</Text>;
   }
 
   return (
