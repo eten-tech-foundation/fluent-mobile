@@ -159,7 +159,7 @@ Resources, Images) → the player and recorder.
 
 | Feature | What we need to support | v2 design | Backend |
 | --- | --- | --- | --- |
-| Send to the next stage | Appears once every unit is recorded; confirm sheet; blocked by conflicts or takes that can't upload | ◐ The confirm's Dialog (built, in the gallery); a Home alert card and a Send button on the book page's chapter header (Q29, not built) | Wired: `PATCH /chapter-assignments/{id}/submit`. Offline advances aren't queued (#257) |
+| Send to the next stage | Appears once every unit is recorded; confirm sheet; blocked by conflicts or takes that can't upload | ✅ The passage title sheet, a Home card and a Send button on the book page's chapter header, each with the confirm Dialog (Q29, Q30, #908) | Wired: `PATCH /chapter-assignments/{id}/submit`. Offline advances are queued and sent on reconnect (#257, #770), except Complete, which needs the server to confirm it |
 | Stage badges | Not Started → Draft → Peer Check → Community Review → Linguist / Theological / Consultant Check → Complete | — | Labels are hard-coded. Available: `GET /projects/{id}/workflow-stages` |
 
 ### Sync, offline and downloads
@@ -343,8 +343,10 @@ Settle these before anyone builds them:
 - Selected-take sync (#701, #723), upload of every take (#716, #828), and the
   offline stage-advance queue (#257, #770) shipped after this list was written.
   Next reads that queue for "waiting to send" on passage and book-page covers.
-  Send is the passage title sheet (`passage-send`), not a second screen. The
-  October note that Send lived in classic drafting is out of date (#908, #920).
+  Send is on the passage title sheet (`passage-send`), the book page chapter
+  header (`book-chapter-<id>-send`), and the Home ready card
+  (`home-ready-to-send-<id>`), not a second screen. The October note that Send
+  lived in classic drafting is out of date (#908, #920).
 
 ### Workflows on the passage
 
@@ -452,7 +454,9 @@ was not re-checked for this doc:
 
 - Offline stage advances are queued and pushed on reconnect (#257, #770). The
   passage shows that pending row as waiting to send. Confirming a sendable
-  row is the title sheet (`passage-send`).
+  row is on the passage title sheet (`passage-send`), the book page chapter
+  header (`book-chapter-<id>-send`), or the Home ready card
+  (`home-ready-to-send-<id>`).
 - Take upload is no longer selected-only, and deleting an uploaded take syncs
   (#716, #828). Changing the selected take syncs (#701, #723).
 - Takes recorded since #567 play silence on Xiaomi devices (#707, High).

@@ -137,6 +137,10 @@ export const STAGE_SEND_COMPLETE_FAILED =
 export function stageSendBlocked(destinationLabel: string): string {
   return `This chapter can't be sent to ${destinationLabel} right now. Nothing changed.`;
 }
+/** The covers look recorded, but the gate says a draft isn't. */
+export const STAGE_SEND_INCOMPLETE = 'Some verses still need recording';
+export const STAGE_SEND_CHECK_FAILED =
+  "Couldn't check whether this chapter can be sent";
 export function stageQueuedTitle(destinationLabel?: string): string {
   return destinationLabel
     ? `Waiting to send to ${destinationLabel}`

@@ -1,34 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DialogProps } from '../../../../components/ui/Dialog';
 import {
-  RECORD_AUDIO_CONFLICT_WARNING,
-  RECORD_STAGE_ADVANCE_UNUPLOADABLE_WARNING,
-  STAGE_SEND_CANCEL,
   STAGE_SEND_CAPTURING,
-  STAGE_SEND_COMPLETE_FAILED,
-  STAGE_SEND_CONFIRM,
-  STAGE_SEND_FAILED,
-  STAGE_SEND_OK,
-  STAGE_SEND_RETRY,
-  STAGE_SEND_SENDING,
-  stageQueuedTitle,
-  stageSendBlocked,
   stageSendKept,
 } from '../../../../constants/messages';
+import {
+  stageQueuedTitleFor,
+  stageSendBlockReason,
+  stageSendDialogProps,
+  stageSendFailure,
+  type StageSendPhase,
+} from '../../../../hooks/stageSendDialog';
 import { useDraftingUnit } from '../../../../hooks/useDraftingUnit';
 import { normalizeChapterStatus } from '../../../../services/mapChapterAssignment';
 import {
-  StageSendBlockedError,
   readStageSend,
   sendChapterToStage,
   type StageSendCheck,
 } from '../../../../services/stageSend';
-import { CHAPTER_ASSIGNMENT_STATUS } from '../../../../types/db/types';
 import { logger } from '../../../../utils/logger';
-import {
-  stageAdvanceConfirmBody,
-  type StageAdvanceDestination,
-} from '../../../../utils/stageAdvancement';
+import type { StageAdvanceDestination } from '../../../../utils/stageAdvancement';
 import { isStageAhead } from '../../../../utils/workflowStage';
 import type { Ready } from './ready';
 
@@ -47,8 +37,7 @@ type Asking = {
   scope: string;
   /** What the dialog asked about; a different next stage isn't sent. */
   destination: StageAdvanceDestination;
-  /** `kept`: nothing to retry; the server decided. */
-  phase: 'confirm' | 'sending' | 'failed' | 'kept';
+  phase: StageSendPhase;
   message?: string;
 };
 
@@ -122,11 +111,7 @@ export function useStageSend({
   let row: StageSendRow | null = null;
   if (passage.waitingToSend) {
     // A queued send already moved the local stage; one at a time.
-    const label: string | undefined =
-      CHAPTER_ASSIGNMENT_STATUS[
-        status as keyof typeof CHAPTER_ASSIGNMENT_STATUS
-      ];
-    row = { kind: 'queued', title: stageQueuedTitle(label) };
+    row = { kind: 'queued', title: stageQueuedTitleFor(status) };
   } else if (status === 'peer_check' && assignment.assignedUserId === userId) {
     row = { kind: 'sent' };
   } else if (current && destination) {
@@ -136,11 +121,7 @@ export function useStageSend({
       disabled: current.visibility.disabled || capturing,
       detail: capturing
         ? STAGE_SEND_CAPTURING
-        : current.hasConflict
-        ? RECORD_AUDIO_CONFLICT_WARNING
-        : current.hasUnuploadableTakes
-        ? RECORD_STAGE_ADVANCE_UNUPLOADABLE_WARNING
-        : chapterName,
+        : stageSendBlockReason(current) ?? chapterName,
     };
   }
   const sendTo =
@@ -222,12 +203,7 @@ export function useStageSend({
           scope: started,
           destination: to,
           phase: 'failed',
-          message:
-            error instanceof StageSendBlockedError
-              ? stageSendBlocked(to.destinationLabel)
-              : to.nextStatus === 'complete'
-              ? STAGE_SEND_COMPLETE_FAILED
-              : STAGE_SEND_FAILED,
+          message: stageSendFailure(error, to),
         });
       })
       .finally(() => {
@@ -243,27 +219,13 @@ export function useStageSend({
     onSent,
   ]);
 
-  const dialog: Omit<DialogProps, 'visible'> | null = shown
-    ? {
-        title: `${shown.destination.buttonLabel}?`,
-        message:
-          shown.message ??
-          stageAdvanceConfirmBody(
-            chapterName,
-            shown.destination.destinationLabel,
-          ),
-        confirmLabel:
-          shown.phase === 'sending'
-            ? STAGE_SEND_SENDING
-            : shown.phase === 'failed'
-            ? STAGE_SEND_RETRY
-            : shown.phase === 'kept'
-            ? STAGE_SEND_OK
-            : STAGE_SEND_CONFIRM,
-        cancelLabel: STAGE_SEND_CANCEL,
+  const dialog = shown
+    ? stageSendDialogProps({
+        ...shown,
+        chapterName,
         onConfirm: confirm,
         onCancel: cancel,
-      }
+      })
     : null;
 
   return { row, open, dialog };

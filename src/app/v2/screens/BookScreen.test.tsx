@@ -1,12 +1,26 @@
 import React from 'react';
 import { FlatList } from 'react-native';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react-native';
 import BookScreen from './BookScreen';
-import { PROJECT_CHAPTERS_EMPTY_MESSAGE } from '../../../constants/messages';
+import {
+  PROJECT_CHAPTERS_EMPTY_MESSAGE,
+  RECORD_AUDIO_CONFLICT_WARNING,
+  STAGE_SEND_CHECK_FAILED,
+  STAGE_SEND_FAILED,
+  STAGE_SEND_INCOMPLETE,
+  stageSendKept,
+} from '../../../constants/messages';
 import type { BookPassage, BookPassages } from '../../../hooks/useBookPassages';
 import { hrefs } from '../../../navigation/hrefs';
 import type { ProjectChapter } from '../../../types/db/types';
 import { lastFlatListProps } from '../../../test/flatListCapture';
+import { getStageAdvanceDestination } from '../../../utils/stageAdvancement';
 
 jest.mock('react-native/Libraries/Lists/FlatList', () => ({
   __esModule: true,
@@ -31,6 +45,38 @@ let mockParams: Record<string, string> = { ...baseParams };
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: mockBack }),
   useLocalSearchParams: () => mockParams,
+  useFocusEffect: (effect: () => void | (() => void)) =>
+    require('react').useEffect(effect, [effect]),
+}));
+
+const mockReadStageSend = jest.fn();
+const mockSendChapter = jest.fn();
+jest.mock('../../../services/stageSend', () => ({
+  StageSendBlockedError: class extends Error {},
+  readStageSend: (...args: unknown[]) => mockReadStageSend(...args),
+  sendChapterToStage: (...args: unknown[]) => mockSendChapter(...args),
+}));
+
+const mockChapterRead = jest.fn();
+jest.mock('../../../db/queries', () => ({
+  getChapterAssignmentById: (...args: unknown[]) => mockChapterRead(...args),
+  hasPendingStageAdvance: async () => false,
+}));
+
+jest.mock('../../../hooks/useDraftingUnit', () => ({
+  useDraftingUnit: () => ({ draftingUnit: 'pericope' }),
+}));
+
+let mockObserverProjects: number[] = [];
+let mockGrantStatus = 'known';
+jest.mock('../../../services/userOrgGrants', () => ({
+  getUserOrgGrants: () => ({ status: mockGrantStatus }),
+  getObserverProjectIds: () => mockObserverProjects,
+}));
+
+let mockTranslatorProjects: number[] = [];
+jest.mock('../../../utils/myWorkDraftDownload', () => ({
+  getTranslatorProjectIds: () => mockTranslatorProjects,
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -42,6 +88,8 @@ jest.mock('../../../services/storage', () => ({
     getItemSync: jest.fn(),
     setItemSync: jest.fn(),
   },
+  getActiveUserGeneration: () => 0,
+  getUserIdSync: () => '4',
 }));
 
 const observerHref = {
@@ -62,6 +110,7 @@ jest.mock('../../../hooks/useHeaderSync', () => ({
   }),
 }));
 
+const mockReload = jest.fn();
 jest.mock('../../../hooks/useMilestoneChapters', () => ({
   useMilestoneChapters: () => ({
     chapters: mockChapters,
@@ -71,7 +120,7 @@ jest.mock('../../../hooks/useMilestoneChapters', () => ({
     removedFromProject: mockLoadState.removed,
     refresh: jest.fn(),
     retry: mockRetry,
-    reload: jest.fn(),
+    reload: mockReload,
   }),
 }));
 
@@ -333,6 +382,289 @@ describe('BookScreen', () => {
     expect(
       screen.getByLabelText('The Last Supper, Mark 14:22–25, Waiting to send'),
     ).toBeTruthy();
+  });
+
+  describe('sending a chapter on', () => {
+    const at = (
+      id: number,
+      assignmentStatus: string,
+      over: Partial<ProjectChapter> = {},
+    ): ProjectChapter => ({
+      ...chapter(id, id + 13),
+      assignmentStatus,
+      workflowStage: 'draft',
+      ownershipState: 'mine',
+      ...over,
+    });
+    const passage = (key: string, recorded: number, total: number) =>
+      ({
+        key,
+        title: null,
+        reference: key,
+        verses: '1–4',
+        anchorVerse: 1,
+        recordedStatus:
+          recorded === 0 ? 'none' : recorded < total ? 'partial' : 'recorded',
+        ...art(key, recorded, total),
+      } as BookPassage);
+    const show = (...lists: BookPassage[][]) => {
+      mockPassages = {
+        status: 'ready',
+        byChapter: new Map(lists.map((list, i) => [i + 1, list])),
+        pericopes: true,
+      };
+    };
+    const gate = (from: string, hasConflict = false) => ({
+      visibility: {
+        visible: true,
+        disabled: hasConflict,
+        destination: getStageAdvanceDestination(from),
+      },
+      hasConflict,
+      hasUnuploadableTakes: false,
+    });
+    const settled = () => act(async () => {});
+
+    beforeEach(() => {
+      mockGrantStatus = 'known';
+      mockObserverProjects = [];
+      mockTranslatorProjects = [];
+      mockChapterRead.mockReset();
+      mockChapterRead.mockResolvedValue({ status: 'draft', assignedUserId: 4 });
+      mockReadStageSend.mockReset();
+      mockSendChapter.mockReset();
+      mockReadStageSend.mockImplementation(async () => gate('draft'));
+      mockChapters = [at(1, 'draft'), at(2, 'draft')];
+      show(
+        [passage('pericope::1', 4, 4)],
+        [passage('pericope::2', 4, 4), passage('pericope::3', 1, 4)],
+      );
+    });
+
+    it('sends the recorded chapter and says what is left in the other', async () => {
+      await render(<BookScreen />);
+
+      expect(
+        await screen.findByRole('button', {
+          name: 'Send to Peer Check. Mark 14',
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByTestId('book-chapter-1-progress')).toBeNull();
+      expect(screen.getByTestId('book-chapter-2-progress')).toHaveTextContent(
+        '1 of 2 passages recorded',
+      );
+      expect(screen.queryByTestId('book-chapter-2-send')).toBeNull();
+      expect(mockReadStageSend).toHaveBeenCalledTimes(1);
+      expect(mockReadStageSend).toHaveBeenCalledWith({
+        chapterAssignmentId: 1,
+        userId: 4,
+        draftingUnit: 'pericope',
+      });
+    });
+
+    it('counts verses for a chapter recorded whole', async () => {
+      mockChapters = [at(1, 'draft')];
+      show([passage('chapter:1', 4, 6)]);
+      mockReadStageSend.mockResolvedValue(null);
+      await render(<BookScreen />);
+      await settled();
+
+      expect(screen.getByTestId('book-chapter-1-progress')).toHaveTextContent(
+        '4 of 6 verses recorded',
+      );
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+    });
+
+    it('says verses are left when the covers look full but the gate refuses', async () => {
+      mockReadStageSend.mockResolvedValue(null);
+      await render(<BookScreen />);
+
+      expect(await screen.findByText(STAGE_SEND_INCOMPLETE)).toBeTruthy();
+      expect(screen.getByTestId('book-chapter-1-progress')).toHaveTextContent(
+        STAGE_SEND_INCOMPLETE,
+      );
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+      expect(screen.getByTestId('book-chapter-2-progress')).toHaveTextContent(
+        '1 of 2 passages recorded',
+      );
+    });
+
+    it('says so when the send check fails', async () => {
+      mockReadStageSend.mockRejectedValue(new Error('disk'));
+      await render(<BookScreen />);
+
+      expect(
+        await screen.findByTestId('book-chapter-1-send-check-failed'),
+      ).toHaveTextContent(STAGE_SEND_CHECK_FAILED);
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+      expect(screen.queryByTestId('book-chapter-1-progress')).toBeNull();
+    });
+
+    it("adds nothing to someone else's or an unassigned chapter", async () => {
+      mockChapters = [
+        at(1, 'draft', { ownershipState: 'other' }),
+        at(2, 'not_started', { ownershipState: 'unassigned' }),
+      ];
+      await render(<BookScreen />);
+      await settled();
+
+      for (const id of [1, 2]) {
+        expect(screen.queryByTestId(`book-chapter-${id}-send`)).toBeNull();
+        expect(screen.queryByTestId(`book-chapter-${id}-progress`)).toBeNull();
+      }
+      expect(mockReadStageSend).not.toHaveBeenCalled();
+    });
+
+    it('says a queued send is waiting, and offers no other', async () => {
+      mockChapters = [
+        at(1, 'linguist_check', {
+          workflowStage: 'advanced_check',
+          ownershipState: 'unassigned',
+        }),
+      ];
+      show([{ ...passage('pericope::1', 4, 4), waitingToSend: true }]);
+      await render(<BookScreen />);
+      await settled();
+
+      expect(screen.getByTestId('book-chapter-1-queued')).toHaveTextContent(
+        'Waiting to send to Linguist Check',
+      );
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+      expect(mockReadStageSend).not.toHaveBeenCalled();
+    });
+
+    it('shows a conflict as a disabled Send with its reason', async () => {
+      mockChapters = [at(1, 'draft', { hasConflict: true })];
+      show([passage('pericope::1', 4, 4)]);
+      mockReadStageSend.mockResolvedValue(gate('draft', true));
+      await render(<BookScreen />);
+
+      const send = await screen.findByTestId('book-chapter-1-send');
+      expect(send).toBeDisabled();
+      expect(
+        screen.getByTestId('book-chapter-1-send-blocked'),
+      ).toHaveTextContent(RECORD_AUDIO_CONFLICT_WARNING);
+      await fireEvent.press(send);
+      expect(screen.queryByTestId('book-send-confirm')).toBeNull();
+    });
+
+    it('offers open Peer Check only with a Translator grant', async () => {
+      mockChapters = [
+        at(1, 'peer_check', {
+          workflowStage: 'peer_check',
+          ownershipState: 'unassigned',
+        }),
+      ];
+      show([passage('pericope::1', 4, 4)]);
+      mockReadStageSend.mockResolvedValue(gate('peer_check'));
+      const { unmount } = await render(<BookScreen />);
+      await settled();
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+      await unmount();
+
+      mockTranslatorProjects = [9];
+      await render(<BookScreen />);
+      expect(await screen.findByText('Send to Community Review')).toBeTruthy();
+    });
+
+    it('offers a later stage, but not to an observer', async () => {
+      mockChapters = [
+        at(1, 'community_review', {
+          workflowStage: 'community_review',
+          ownershipState: 'unassigned',
+        }),
+      ];
+      show([passage('pericope::1', 4, 4)]);
+      mockReadStageSend.mockResolvedValue(gate('community_review'));
+      const { unmount } = await render(<BookScreen />);
+      expect(await screen.findByText('Send to Linguist Check')).toBeTruthy();
+      await unmount();
+
+      mockObserverProjects = [9];
+      await render(<BookScreen />);
+      await settled();
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+    });
+
+    it('offers no later stage while grants are unknown', async () => {
+      mockGrantStatus = 'unknown';
+      mockChapters = [
+        at(1, 'community_review', {
+          workflowStage: 'community_review',
+          ownershipState: 'unassigned',
+        }),
+      ];
+      show([passage('pericope::1', 4, 4)]);
+      mockReadStageSend.mockResolvedValue(gate('community_review'));
+      await render(<BookScreen />);
+      await settled();
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+      expect(mockReadStageSend).not.toHaveBeenCalled();
+    });
+
+    it('asks first, and Cancel sends nothing', async () => {
+      await render(<BookScreen />);
+      await fireEvent.press(await screen.findByTestId('book-chapter-1-send'));
+      expect(
+        screen.getByText('This marks Mark 14 as ready for Peer Check.'),
+      ).toBeTruthy();
+
+      await fireEvent.press(screen.getByTestId('book-send-confirm-cancel'));
+      expect(mockSendChapter).not.toHaveBeenCalled();
+      expect(mockReload).not.toHaveBeenCalled();
+    });
+
+    it('sends only that chapter, then reloads into the waiting state', async () => {
+      mockSendChapter.mockImplementation(async () => {
+        mockReadStageSend.mockResolvedValue(null);
+        return 'queued';
+      });
+      const { rerender } = await render(<BookScreen />);
+      await fireEvent.press(await screen.findByTestId('book-chapter-1-send'));
+      await fireEvent.press(screen.getByTestId('book-send-confirm-confirm'));
+
+      await waitFor(() => expect(mockReload).toHaveBeenCalledTimes(1));
+      expect(mockSendChapter).toHaveBeenCalledTimes(1);
+      expect(mockSendChapter).toHaveBeenCalledWith({
+        chapterAssignmentId: 1,
+        userId: 4,
+        draftingUnit: 'pericope',
+        to: 'peer_check',
+      });
+      expect(screen.queryByTestId('book-chapter-1-send')).toBeNull();
+
+      mockChapters = [
+        at(1, 'peer_check', {
+          workflowStage: 'peer_check',
+          ownershipState: 'unassigned',
+        }),
+        at(2, 'draft'),
+      ];
+      show(
+        [{ ...passage('pericope::1', 4, 4), waitingToSend: true }],
+        [passage('pericope::2', 4, 4), passage('pericope::3', 1, 4)],
+      );
+      await rerender(<BookScreen />);
+      expect(screen.getByTestId('book-chapter-1-queued')).toHaveTextContent(
+        'Waiting to send to Peer Check',
+      );
+      expect(screen.getByTestId('book-chapter-2-progress')).toBeTruthy();
+    });
+
+    it('keeps a failure open to try again, and says when the server kept it', async () => {
+      mockSendChapter.mockRejectedValueOnce(new Error('disk'));
+      await render(<BookScreen />);
+      await fireEvent.press(await screen.findByTestId('book-chapter-1-send'));
+      await fireEvent.press(screen.getByTestId('book-send-confirm-confirm'));
+      expect(await screen.findByText(STAGE_SEND_FAILED)).toBeTruthy();
+      expect(mockReload).not.toHaveBeenCalled();
+
+      mockSendChapter.mockResolvedValueOnce('kept');
+      await fireEvent.press(screen.getByTestId('book-send-confirm-confirm'));
+      expect(await screen.findByText(stageSendKept('Mark 14'))).toBeTruthy();
+      expect(mockSendChapter).toHaveBeenCalledTimes(2);
+      expect(mockReload).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('sends an observer to the read-only view, never the passage', async () => {

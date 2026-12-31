@@ -14,11 +14,21 @@ import { PassageCover } from '../../../components/ui/PassageCover';
 import { RoundButton } from '../../../components/ui/RoundButton';
 import { ScreenHeader, useScrolled } from '../../../components/ui/ScreenHeader';
 import { SyncStatusButton } from '../../../components/ui/SyncStatusButton';
-import { PROJECT_CHAPTERS_EMPTY_MESSAGE } from '../../../constants/messages';
+import {
+  PROJECT_CHAPTERS_EMPTY_MESSAGE,
+  STAGE_SEND_CHECK_FAILED,
+  STAGE_SEND_INCOMPLETE,
+} from '../../../constants/messages';
+import {
+  bookSendCandidates,
+  chapterProgress,
+} from '../../../hooks/chapterSendCandidates';
+import { stageQueuedTitleFor } from '../../../hooks/stageSendDialog';
 import {
   useBookPassages,
   type BookPassage,
 } from '../../../hooks/useBookPassages';
+import { useChapterSends } from '../../../hooks/useChapterSends';
 import { useHeaderSync } from '../../../hooks/useHeaderSync';
 import { useMilestoneChapters } from '../../../hooks/useMilestoneChapters';
 import { resolveAssignmentOpen } from '../../../navigation/chapterOpen';
@@ -28,9 +38,15 @@ import {
   parseRequiredNumber,
   parseRequiredString,
 } from '../../../navigation/routeParams';
+import {
+  getObserverProjectIds,
+  getUserOrgGrants,
+} from '../../../services/userOrgGrants';
 import { useTheme, useThemedStyles } from '../../../theme/useTheme';
 import type { ProjectChapter } from '../../../types/db/types';
+import { getTranslatorProjectIds } from '../../../utils/myWorkDraftDownload';
 import { getWorkflowStageLabel } from '../../../utils/workflowStage';
+import { StageSendDialog } from './StageSendDialog';
 
 const OWNERSHIP: Record<ProjectChapter['ownershipState'], string> = {
   mine: 'Yours',
@@ -56,6 +72,9 @@ export function chapterMeta(chapter: ProjectChapter): string {
     .join(' · ');
 }
 
+const PRESSED_OPACITY = 0.7;
+const MIN_TARGET = 48;
+
 /** Lets a chapter past the first render window lay out before the retry. */
 const SCROLL_RETRY_MS = 100;
 /** Each miss measures more rows, so a far chapter can take a few tries. */
@@ -64,6 +83,7 @@ const SCROLL_RETRIES = 3;
 /**
  * Next book page, in place of Legacy's chapter list: the milestone's
  * passages as a gallery grouped by chapter. A passage opens its passage page.
+ * A chapter's header says what's left to record, or sends the chapter on.
  * Opens scrolled to `focusChapterId` when given.
  */
 export default function BookScreen() {
@@ -215,6 +235,19 @@ export default function BookScreen() {
       textAlign: 'center',
     },
     retry: { ...t.type.title, color: t.roles.accentPrimary },
+    send: {
+      alignSelf: 'flex-start',
+      justifyContent: 'center',
+      minHeight: MIN_TARGET,
+      marginTop: t.spacing.sm,
+      paddingHorizontal: t.spacing.lg,
+      paddingVertical: t.spacing.md,
+      borderRadius: t.radius.full,
+      backgroundColor: t.roles.surfaceDefault,
+    },
+    sendLabel: { ...t.type.label, color: t.roles.accentPrimary },
+    sendPressed: { opacity: PRESSED_OPACITY },
+    sendDisabled: { opacity: t.opacity.disabled },
   }));
 
   const books = new Set(chapters.map(c => c.bookName));
@@ -234,6 +267,32 @@ export default function BookScreen() {
     ).values(),
   );
   const recordedCount = all.filter(p => p.recordedStatus === 'recorded').length;
+
+  const findCandidates = useCallback(
+    (userId: number) =>
+      passages.status === 'ready'
+        ? bookSendCandidates({
+            chapters,
+            byChapter: passages.byChapter,
+            projectId,
+            observerProjectIds:
+              getUserOrgGrants(String(userId)).status === 'unknown'
+                ? null
+                : getObserverProjectIds(String(userId)),
+            translatorProjectIds: getTranslatorProjectIds(String(userId)),
+          })
+        : [],
+    [chapters, passages, projectId],
+  );
+  const reloadChapters = useCallback(() => {
+    void reload();
+  }, [reload]);
+  const {
+    sends,
+    noSends,
+    open: openSend,
+    dialog: sendDialog,
+  } = useChapterSends({ chapters, findCandidates, onSent: reloadChapters });
 
   const tapRef = useRef(0);
   // An observer only ever gets the read-only view.
@@ -264,6 +323,70 @@ export default function BookScreen() {
     [router, projectId, projectUnitId, projectName, milestoneName, language],
   );
 
+  /**
+   * One of: a send waiting to go up, Send, a send check that failed, or what's
+   * left to record.
+   */
+  const chapterStatus = (item: ProjectChapter, list: BookPassage[]) => {
+    const testID = `book-chapter-${item.id}`;
+    if (list.some(p => p.waitingToSend)) {
+      return (
+        <Text style={styles.meta} testID={`${testID}-queued`}>
+          {stageQueuedTitleFor(item.assignmentStatus)}
+        </Text>
+      );
+    }
+    const send = sends.get(item.id);
+    if (send) {
+      const { buttonLabel } = send.destination;
+      const disabled = send.blocked !== null;
+      return (
+        <>
+          <Pressable
+            onPress={() => openSend(item)}
+            disabled={disabled}
+            android_disableSound
+            accessibilityRole="button"
+            accessibilityLabel={[buttonLabel, item.displayLabel, send.blocked]
+              .filter(Boolean)
+              .join('. ')}
+            accessibilityState={{ disabled }}
+            style={({ pressed }) => [
+              styles.send,
+              pressed && styles.sendPressed,
+              disabled && styles.sendDisabled,
+            ]}
+            testID={`${testID}-send`}
+          >
+            <Text style={styles.sendLabel}>{buttonLabel}</Text>
+          </Pressable>
+          {send.blocked ? (
+            <Text style={styles.meta} testID={`${testID}-send-blocked`}>
+              {send.blocked}
+            </Text>
+          ) : null}
+        </>
+      );
+    }
+    const noSend = noSends.get(item.id);
+    if (noSend === 'failed') {
+      return (
+        <Text style={styles.meta} testID={`${testID}-send-check-failed`}>
+          {STAGE_SEND_CHECK_FAILED}
+        </Text>
+      );
+    }
+    // The covers can look full while the gate still wants a verse.
+    const progress =
+      chapterProgress(item, list) ??
+      (noSend === 'incomplete' ? STAGE_SEND_INCOMPLETE : null);
+    return progress ? (
+      <Text style={styles.meta} testID={`${testID}-progress`}>
+        {progress}
+      </Text>
+    ) : null;
+  };
+
   const renderChapter: ListRenderItem<ProjectChapter> = ({ item }) => {
     const list: BookPassage[] = byChapter.get(item.id) ?? [];
     const meta = chapterMeta(item);
@@ -278,6 +401,7 @@ export default function BookScreen() {
               {meta}
             </Text>
           ) : null}
+          {chapterStatus(item, list)}
         </View>
         <View style={styles.grid}>
           {list.map(passage => (
@@ -391,6 +515,7 @@ export default function BookScreen() {
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       {header}
       {body}
+      <StageSendDialog dialog={sendDialog} testID="book-send-confirm" />
     </View>
   );
 }
