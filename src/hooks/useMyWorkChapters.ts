@@ -48,7 +48,10 @@ function filterChaptersForCurrentGrants(
     if (chapter.listAccess === 'assigned') {
       return true;
     }
-    if (chapter.listAccess === 'open_peer') {
+    if (
+      chapter.listAccess === 'open_peer' ||
+      chapter.listAccess === 'community_review'
+    ) {
       return translatorAllowed.has(chapter.projectId);
     }
     if (chapter.listAccess === 'observer') {

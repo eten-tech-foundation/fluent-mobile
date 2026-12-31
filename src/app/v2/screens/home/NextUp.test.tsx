@@ -88,6 +88,17 @@ describe('nextUpStatusLine', () => {
         item('a', {}, { ...MATTHEW_1, workflowStage: 'peer_check' }),
       ),
     ).toBe('Peer check · Gospels Phase 1');
+    const review: MyWorkChapter = {
+      ...MATTHEW_1,
+      workflowStage: 'community_review',
+      listAccess: 'community_review',
+    };
+    expect(nextUpStatusLine(item('a', {}, review))).toBe(
+      'Community review · Gospels Phase 1',
+    );
+    expect(
+      nextUpStatusLine(item('a', {}, { ...review, milestoneName: 'Matthew' })),
+    ).toBe('Community review');
     expect(
       nextUpStatusLine(
         item('a', {}, { ...MATTHEW_1, syncState: 'deviceOnly' }),

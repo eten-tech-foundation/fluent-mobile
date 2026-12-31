@@ -36,8 +36,8 @@ import type { SyncStatus } from '../../../utils/syncStatusState';
 import { AccountsSheet } from './home/AccountsSheet';
 import { Books } from './home/Books';
 import { ChangesRequested } from './home/ChangesRequested';
+import { NeedsYou } from './home/NeedsYou';
 import { NextUp } from './home/NextUp';
-import { ReadyToSend } from './home/ReadyToSend';
 
 const PRESSED_OPACITY = 0.7;
 
@@ -55,9 +55,9 @@ const SYNC_SUMMARY: Record<SyncStatus, string> = {
 
 /**
  * Next Home, in place of Legacy's My Work and Milestones tabs: a card when
- * a chapter comes back with changes to make (a dev-only sample for now) or
- * can be sent on, every book in my milestones, then the passage to record next
- * and the few after it. Work with others shows only as counts on the books.
+ * a chapter comes back with changes to make (a dev-only sample for now), the
+ * chapters that need me, every book in my milestones, then the passage to
+ * record next, the few after it, and what I'm checking or observing.
  */
 export default function HomeScreen() {
   const { postLoginSyncActive, userSwitchEpoch } = useAuthSession();
@@ -311,7 +311,7 @@ function HomeBody({
     body = (
       <>
         <ChangesRequested chapters={chapters} onOpen={openPassage} />
-        <ReadyToSend chapters={chapters} onSent={rereadLists} />
+        <NeedsYou chapters={chapters} onSent={rereadLists} />
         {/* Books come first: they are on screen as soon as they're read,
             while Next up's height waits on passages it loads after them. */}
         <Books books={books} onOpen={openBook} />

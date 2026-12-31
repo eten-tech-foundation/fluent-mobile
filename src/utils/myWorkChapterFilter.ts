@@ -4,6 +4,7 @@ export const MY_WORK_CHAPTER_STATUSES = {
   NOT_STARTED: 'not_started',
   DRAFT: 'draft',
   PEER_CHECK: 'peer_check',
+  COMMUNITY_REVIEW: 'community_review',
 } as const;
 
 /**
@@ -170,9 +171,9 @@ function membershipProjectWhere(
 
 /**
  * Build My Work WHERE + bindings.
- * Assigned/peer rows unchanged; Observer review and open Peer Check branches
- * only when their project-ID lists are non-empty, matched via `pu.project_id`,
- * with `user_projects` membership for the same user + project.
+ * Assigned/peer rows unchanged; Observer review, open Peer Check and Community
+ * Review branches only when their project-ID lists are non-empty, matched via
+ * `pu.project_id`, with `user_projects` membership for the same user + project.
  */
 export function buildMyWorkChapterFilter(
   userId: number,
@@ -200,6 +201,15 @@ export function buildMyWorkChapterFilter(
       ...translatorIds,
       userId,
     );
+
+    const communityReview = membershipProjectWhere(
+      translatorIds,
+      'ca.status = ?',
+      [MY_WORK_CHAPTER_STATUSES.COMMUNITY_REVIEW],
+      userId,
+    );
+    branches.push(communityReview.whereSql);
+    params.push(...communityReview.params);
   }
 
   if (observerIds.length > 0) {
@@ -283,6 +293,15 @@ export function classifyMyWorkListAccess(input: {
     grantIds.includes(input.projectId)
   ) {
     return 'observer';
+  }
+
+  // After Observer: an account that observes the project only reads it here,
+  // as on the book page.
+  if (
+    status === MY_WORK_CHAPTER_STATUSES.COMMUNITY_REVIEW &&
+    translatorIds.includes(input.projectId)
+  ) {
+    return 'community_review';
   }
 
   // Drafter keeps their row after Send until the queued stage syncs (#257).

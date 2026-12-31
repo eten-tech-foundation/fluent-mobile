@@ -187,10 +187,20 @@ and cannot be upgraded in place
    Observer screen (`observer-draft`). Losing the grant does not open the
    editor.
 3. A chapter whose project cannot be read does not open the editor.
-4. Send appears on the passage title sheet, the book page's chapter header and
-   a Home "Ready to send" card only for an account allowed to send. The label
-   names the next stage. An unfinished draft of yours shows what's left on the
-   book page instead, and has no Home card.
+4. Send appears on the passage title sheet and the book page's chapter header
+   only for an account allowed to send. The label names the next stage. Your
+   own recorded drafts also get a Send card at the top of Home (#1074), four at
+   most. An unfinished draft of yours shows what's left on the book page
+   instead, and has no Home card.
+5. With two or more Send cards, the next card peeks in at the right edge. Swipe
+   the row: it settles on one card at a time and the page dots follow. With one
+   card there is nothing to swipe and there are no dots.
+6. With five or more recorded drafts of yours, Home shows four Send cards. Send
+   one and confirm: that card leaves and the fifth appears at the end of the
+   row.
+7. Translator with no Observer grant on the project: a chapter in Community
+   Review appears on Home under "Checking and observing", labeled "Community
+   review". Tap it: the passage opens, not the read-only Observer screen.
 
 ### Accessibility
 

@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import {
   LOAD_BATCH,
+  checkingPassages,
   draftingChapters,
   startedChapters,
   useNextUp,
@@ -126,6 +127,28 @@ describe('draftingChapters', () => {
     expect(draftingChapters([one, untouched, peerCheck, someoneElses])).toEqual(
       [one, untouched],
     );
+  });
+});
+
+describe('checkingPassages', () => {
+  it('lists a Community Review chapter whole, after my peer checks', () => {
+    const tiles = checkingPassages([
+      chapter(1),
+      chapter(5, { workflowStage: 'peer_check' }),
+      chapter(2, {
+        workflowStage: 'community_review',
+        ownershipState: 'unassigned',
+        listAccess: 'community_review',
+      }),
+    ]);
+
+    expect(tiles.map(t => t.key)).toEqual(['5:chapter:5', '2:chapter:2']);
+    expect(tiles[1]?.passage).toMatchObject({
+      reference: 'Mark 2',
+      verses: '1–20',
+      recordedStatus: 'recorded',
+      peerChecked: true,
+    });
   });
 });
 

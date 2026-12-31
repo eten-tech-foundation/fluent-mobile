@@ -82,9 +82,10 @@ export function bookSendCandidates({
 }
 
 /**
- * My Work chapters worth asking the stage gate about. Home only shows a
- * chapter that can go now, so a conflict rules one out here. Drafts are
- * checked against this phone's takes, read once per book.
+ * My drafts in My Work worth asking the stage gate about; later stages send
+ * from the passage and the book page (#1074). Home only shows a chapter that
+ * can go now, so a conflict rules one out here. Drafts are checked against
+ * this phone's takes, read once per book.
  */
 export async function homeSendCandidates(
   chapters: MyWorkChapter[],
@@ -106,7 +107,7 @@ export async function homeSendCandidates(
   const kept = await Promise.all(
     chapters.map(async chapter => {
       if (chapter.hasPendingStageAdvance || chapter.hasConflict) return false;
-      if (chapter.listAccess === 'observer') return false;
+      if (isPastDraft(getWorkflowStage(chapter.assignmentStatus))) return false;
       const { visible } = getStageAdvanceVisibility({
         chapterData: {
           status: chapter.assignmentStatus,
@@ -118,9 +119,7 @@ export async function homeSendCandidates(
         hasConflict: false,
         isOnLastUnit: true,
       });
-      if (!visible) return false;
-      if (isPastDraft(getWorkflowStage(chapter.assignmentStatus))) return true;
-      if (chapter.downloadedVerses <= 0) return false;
+      if (!visible || chapter.downloadedVerses <= 0) return false;
       return (
         coveredVerses(await coverageOf(chapter), chapter.chapterNumber) >=
         chapter.downloadedVerses

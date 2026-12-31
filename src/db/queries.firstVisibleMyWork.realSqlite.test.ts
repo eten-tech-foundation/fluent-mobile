@@ -11,7 +11,10 @@ jest.mock('@op-engineering/op-sqlite', () => ({
 import type { DB } from '@op-engineering/op-sqlite';
 import { setDatabase } from './db';
 import { runMigrations } from './migrations';
-import { getFirstVisibleMyWorkChapterGroups } from './queries';
+import {
+  getFirstVisibleMyWorkChapterGroups,
+  getMyWorkChapters,
+} from './queries';
 import { getMyWorkChaptersToSync } from './repository';
 import { createRealSqliteDb, isNodeSqliteAvailable } from '../test/realSqlite';
 
@@ -172,6 +175,44 @@ async function seed(db: DB): Promise<void> {
       await expect(
         getFirstVisibleMyWorkChapterGroups(USER, { grantProjectIds: [200] }),
       ).resolves.toEqual(new Map([[1, [{ bookId: 1, chapterNumber: 2 }]]]));
+    });
+
+    it('lists Community Review last, for a Translator who belongs to the project (#1074)', async () => {
+      await insertAssignment(db, {
+        id: 6,
+        unit: 10,
+        chapter: 9,
+        status: 'peer_check',
+        assignedUserId: 9,
+        peerCheckerId: USER,
+      });
+      // A grant without membership is not access.
+      await insertAssignment(db, {
+        id: 7,
+        unit: 30,
+        chapter: 1,
+        status: 'community_review',
+      });
+      const options = { translatorProjectIds: [100, 300] };
+
+      const chapters = await getMyWorkChapters(USER, options);
+      expect(chapters.map(c => [c.id, c.workflowStage, c.listAccess])).toEqual([
+        [3, 'draft', 'assigned'],
+        [6, 'peer_check', 'assigned'],
+        [1, 'community_review', 'community_review'],
+      ]);
+      // Sync still fetches the draft's text first, not Genesis 1's.
+      await expect(
+        getFirstVisibleMyWorkChapterGroups(USER, options),
+      ).resolves.toEqual(new Map([[1, [{ bookId: 1, chapterNumber: 3 }]]]));
+
+      // It leaves with the stage.
+      await db.execute(
+        "UPDATE chapter_assignments SET status = 'linguist_check' WHERE id = 1",
+      );
+      expect((await getMyWorkChapters(USER, options)).map(c => c.id)).toEqual([
+        3, 6,
+      ]);
     });
 
     it("keeps the drafter's chapter while its stage change is queued", async () => {

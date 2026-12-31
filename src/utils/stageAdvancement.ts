@@ -52,6 +52,14 @@ export const STAGE_STATUS_ORDER = [
 ] as const;
 
 /**
+ * The name shown for the stage a chapter is sent to. Always the standard one:
+ * a project's own workflow names aren't stored on the phone yet (#1007).
+ */
+export function nextStatusName(nextStatus: StageAdvanceStatus): string {
+  return CHAPTER_ASSIGNMENT_STATUS[nextStatus];
+}
+
+/**
  * Maps the chapter's current status to the next stage-advance destination.
  * Covers the full linear chain from Drafting through Complete (#258, #443).
  * Terminal (`complete`) or unrecognized statuses return null.
@@ -70,10 +78,11 @@ export function getStageAdvanceDestination(
     return null;
   }
 
+  const name = nextStatusName(nextStatus);
   return {
     nextStatus,
-    buttonLabel: `Send to ${CHAPTER_ASSIGNMENT_STATUS[nextStatus]}`,
-    destinationLabel: CHAPTER_ASSIGNMENT_STATUS[nextStatus],
+    buttonLabel: `Send to ${name}`,
+    destinationLabel: name,
   };
 }
 

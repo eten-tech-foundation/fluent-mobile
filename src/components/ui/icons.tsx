@@ -21,6 +21,8 @@ const CaretDownIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/CaretDown').CaretDownIcon;
 const CaretRightIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/CaretRight').CaretRightIcon;
+const ChatsCircleIcon: PhosphorIcon =
+  require('phosphor-react-native/src/icons/ChatsCircle').ChatsCircleIcon;
 const CheckIcon: PhosphorIcon =
   require('phosphor-react-native/src/icons/Check').CheckIcon;
 const CircleIcon: PhosphorIcon =
@@ -98,6 +100,7 @@ export const ArrowRight = weighted(ArrowRightIcon, 'regular', 'ArrowRight');
 export const Books = weighted(BooksIcon, 'regular', 'Books');
 export const CaretDown = weighted(CaretDownIcon, 'regular', 'CaretDown');
 export const CaretRight = weighted(CaretRightIcon, 'regular', 'CaretRight');
+export const ChatsCircle = weighted(ChatsCircleIcon, 'regular', 'ChatsCircle');
 export const Check = weighted(CheckIcon, 'regular', 'Check');
 /** Bold, so the heard mark holds its own inside the 3pt Progress ring. */
 export const CheckBold = weighted(CheckIcon, 'bold', 'CheckBold');

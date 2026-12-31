@@ -12,9 +12,10 @@ import {
 
 /**
  * Where a chapter tap goes. `work`: the editable drafting surface (assigned,
- * or an open Peer Check with a live Translator grant). `observer`: the
- * read-only Observer draft, never the editable one. `view`: none of those;
- * Next still opens the passage to read, and recording there checks itself.
+ * or an open Peer Check or Community Review with a live Translator grant).
+ * `observer`: the read-only Observer draft, never the editable one. `view`:
+ * none of those; Next still opens the passage to read, and recording there
+ * checks itself.
  */
 export type ChapterOpen =
   | { kind: 'work' }
@@ -102,9 +103,10 @@ export async function resolveChapterOpen(
     return { kind: 'observer', href };
   }
 
-  // Open Peer Check: re-check the Translator grant right before navigating.
+  // Open Peer Check and Community Review: re-check the Translator grant right
+  // before navigating.
   if (
-    access === 'open_peer' &&
+    (access === 'open_peer' || access === 'community_review') &&
     !getTranslatorProjectIds(String(userId)).includes(chapter.projectId)
   ) {
     return null;
