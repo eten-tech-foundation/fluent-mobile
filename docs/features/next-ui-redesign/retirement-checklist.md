@@ -75,7 +75,7 @@ Roles follow [roles and permissions](../../product-behavior/roles-and-permission
 | Passage recording | Drafter | Same | Same | Range on the take | Passage Record, pericope mode | Passage | Passage record tests. Nightly #920 parity below |
 | Interrupted capture | The account that started it (`userId` on the marker; older markers are anyone's) | Offline | Resume cancelled leaves the marker. A missing marker or chapter, or unreadable names, offers Retry or Discard | `PausedTakeMarker`, including `capture` granularity and verse | Passage, in the saved unit and keyed on the saved verse (Q33) | Done in #914 | `recoveryHref.test.ts` and `recoveryHref.session.test.tsx`: verse, passage, no-pericope and capture-less fixtures, both settings, a later passage anchor, failed then successful names, failed Finish, another account. `PassageScreen.test.tsx` "opened to recover a paused take" |
 | All-owner review | Someone allowed to see other owners' takes | Reads local rows; refresh is sync | Another account's official take is not taken over unseen | Owner id on the take | Title sheet → Everyone's takes | #910 | A fixture with two owners on one unit. Nightly #920 parity below: Make official |
-| Source playback | Anyone who can open the passage | Prepared offline uses the downloaded file | Missing audio disables Play and keeps the verse label | Chapter file and `verseTimestamps` when present | Passage Listen | Retained | Passage listen tests. Timings: Q32 |
+| Source playback | Anyone who can open the passage | Prepared offline uses the downloaded file | Missing audio disables Play and keeps the verse label | Chapter file and `verseTimestamps` when present (Source Text only; six extra step tracks deferred per Q11) | Passage Listen | Retained | Passage listen tests. Scope: [Q11](open-questions.md#decided). Timings: Q32 |
 | Translation notes | Anyone who can open the passage | Offline uses the download | Empty and error states stay on the passage | Note ids | Passage script → Understanding | Retained | Passage notes tests, including empty and error |
 | Translation questions | Same | Offline after prepare | Retry re-fetches; empty is not an error | Question ids | Title sheet → Translation Questions | #911 | Offline open, failed fetch, Retry |
 | Images and maps | Same | Offline after prepare | Retry; empty is empty | Resource ids | Resources card → Images and maps | #912 | Offline open, failed fetch, Retry |
@@ -112,7 +112,13 @@ that signoff.
 
 ## Nothing omitted
 
-No supported behavior is dropped behind a redirect. Where Next is missing a workflow, the table names the issue that adds it. Settings has no Next redesign ticket; it stays on `SettingsScreen` until one exists.
+No supported behavior is dropped behind a redirect. Where Next is missing a workflow, the table names the issue that adds it.
+
+- **Listening scope (Q11, decided):** Source Text only remains the supported listening workflow. The six extra step tracks (Hear & Heart, Setting the Stage, Defining the Scenes, Embodying the Text, Filling the Gaps, and Speaking the Word) are deferred and do not block retirement; future tracks require an identified API/content source and new work items. Source: [#907 (decision)](https://github.com/eten-tech-foundation/fluent-mobile/issues/907#issuecomment-7281820087), responding to [#907 (proposal)](https://github.com/eten-tech-foundation/fluent-mobile/issues/907#issuecomment-7143762951), recorded in [open questions Q11](open-questions.md#decided).
+- **Remaining factual mismatches and open verification:**
+  - Settings has no Next redesign ticket; it stays on `SettingsScreen` until one exists.
+  - Source audio `verseTimestamps` live-data verification remains open ([open questions Q32](open-questions.md#open)).
+  - Nightly Android device verification (the `#920` parity cases above and [qa-process.md](../../guides/qa-process.md#next-nightly-scenarios)) and `#894` signoff remain separate from this checklist; this document does not claim runtime or device acceptance.
 
 ## What stays after the screens go
 

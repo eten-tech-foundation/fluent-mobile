@@ -15,7 +15,7 @@
 # without clearState or login, but it is NOT a claim of full UI-stack
 # immutability. It does not use `ensure-warm-session` (which can Discard
 # recovered-recording alerts and run login-translator).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - sync
   - existing-session

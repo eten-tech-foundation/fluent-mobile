@@ -1,0 +1,55 @@
+# Enables GitHub auto-merge (squash) for safe Dependabot PRs only (#424).
+#
+# `pull_request_target` gives this job a write token, so it must never check out
+# or run pull request code. The policy script comes from the default branch and
+# reads the PR through the GitHub API as data. Keep it that way.
+#
+# It never approves a PR. Branch protection still needs a human approval, and
+# the script refuses to enable auto-merge unless the CI checks are required on
+# `main`. Tiers: docs/guides/dependabot-process.md
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review]
+    branches: [main]
+
+# No workflow-level paths: filter (docs/ci.md required-check guardrail).
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    name: Dependabot auto-merge
+    # No github.actor check: a human push or label change must re-run the policy
+    # so it can drop auto-merge from a PR that is no longer safe.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out trusted policy from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+
+      - name: Enable auto-merge when the PR is in a safe tier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/dependabot-auto-merge-policy.cjs

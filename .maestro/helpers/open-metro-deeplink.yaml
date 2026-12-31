@@ -1,7 +1,7 @@
 # Deep-link into Metro (skips Dev Client launcher UI).
 # Opt-in: only when MAESTRO_LAUNCH_MODE=metro (local Debug). EAS e2e/nightly
 # leaves the var unset / embedded — never openLink a packager URL there.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow:
     when:

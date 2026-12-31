@@ -1,7 +1,7 @@
 # Record → stop → play → delete (mic pre-granted). Cleans up the take created.
 # Mutating: requires MAESTRO_FIXTURE_CHAPTER_ID on an allowlisted project.
 # fixture-blocked keeps default lanes from running this without that fixture.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - record
   - mutating

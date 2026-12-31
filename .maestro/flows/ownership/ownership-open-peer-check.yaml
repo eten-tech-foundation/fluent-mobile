@@ -1,5 +1,5 @@
 # Open Peer Check (no peerChecker): no taken warning on Record (#607 / #574).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ownership
   - ownership-peer-check

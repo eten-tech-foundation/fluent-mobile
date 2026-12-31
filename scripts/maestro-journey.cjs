@@ -52,7 +52,7 @@ function readFlowList(listFile, nodeFs = fs) {
 
 function renderJourney(flows) {
   return (
-    'appId: com.eten.fluent\nname: Ordered Fluent journey\n---\n' +
+    'appId: org.etentechfoundation.fluent\nname: Ordered Fluent journey\n---\n' +
     flows.map(flow => '- runFlow: ' + JSON.stringify(flow)).join('\n') +
     '\n'
   );

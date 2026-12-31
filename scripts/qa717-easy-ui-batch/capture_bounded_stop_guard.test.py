@@ -161,7 +161,7 @@ class DeadlineRaces(unittest.TestCase):
         g.arm_after_start(a)
         sched.advance(25.0)
         self.assertEqual(g._session.result.kind, "emergency_app_stop")
-        self.assertEqual(bridge.force_stops, ["com.eten.fluent"])
+        self.assertEqual(bridge.force_stops, ["org.etentechfoundation.fluent"])
         self.assertIn("MAY_LEAVE_PARTIAL_TEMP_CAPTURE", g._session.result.detail)
         self.assertTrue(g.snapshot()["reconcileRequired"])
 

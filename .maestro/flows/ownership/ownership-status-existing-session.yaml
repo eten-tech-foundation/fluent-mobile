@@ -20,7 +20,7 @@
 #
 # Forbidden: clearState, ensure-on-login, login-*, ensure-warm-home,
 # ensure-warm-session, ownership-auto-claim, Sync, Discard recovery.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ownership
   - existing-session

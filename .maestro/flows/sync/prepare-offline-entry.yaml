@@ -1,5 +1,5 @@
 # Prepare for Offline entry via Settings → project picker → resources chrome.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - smoke
   - sync
