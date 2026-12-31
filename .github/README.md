@@ -8,10 +8,11 @@ Workflows for Fluent Mobile (**Android-only**).
 |------|---------|---------|
 | `pr-description.yml` | PR activity (`opened` / `edited` / `synchronize` / `reopened` / `ready_for_review`) | Require filled PR template (`TLDR`, `Refs #NNN`, How to verify); Dependabot exempt |
 | `action-pins.yml` | `pull_request_target` on `main` | SHA-pin gate (`Action pins`); checker from default branch |
-| `lint.yml` | push, PR | ESLint + Prettier |
-| `test.yml` | push, PR | Jest unit tests |
-| `quality-gates.yml` | push, PR | TypeScript, lockfile `expo-doctor` (skip remote dep-version check), offline `expo install --check`, docs structure (Node from `.nvmrc`) |
+| `lint.yml` | push, PR, `workflow_dispatch` | ESLint + Prettier |
+| `test.yml` | push, PR, `workflow_dispatch` | Jest unit tests |
+| `quality-gates.yml` | push, PR, `workflow_dispatch` | TypeScript, lockfile `expo-doctor` (skip remote dep-version check), offline `expo install --check`, docs structure (Node from `.nvmrc`) |
 | `expo-sdk-align.yml` | cron Monday 13:00 UTC + `workflow_dispatch` | Online `expo install --fix` → full doctor → one PR on `chore/expo-sdk-align` |
+| `dependabot-auto-merge.yml` | `pull_request_target` on `main` (Dependabot only) | Enable squash auto-merge for safe tiers; never approves; policy script from default branch |
 | `eas-build.yml` | push tag `v*` | Sync `APP_VERSION_FALLBACK` in `app.config.ts` with tag; hand off to EAS |
 | `preview-build.yml` | PR label `preview-build` | Optional isolated Android preview APK (**PR comment only** — debug) |
 | `qa-handoff.yml` | PR merged | Needs QA? Yes → issue handoff + assign Roslin + Project 4 `In QA` |
@@ -80,6 +81,20 @@ Scheduled (and manually dispatchable) workflow [`.github/workflows/nightly-previ
 Does **not** require the Expo GitHub App — only `EXPO_TOKEN`. Manual run: **Actions → Nightly Preview → Run workflow** (available after this workflow exists on `main`).
 
 To test from a PR before merge, add the **`nightly-preview`** label (forces a build + Slack notify).
+
+## Dependabot auto-merge
+
+[`dependabot-auto-merge.yml`](workflows/dependabot-auto-merge.yml) runs [`dependabot-auto-merge-policy.cjs`](scripts/dependabot-auto-merge-policy.cjs) from the default branch and reads the PR through the API. It never checks out or runs PR code. Safe tiers are Actions SHA bumps and npm semver-patch bumps that are lockfile-only or `devDependencies`-only.
+
+It has no effect until maintainers do all of these in GitHub settings:
+
+1. Turn on **Allow auto-merge** for the repository.
+2. Require an approval and these checks on `main`: `Lint & Format`, `Unit Tests`, `TypeScript`, `expo-doctor`, `expo install --check`, `Action pins`.
+3. In the `main-protection` ruleset, add a **Require status checks to pass** rule with **Require branches to be up to date before merging** turned on. The rule must contain at least one status check, preferably the checks from step 2. The script ignores a strict rule with no checks.
+
+Use the ruleset for step 3 even if classic branch protection is already strict. Reading classic details needs "Administration" read, which `GITHUB_TOKEN` cannot have. When that read fails, the script warns and trusts only what the rulesets and branch data prove. An approval required only by classic protection has the same limit.
+
+It uses `GITHUB_TOKEN`, so there are no secrets to add. Policy and limits: [docs/guides/dependabot-process.md](../docs/guides/dependabot-process.md#auto-merge-policy).
 
 ## Expo SDK Align (scheduled patch PR)
 
