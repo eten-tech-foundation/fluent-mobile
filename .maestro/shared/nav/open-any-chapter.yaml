@@ -1,7 +1,7 @@
 # Open first My Work chapter into drafting. Requires ≥1 assignment (Account A).
 # Use my-work-row-\d+$ so we do not match my-work-row-title-* (non-pressable Text).
 # Post-login sync may auto-push Prepare-for-Offline — dismiss and re-tap until drafting mounts.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - runFlow: goto-home.yaml
 - tapOn:

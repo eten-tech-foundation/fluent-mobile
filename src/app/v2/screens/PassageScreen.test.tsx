@@ -24,6 +24,11 @@ import {
 } from '../../../navigation/recordCaptureGate';
 import { logger } from '../../../utils/logger';
 import { getStageAdvanceDestination } from '../../../utils/stageAdvancement';
+import { queryKeys } from '../../../services/queryKeys';
+import {
+  createTestQueryClient,
+  QueryClientTestWrapper,
+} from '../../../test/queryClientWrapper';
 
 const mockAddListener = jest.fn(
   (
@@ -75,6 +80,7 @@ type MockTake = {
   localFilePath?: string;
 };
 const mockSessionArgs = jest.fn();
+const mockRecorderMount = jest.fn();
 const mockReload = jest.fn();
 const sessionDefaults = {
   state: 'idle' as string,
@@ -131,6 +137,8 @@ let mockParams: Record<string, string> = { ...baseParams };
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: mockBack }),
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useLocalSearchParams: () => mockParams,
   useIsFocused: () => mockFocused,
   useNavigation: () => ({
@@ -162,6 +170,9 @@ jest.mock('../../../hooks/useRecordSession', () => {
       ) => void;
     }) => {
       mockSessionArgs(args);
+      React.useEffect(() => {
+        mockRecorderMount();
+      }, []);
       const blocked =
         mockSession.captureActive || mockSession.state === 'saving';
       const onCaptureActiveChange = args.onCaptureActiveChange;
@@ -245,22 +256,63 @@ jest.mock('react-native-reanimated', () => ({
   useReducedMotion: () => mockReduceMotion,
 }));
 
+type MockPanEvent = { translationY: number; velocityY: number };
+type MockPan = {
+  isEnabled?: boolean;
+  start?: () => void;
+  update?: (event: MockPanEvent) => void;
+  end?: (event: MockPanEvent, success: boolean) => void;
+};
+
 jest.mock('react-native-gesture-handler', () => {
-  const pan = {
-    withTestId: () => pan,
-    enabled: () => pan,
-    activeOffsetX: () => pan,
-    activeOffsetY: () => pan,
-    failOffsetY: () => pan,
-    activateAfterLongPress: () => pan,
-    onStart: () => pan,
-    onUpdate: () => pan,
-    onEnd: () => pan,
+  const { View } = jest.requireActual('react-native');
+  const makePan = () => {
+    const pan = {
+      isEnabled: true,
+      start: undefined as MockPan['start'],
+      update: undefined as MockPan['update'],
+      end: undefined as MockPan['end'],
+      withTestId: () => pan,
+      enabled: (value: boolean) => {
+        pan.isEnabled = value;
+        return pan;
+      },
+      activeOffsetX: () => pan,
+      activeOffsetY: () => pan,
+      failOffsetY: () => pan,
+      activateAfterLongPress: () => pan,
+      onStart: (callback: MockPan['start']) => {
+        pan.start = callback;
+        return pan;
+      },
+      onUpdate: (callback: MockPan['update']) => {
+        pan.update = callback;
+        return pan;
+      },
+      onEnd: (callback: MockPan['end']) => {
+        pan.end = callback;
+        return pan;
+      },
+    };
+    return pan;
   };
   const Pass = ({ children }: { children: React.ReactNode }) => children;
   return {
-    Gesture: { Pan: () => pan, Tap: () => pan, Race: () => pan },
-    GestureDetector: Pass,
+    Gesture: { Pan: makePan, Tap: makePan, Race: makePan },
+    GestureDetector: ({
+      children,
+      gesture,
+    }: {
+      children: React.ReactNode;
+      gesture: MockPan;
+    }) =>
+      gesture.isEnabled && gesture.start && gesture.update && gesture.end ? (
+        <View testID="mock-active-pan" {...{ gesture }}>
+          {children}
+        </View>
+      ) : (
+        children
+      ),
     GestureHandlerRootView: Pass,
   };
 });
@@ -296,8 +348,19 @@ jest.mock('../../../hooks/useDraftingUnit', () => ({
 }));
 
 const mockUnuploadable = jest.fn(async () => false);
+const mockReadPassageAssignment = jest.fn();
 jest.mock('../../../db/queries', () => ({
   chapterHasUnuploadableSelectedTakes: () => mockUnuploadable(),
+  getChapterAssignmentById: () => mockReadPassageAssignment(),
+  getBibleTexts: async () => [
+    { chapterNumber: 14, verseNumber: 22, text: 'While they were eating' },
+  ],
+  getSelectedTakeCoverages: async () => [],
+  hasPendingStageAdvance: async () => false,
+}));
+
+jest.mock('../../../navigation/AuthSessionProvider', () => ({
+  useAuthSession: () => ({ userSwitchEpoch: 0 }),
 }));
 
 let mockStageSend: unknown = null;
@@ -317,9 +380,10 @@ jest.mock('../../../utils/myWorkDraftDownload', () => ({
   hasProjectTranslatorGrant: () => mockTranslatorGrant,
 }));
 
+const mockPress = jest.fn();
 jest.mock('../../../hooks/useHaptics', () => ({
   useHaptics: () => ({
-    press: jest.fn(),
+    press: mockPress,
     toggle: jest.fn(),
     dragStart: jest.fn(),
     dragEnd: jest.fn(),
@@ -385,8 +449,16 @@ jest.mock('../../../hooks/useResourcesInventory', () => ({
 }));
 
 const mockUsePassage = jest.fn();
+let mockUseRealPassage = false;
 jest.mock('../../../hooks/usePassage', () => ({
-  usePassage: (...args: unknown[]) => {
+  usePassage: (
+    ...args: Parameters<typeof import('../../../hooks/usePassage').usePassage>
+  ) => {
+    if (mockUseRealPassage) {
+      return jest
+        .requireActual('../../../hooks/usePassage')
+        .usePassage(...args);
+    }
     mockUsePassage(...args);
     return {
       passage: mockPassage,
@@ -523,6 +595,7 @@ describe('PassageScreen', () => {
     mockMissingAudio.clear();
     mockParams = { ...baseParams };
     mockPassage = ready;
+    mockUseRealPassage = false;
     mockDownloadState = 'idle';
     mockRefreshSync.mockClear();
     mockSource = { ...sourceDefaults };
@@ -545,6 +618,188 @@ describe('PassageScreen', () => {
   afterEach(() => {
     jest.useRealTimers();
     logger.reset();
+  });
+
+  async function dragPlayer(translationY: number, success = true) {
+    const pan = screen.getByTestId('mock-active-pan').props.gesture as MockPan;
+    const event = { translationY, velocityY: 0 };
+    await act(() => {
+      pan?.start?.();
+      pan?.update?.(event);
+      pan?.end?.(event, success);
+    });
+    await settle();
+  }
+
+  it('ticks once after opening the player by tapping Listen', async () => {
+    await renderSettled();
+    await fireEvent.press(screen.getByTestId('passage-listen'));
+    await settle();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks once when a drag already reaches open and not when the open player snaps back', async () => {
+    await renderSettled();
+    await dragPlayer(-1000);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+
+    // Without a measured container the gesture range is 1.
+    await dragPlayer(0.1);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+
+    await dragPlayer(1000, false);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks once when an unsaturated opening drag settles through the spring', async () => {
+    await renderSettled();
+    // At the default, unmeasured range of 1 this crosses the 0.35 snap threshold.
+    await dragPlayer(-0.6);
+    expect(screen.getByTestId('passage-player')).toBeTruthy();
+    expect(mockPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a cancelled dismiss drag reopen the player after Android Back', async () => {
+    const listen = jest
+      .spyOn(BackHandler, 'addEventListener')
+      .mockReturnValue({ remove: jest.fn() });
+    try {
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(mockPress).toHaveBeenCalledTimes(1);
+
+      const dismiss = screen.getByTestId('mock-active-pan').props
+        .gesture as MockPan;
+      const event = { translationY: 400, velocityY: 0 };
+      await act(() => {
+        dismiss.start?.();
+        dismiss.update?.(event);
+      });
+      const back = listen.mock.lastCall?.[1];
+      expect(back).toBeDefined();
+      await act(() => {
+        back?.({} as Parameters<NonNullable<typeof back>>[0]);
+      });
+      await act(() => {
+        dismiss.update?.(event);
+        dismiss.end?.(event, false);
+      });
+      await settle();
+
+      expect(screen.queryByTestId('passage-player')).toBeNull();
+      expect(mockPress).toHaveBeenCalledTimes(1);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  function deferFromUI(matches: (args: unknown[]) => boolean) {
+    const queued: (() => void)[] = [];
+    const worklets = jest.requireMock<typeof import('react-native-worklets')>(
+      'react-native-worklets',
+    );
+    const originalSchedule = worklets.scheduleOnRN;
+    const schedule = jest
+      .spyOn(worklets, 'scheduleOnRN')
+      .mockImplementation((callback, ...args) => {
+        if (typeof callback === 'function' && matches(args)) {
+          queued.push(() => callback(...args));
+          return;
+        }
+        originalSchedule(callback, ...args);
+      });
+    return { queued, restore: () => schedule.mockRestore() };
+  }
+
+  it.each([false, true])(
+    'ignores an end already queued from UI before Back (gesture success: %s)',
+    async success => {
+      const listen = jest
+        .spyOn(BackHandler, 'addEventListener')
+        .mockReturnValue({ remove: jest.fn() });
+      // A successful short drag would otherwise snap back open.
+      const openCompletions: number[] = [];
+      const { queued, restore } = deferFromUI(args => {
+        if (args.length === 1 && typeof args[0] === 'number') {
+          openCompletions.push(args[0]);
+        }
+        return (
+          args.length === 3 &&
+          typeof args[0] === 'number' &&
+          args[1] === (success ? true : null) &&
+          args[2] === 0
+        );
+      });
+      try {
+        await renderSettled();
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        expect(mockPress).toHaveBeenCalledTimes(1);
+        expect(openCompletions).toHaveLength(1);
+        const opened = openCompletions[0]!;
+
+        const dismiss = screen.getByTestId('mock-active-pan').props
+          .gesture as MockPan;
+        const event = { translationY: 0.1, velocityY: 0 };
+        await act(() => {
+          dismiss.start?.();
+          dismiss.update?.(event);
+          dismiss.end?.(event, success);
+        });
+        expect(queued).toHaveLength(1);
+
+        const back = listen.mock.lastCall?.[1];
+        expect(back).toBeDefined();
+        await act(() => {
+          back?.({} as Parameters<NonNullable<typeof back>>[0]);
+        });
+        await act(queued[0]!);
+        await settle();
+
+        expect(screen.queryByTestId('passage-player')).toBeNull();
+        expect(mockPress).toHaveBeenCalledTimes(1);
+
+        openCompletions.length = 0;
+        await fireEvent.press(screen.getByTestId('passage-listen'));
+        await settle();
+        // Only Back and the intentional reopen start another animation; a
+        // stale cancellation must not launch an invisible second close.
+        expect(openCompletions).toEqual([opened + 2]);
+        expect(mockPress).toHaveBeenCalledTimes(2);
+      } finally {
+        restore();
+        listen.mockRestore();
+      }
+    },
+  );
+
+  it('ignores a queued open completion after close and reopen', async () => {
+    await renderSettled();
+    // The tapped sheet queues its generation as its only completion argument.
+    const { queued: completions, restore } = deferFromUI(
+      args => args.length === 1 && typeof args[0] === 'number',
+    );
+    try {
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(completions).toHaveLength(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      await settle();
+      await fireEvent.press(screen.getByTestId('passage-listen'));
+      await settle();
+      expect(completions).toHaveLength(2);
+
+      await act(completions[0]!);
+      expect(mockPress).not.toHaveBeenCalled();
+      await act(completions[1]!);
+      expect(mockPress).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
   });
 
   it("opens the book page at this chapter from the title's sheet", async () => {
@@ -878,6 +1133,208 @@ describe('PassageScreen', () => {
     );
     expect(mockPlaySource).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  describe('an older take brought forward (#1081)', () => {
+    const flipMode = async () => {
+      await fireEvent.press(
+        screen.getByRole('switch', { name: 'Record mode' }),
+      );
+      await settle();
+    };
+    const pressPlay = async () => {
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-play'));
+      });
+    };
+    const frontCard = (n: number) =>
+      screen.queryByLabelText(`Passage take ${n} playback`);
+    const expectNothingPicked = () => {
+      expect(mockSelectTake).not.toHaveBeenCalled();
+      expect(mockSetCanonical).not.toHaveBeenCalled();
+    };
+
+    /** Take 2 is official; take 1 is tapped forward to preview. */
+    async function previewOlderTake() {
+      mockSession = {
+        ...mockSession,
+        takes: [
+          take(1),
+          {
+            ...take(2),
+            isSelected: true,
+            isCanonical: true,
+            syncStatus: 'uploaded',
+          },
+        ],
+      };
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+      expect(frontCard(2)).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('passage-fan-1'));
+      await settle();
+      expect(frontCard(1)).toBeTruthy();
+    }
+
+    it('stays in front through Source Audio and back, and plays only on Play', async () => {
+      await previewOlderTake();
+
+      await flipMode();
+      expect(screen.getByTestId('passage-key-listen')).toBeTruthy();
+      expect(screen.queryByTestId('passage-key-play')).toBeNull();
+      await flipMode();
+
+      expect(frontCard(1)).toBeTruthy();
+      expect(frontCard(2)).toBeNull();
+      expect(screen.getByLabelText('Take 2, official, selected')).toBeTruthy();
+      expect(mockPlayTake).not.toHaveBeenCalled();
+      expect(mockPlaySource).not.toHaveBeenCalled();
+      expectNothingPicked();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't1' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('goes back to the official take once the player closes', async () => {
+      await previewOlderTake();
+
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      await settle();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+
+      expect(frontCard(2)).toBeTruthy();
+      expect(mockPlayTake).not.toHaveBeenCalled();
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't2' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('gives way to the take in use on another verse, though it covers that one too', async () => {
+      mockDraftingUnit = 'verse';
+      const cover = { startVerse: 22, endVerse: 23 };
+      mockSession = {
+        ...mockSession,
+        takes: [
+          { ...take(1), ...cover },
+          { ...take(2), ...cover, isSelected: true },
+        ],
+      };
+      const coverCard = (n: number) =>
+        screen.queryByLabelText(`Passage take ${n} · v. 22–23 playback`);
+      const stepVerse = async (actionName: string, landsOn: number) => {
+        await act(async () => {
+          await fireEvent(
+            screen.getByTestId('passage-verse-position'),
+            'accessibilityAction',
+            { nativeEvent: { actionName } },
+          );
+        });
+        await settle();
+        expect(mockSessionArgs.mock.calls.at(-1)?.[0]).toMatchObject({
+          selectedVerse: landsOn,
+        });
+      };
+      await renderSettled();
+      await fireEvent.press(screen.getByTestId('passage-record'));
+      await settle();
+      expect(coverCard(2)).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('passage-fan-p1'));
+      await settle();
+      expect(coverCard(1)).toBeTruthy();
+
+      await stepVerse('increment', 23);
+
+      // Same open player and recorder, with take 1 still there to lead.
+      expect(screen.getByTestId('passage-player')).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('passage-fan-p1')).toBeTruthy();
+      expect(coverCard(2)).toBeTruthy();
+      expect(coverCard(1)).toBeNull();
+
+      await stepVerse('decrement', 22);
+      expect(coverCard(2)).toBeTruthy();
+      expect(coverCard(1)).toBeNull();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't2' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('gives way to a new take once it is recorded and saved', async () => {
+      await previewOlderTake();
+      mockStart.mockImplementationOnce(async () => {
+        mockSession = {
+          ...mockSession,
+          state: 'recording',
+          captureActive: true,
+        };
+      });
+      mockStop.mockImplementationOnce(async () => {
+        mockSession = { ...mockSession, state: 'saving', captureActive: false };
+      });
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-record'));
+      });
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      await screen.rerender(<PassageScreen />);
+      expect(screen.getByLabelText('Take 3, recording')).toBeTruthy();
+
+      await act(async () => {
+        await fireEvent.press(screen.getByTestId('passage-key-eject'));
+      });
+      expect(mockStop).toHaveBeenCalledTimes(1);
+      await screen.rerender(<PassageScreen />);
+      mockSession = {
+        ...mockSession,
+        state: 'recorded',
+        takes: [take(1), take(2), { ...take(3), isSelected: true }],
+      };
+      await screen.rerender(<PassageScreen />);
+      await settle();
+
+      // Same open player and recorder, with take 1 still there to lead.
+      expect(screen.getByTestId('passage-player')).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('passage-fan-1')).toBeTruthy();
+      expect(frontCard(3)).toBeTruthy();
+      expect(frontCard(1)).toBeNull();
+
+      await pressPlay();
+      expect(mockPlayTake).toHaveBeenCalledTimes(1);
+      expect(mockPlayTake).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 't3' }),
+        undefined,
+      );
+      expectNothingPicked();
+    });
+
+    it('still pauses a take playing when Source Audio takes over', async () => {
+      await previewOlderTake();
+      mockSession = { ...mockSession, state: 'playing', playingTakeId: 't1' };
+      await screen.rerender(<PassageScreen />);
+      expect(mockPauseTake).not.toHaveBeenCalled();
+
+      await flipMode();
+
+      expect(mockPauseTake).toHaveBeenCalled();
+      expectNothingPicked();
+    });
   });
 
   describe('when Passage loses its route with a take playing', () => {
@@ -1635,10 +2092,23 @@ describe('PassageScreen', () => {
 
     await fireEvent.press(screen.getByTestId('passage-sync'));
     expect(mockOpenSync).toHaveBeenCalledTimes(1);
+    // The passage hook owns the sync-completion reload, so the header does not.
     expect(mockUseHeaderSync.mock.calls.at(-1)?.[0]).toEqual({
-      onSyncComplete: expect.any(Function),
       guard: expect.any(Function),
     });
+  });
+
+  it('offers Retry and Go back when the passage could not be read', async () => {
+    mockPassage = { status: 'error' };
+
+    await render(<PassageScreen />);
+
+    expect(screen.getByText("This couldn't be loaded.")).toBeTruthy();
+    expect(screen.queryByTestId('passage-record')).toBeNull();
+    await fireEvent.press(screen.getByTestId('passage-error-retry'));
+    expect(mockReload).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('passage-error-back'));
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('records a take after the mic check, from the Record key', async () => {
@@ -2090,7 +2560,17 @@ describe('PassageScreen', () => {
   it('says why Record is off when a verse is at the take limit', async () => {
     mockSession = { ...mockSession, canRecordNewTake: false };
     await render(<PassageScreen />);
+
+    const layoutPosition = (testID: string) =>
+      StyleSheet.flatten(screen.getByTestId(testID, hidden).props.style)
+        .position;
+    expect(layoutPosition('passage-listen-layout')).not.toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).toBe('absolute');
+
     await fireEvent.press(screen.getByTestId('passage-record'));
+
+    expect(layoutPosition('passage-listen-layout')).toBe('absolute');
+    expect(layoutPosition('passage-take-layout')).not.toBe('absolute');
 
     expect(
       screen.getByTestId('passage-key-record').props.accessibilityState,
@@ -3580,6 +4060,87 @@ describe('PassageScreen', () => {
       expect(ejectState()).toMatchObject({ disabled: true });
     });
   });
+
+  it('keeps the recording controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'recording', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Pause recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it('keeps paused recovery controls and leave guard on a same-passage refresh', async () => {
+    mockSession = { ...mockSession, state: 'paused', captureActive: true };
+    await render(<PassageScreen />);
+    await fireEvent.press(screen.getByTestId('passage-record'));
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockPassage.status).toBe('ready');
+
+    // Same-key ready refresh (as after a background SQLite refetch) must keep
+    // the paused recovery chrome mounted — not drop to loading/error.
+    mockPassage = { ...ready, takes: [...ready.takes] };
+    expect(mockPassage.status).toBe('ready');
+    await screen.rerender(<PassageScreen />);
+    expect(screen.getByLabelText('Resume recording')).toBeTruthy();
+    expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+    expect(mockStop).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('passage-close'));
+    expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('passage-confirm-cancel'));
+    expect(mockDiscard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['recording', 'Pause recording'],
+    ['paused', 'Resume recording'],
+  ])(
+    'keeps %s controls mounted when the real Passage query fails to refresh',
+    async (state, control) => {
+      mockUseRealPassage = true;
+      mockDraftingUnit = 'verse';
+      mockSession = { ...mockSession, state, captureActive: true };
+      mockReadPassageAssignment.mockResolvedValue({
+        ...ready.assignment,
+        bookId: 41,
+        bookName: 'Mark',
+        totalVerses: 1,
+      });
+      const client = createTestQueryClient();
+      await render(
+        <QueryClientTestWrapper client={client}>
+          <PassageScreen />
+        </QueryClientTestWrapper>,
+      );
+      await fireEvent.press(await screen.findByTestId('passage-record'));
+      expect(screen.getByLabelText(control)).toBeTruthy();
+
+      mockReadPassageAssignment.mockRejectedValueOnce(
+        new Error('SQLite read failed'),
+      );
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: queryKeys.passage.root });
+      });
+      expect(mockReadPassageAssignment).toHaveBeenCalledTimes(2);
+      expect(
+        client
+          .getQueriesData({ queryKey: queryKeys.passage.root })
+          .map(([key]) => client.getQueryState(key)?.status),
+      ).toEqual(['error']);
+      expect(screen.getByLabelText(control)).toBeTruthy();
+      expect(mockRecorderMount).toHaveBeenCalledTimes(1);
+      await fireEvent.press(screen.getByTestId('passage-close'));
+      expect(screen.getByTestId('passage-confirm')).toBeTruthy();
+    },
+  );
 
   it('asks before closing the player on a take in progress', async () => {
     mockSession = { ...mockSession, state: 'recording', captureActive: true };

@@ -172,6 +172,7 @@ describe('useRecorder take envelopes', () => {
           passage: props.passage,
           userId: 7,
           unit: 'pericope',
+          expanded: true,
           showing: true,
           focused: true,
           downloading: false,

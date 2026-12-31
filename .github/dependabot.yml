@@ -10,27 +10,41 @@ updates:
       time: '09:00'
     open-pull-requests-limit: 5
     ignore:
-      # Hold React Native to the 0.88.x line — upgrade in a dedicated ticket
-      - dependency-name: 'react-native'
-        versions:
-          - '>=0.89.0'
-      - dependency-name: 'react-native-*'
-        versions:
-          - '>=0.89.0'
-      - dependency-name: '@react-native/*'
-        versions:
-          - '>=0.89.0'
-      # Intentional holds until dedicated upgrade tickets exist (#435).
-      # Without these, closed majors/pin-drift PRs refill open-pull-requests-limit: 5.
-      # React must stay Expo SDK 58 / RN 0.88 pin (package.json) — ignore ALL updates
-      # (patch drift like 19.3.0→19.3.x still opens when only major/minor are ignored).
+      # Expo/RN-coupled packages are owned by expo-sdk-align.yml
+      # (`expo install --fix`), not Dependabot (#424). Ignore ALL updates.
+      # dependabot-config.test.cjs checks this list against Expo's
+      # bundledNativeModules.json, so a new native module must be added here.
+      - dependency-name: 'expo'
+      - dependency-name: 'expo-*'
+      - dependency-name: '@expo/*'
+      - dependency-name: 'babel-preset-expo'
+      - dependency-name: 'jest-expo'
       - dependency-name: 'react'
       - dependency-name: 'react-dom'
       - dependency-name: 'react-test-renderer'
-      # Jest 31 / RTL 15 — semver-major only (migration ticket)
+      - dependency-name: 'react-native'
+      - dependency-name: '@react-native/*'
+      - dependency-name: '@react-native-community/netinfo'
+      - dependency-name: 'react-native-bootsplash'
+      - dependency-name: 'react-native-gesture-handler'
+      - dependency-name: 'react-native-reanimated'
+      - dependency-name: 'react-native-safe-area-context'
+      - dependency-name: 'react-native-screens'
+      - dependency-name: 'react-native-svg'
+      - dependency-name: 'react-native-worklets'
+      # No react-native-* wildcard: those packages have their own version lines,
+      # and it would orphan react-native-svg-transformer, which Dependabot owns.
+      # Expo SDK 58 also manages these through the remote `relatedPackages` map,
+      # so online `expo install --fix` moves them. They are not in
+      # bundledNativeModules.json, so dependabot-config.test.cjs lists them by
+      # name. @babel/core stays with Dependabot: its caret range allows 7.x bumps.
       - dependency-name: 'jest'
-        update-types:
-          - 'version-update:semver-major'
+      - dependency-name: 'typescript'
+      - dependency-name: '@types/jest'
+      - dependency-name: '@types/react'
+      # Intentional holds until dedicated upgrade tickets exist (#435).
+      # Without these, closed major PRs refill open-pull-requests-limit: 5.
+      # Jest 31 companions / RTL 15 — semver-major only (migration ticket)
       - dependency-name: 'jest-*'
         update-types:
           - 'version-update:semver-major'
@@ -74,30 +88,16 @@ updates:
       - 'automated'
     versioning-strategy: increase
     groups:
-      react-native:
-        patterns:
-          - 'react-native'
-          - 'react-native-*'
-          - '@react-native/*'
-          - '@react-native-community/*'
-      react:
-        patterns:
-          - 'react'
-          - 'react-*'
-          - '@types/react'
-          - '@types/react-test-renderer'
       navigation:
         patterns:
           - '@react-navigation/*'
       testing:
         patterns:
-          - 'jest'
           - 'jest-*'
           - '@jest/*'
           - '@testing-library/*'
       dev-tools:
         patterns:
-          - 'typescript'
           - 'eslint'
           - 'eslint-*'
           - '@typescript-eslint/*'
@@ -106,12 +106,6 @@ updates:
       tanstack:
         patterns:
           - '@tanstack/*'
-      expo:
-        patterns:
-          - 'expo'
-          - 'expo-*'
-          - 'babel-preset-expo'
-          - 'jest-expo'
 
   # GitHub Actions
   - package-ecosystem: 'github-actions'

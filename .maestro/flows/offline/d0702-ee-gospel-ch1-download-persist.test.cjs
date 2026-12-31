@@ -92,8 +92,8 @@ describe('D-0702-01 durable wrapper static contract', () => {
     assert.ok(n.length >= 1);
     const oText = fs.readFileSync(ordered, 'utf8');
     const nText = fs.readFileSync(nested, 'utf8');
-    assert.ok(oText.includes('appId: com.eten.fluent'));
-    assert.ok(nText.includes('appId: com.eten.fluent'));
+    assert.ok(oText.includes('appId: org.etentechfoundation.fluent'));
+    assert.ok(nText.includes('appId: org.etentechfoundation.fluent'));
   });
 
   it('tags are read-only existing-session (not mutating)', () => {

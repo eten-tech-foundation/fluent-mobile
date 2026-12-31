@@ -43,6 +43,50 @@ EAS Workflow (create-production-builds.yml)
 3. **Google Play credentials** — Configure in EAS project credentials (or `eas.json` submit profile). Required for `submit: true`.
 4. **`EXPO_TOKEN`** (optional for local `eas` CLI) — Create at [expo.dev/settings/access-tokens](https://expo.dev/settings/access-tokens).
 
+## Android package identity
+
+| Setting | Value | Source |
+|---------|-------|--------|
+| Application ID | `org.etentechfoundation.fluent` | `android.package` in `app.config.ts` |
+| Launcher label | `Fluent` | `name` in `app.config.ts` |
+| Deep-link scheme | `fluent` | `scheme` in `app.config.ts` |
+| EAS project / slug | `b0919574-f268-4768-b3bd-7cfa5172bbab` / `fluent-mobile` | `app.config.ts` |
+| Play Console title | `Fluent.Bible` (desired) | Manual release setting, not in this repo |
+
+Builds before [#1065](https://github.com/eten-tech-foundation/fluent-mobile/issues/1065) used `com.eten.fluent`. Android treats the new ID as a **different app**:
+
+- **No in-place upgrade.** The new build installs next to the old one. Both show the label `Fluent`.
+- **Fresh local state.** The new app starts signed out with an empty database, no downloads, no recordings and default settings and permissions. Nothing is migrated.
+- **Unsynced work stays in the old app.** Sync there and confirm uploads finished before uninstalling it. Uninstalling deletes its local recordings.
+- **Both apps can stay installed.** You do not need to uninstall the old one. Both register `fluent://`, so Android may ask which app opens a link. Target the new one with `adb shell am start -a android.intent.action.VIEW -d <url> org.etentechfoundation.fluent`, or use a device without the old app.
+- **Stale local `android/`.** Run `npm run prebuild` before `npm run android`; an older generated folder still builds the old ID.
+
+Old IDs under `docs/assessments/` and in the C-0051 fixture manifest and baselines are historical evidence. Leave them unchanged.
+
+### Before the first noninteractive build: signing keystore
+
+EAS stores Android signing keystores per application ID, so the one for `com.eten.fluent` does not carry over by itself. With installed EAS CLI v28.5.0, a `--non-interactive` build can generate a new random keystore when none exists, depending on account/token authorization, rather than using an intentionally provisioned signing identity.
+
+Before merging #1065, and before the first managed `development`, `preview` or `nightly` build, an EAS maintainer must verify or provision the intended signing identity and CI access:
+
+1. Run `npx eas-cli credentials --platform android` from a checkout with the new ID and select a build profile.
+2. Confirm the application ID shown is `org.etentechfoundation.fluent`.
+3. Confirm it has the intended keystore, or provision one. Check that `development`, `preview`, `nightly` and `production` all resolve to the intended keystore and that CI (`EXPO_TOKEN`) can access it.
+4. Keep that keystore. Changing it later stops new internal APKs from installing over existing ones.
+
+This does not depend on the Play Console app, its title or the first manual upload below. The `e2e-test` profile sets `withoutCredentials`, so a passing `e2e-test` build does not prove the keystore exists.
+
+### Manual steps before the first production release
+
+A release owner does these by hand. No workflow in this repo does them:
+
+1. Create a Play Console app for `org.etentechfoundation.fluent`. An existing listing cannot change its package name.
+2. Set the store listing title to **`Fluent.Bible`**. This does not change the launcher label.
+3. Confirm the `production` profile uses the [keystore set up above](#before-the-first-noninteractive-build-signing-keystore), and set up Play submit credentials for the new application ID.
+4. Upload the first AAB in Play Console. Automated submit works only after that.
+
+Do not push a `v*` tag until these are done: it triggers a production build and submit.
+
 ## Release a version
 
 ```bash

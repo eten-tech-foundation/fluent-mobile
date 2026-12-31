@@ -1,5 +1,5 @@
 # Taken-chapter Record warning (#269 / #574). Uses OTHER fixture chapter.
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 tags:
   - ownership
 ---

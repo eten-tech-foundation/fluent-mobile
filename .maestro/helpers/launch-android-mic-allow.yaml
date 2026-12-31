@@ -1,5 +1,5 @@
 # Cold-start with mic + notifications allowed (record flows).
-appId: com.eten.fluent
+appId: org.etentechfoundation.fluent
 ---
 - launchApp:
     clearState: true
