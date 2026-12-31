@@ -137,10 +137,10 @@ export function useStageSend({
       detail: capturing
         ? STAGE_SEND_CAPTURING
         : current.hasConflict
-        ? RECORD_AUDIO_CONFLICT_WARNING
-        : current.hasUnuploadableTakes
-        ? RECORD_STAGE_ADVANCE_UNUPLOADABLE_WARNING
-        : chapterName,
+          ? RECORD_AUDIO_CONFLICT_WARNING
+          : current.hasUnuploadableTakes
+            ? RECORD_STAGE_ADVANCE_UNUPLOADABLE_WARNING
+            : chapterName,
     };
   }
   const sendTo =
@@ -226,8 +226,8 @@ export function useStageSend({
             error instanceof StageSendBlockedError
               ? stageSendBlocked(to.destinationLabel)
               : to.nextStatus === 'complete'
-              ? STAGE_SEND_COMPLETE_FAILED
-              : STAGE_SEND_FAILED,
+                ? STAGE_SEND_COMPLETE_FAILED
+                : STAGE_SEND_FAILED,
         });
       })
       .finally(() => {
@@ -256,10 +256,10 @@ export function useStageSend({
           shown.phase === 'sending'
             ? STAGE_SEND_SENDING
             : shown.phase === 'failed'
-            ? STAGE_SEND_RETRY
-            : shown.phase === 'kept'
-            ? STAGE_SEND_OK
-            : STAGE_SEND_CONFIRM,
+              ? STAGE_SEND_RETRY
+              : shown.phase === 'kept'
+                ? STAGE_SEND_OK
+                : STAGE_SEND_CONFIRM,
         cancelLabel: STAGE_SEND_CANCEL,
         onConfirm: confirm,
         onCancel: cancel,

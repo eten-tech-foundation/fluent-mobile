@@ -169,8 +169,8 @@ export function HeldRecordingsSection({
     removedProjects.length === 0
       ? null
       : removedProjects.length === 1
-      ? `You were removed from ${removedProjects[0]!.projectName}.`
-      : `You were removed from ${removedProjects.length} projects.`;
+        ? `You were removed from ${removedProjects[0]!.projectName}.`
+        : `You were removed from ${removedProjects.length} projects.`;
   const notSent = `${recordingCount} ${
     recordingCount === 1 ? 'recording was' : 'recordings were'
   } not sent.`;
@@ -180,30 +180,30 @@ export function HeldRecordingsSection({
     unassignedCount === 0
       ? null
       : recordingCount === 1
-      ? 'Its chapter is not assigned to you.'
-      : unassignedCount === 1
-      ? '1 is in a chapter not assigned to you.'
-      : `${unassignedCount} are in chapters not assigned to you.`;
+        ? 'Its chapter is not assigned to you.'
+        : unassignedCount === 1
+          ? '1 is in a chapter not assigned to you.'
+          : `${unassignedCount} are in chapters not assigned to you.`;
   // Member and drafter as far as this device knows, but Fluent still denied
   // the upload; it is retried once the chapter's assignment changes.
   const denied =
     deniedCount === 0
       ? null
       : recordingCount === 1
-      ? 'Fluent did not accept it for its chapter.'
-      : deniedCount === 1
-      ? 'Fluent did not accept 1 for its chapter.'
-      : `Fluent did not accept ${deniedCount} for their chapters.`;
+        ? 'Fluent did not accept it for its chapter.'
+        : deniedCount === 1
+          ? 'Fluent did not accept 1 for its chapter.'
+          : `Fluent did not accept ${deniedCount} for their chapters.`;
   // A claim sent from this device has not landed yet, or nothing stands in the
   // way: these leave the list on their own.
   const waiting =
     waitingCount === 0
       ? null
       : recordingCount === 1
-      ? 'It will upload on the next sync.'
-      : waitingCount === 1
-      ? '1 will upload on the next sync.'
-      : `${waitingCount} will upload on the next sync.`;
+        ? 'It will upload on the next sync.'
+        : waitingCount === 1
+          ? '1 will upload on the next sync.'
+          : `${waitingCount} will upload on the next sync.`;
   const message = [removedFrom, notSent, unassigned, denied, waiting]
     .filter(Boolean)
     .join(' ');
@@ -258,7 +258,7 @@ export function HeldRecordingsSection({
                 const durationMs =
                   isCurrent && playback.durationMs > 0
                     ? playback.durationMs
-                    : recording.durationMs ?? 0;
+                    : (recording.durationMs ?? 0);
                 const positionMs = isCurrent ? playback.positionMs : 0;
                 const label = formatHeldRecordingLabel(recording);
                 const timeLabel =

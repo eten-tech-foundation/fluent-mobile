@@ -93,7 +93,7 @@ Renovate/Dependabot do not understand Expo’s SDK pin matrix — this repo uses
 
 | Category | Action | Example |
 |----------|--------|---------|
-| **RN line upgrade / ignored majors** | Close; open/link dedicated ticket **or** rely on `dependabot.yml` ignores | `react-native` `>=0.89`, React pin drift, Jest 31, Babel 8, ESLint 10, lucide v1 |
+| **RN line upgrade / ignored majors** | Close; open/link dedicated ticket **or** rely on `dependabot.yml` ignores | `react-native` `>=0.89`, React pin drift, Jest 31, TypeScript 7, Babel 8, ESLint 10, lucide v1 |
 | **Safe updates** | CI-first merge when required checks green | Lockfile-only / non-native patch bumps; GitHub Actions SHA bumps (Action pins green) |
 | **Risky updates** | Local doctor + full gate + Android smoke | `react`, navigation libs, `@op-engineering/op-sqlite`, Expo ecosystem, UI/native modules |
 

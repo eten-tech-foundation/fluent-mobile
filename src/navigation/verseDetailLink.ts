@@ -36,9 +36,7 @@ export type VerseDetailChapter = {
 };
 
 export type VerseDetailClass =
-  | VerseDetailRecovery
-  | VerseDetailChapter
-  | { kind: 'invalid' };
+  VerseDetailRecovery | VerseDetailChapter | { kind: 'invalid' };
 
 export type VerseDetailRecoveryResult =
   | {

@@ -27,7 +27,7 @@ Source audio (architecture, not a device pass): the passage player calls [`useSo
 | Env | `EXPO_PUBLIC_API_BASE_URL` in `.env` (Expo public env) |
 | EAS | Project `b0919574-f268-4768-b3bd-7cfa5172bbab`, profiles in `eas.json` |
 | Lint | ESLint 9 flat config |
-| Format | Prettier 2.8 |
+| Format | Prettier 3.10 |
 | Test | Jest 29 + `jest-expo` + `@testing-library/react-native` |
 | CI | GitHub Actions: lint, test, typecheck, lockfile expo-doctor, `expo install --check`; native compile via EAS preview/release. Two clocks: [docs/ci.md](ci.md#two-clocks--pr-ci-vs-scheduled-expo-health) |
 
