@@ -23,3 +23,5 @@ Use it when the user asks to handle/process Dependabot PRs, update dependencies 
 5. **Risky** / native / Expo: local `npm ci` + `doctor` + full gates from [commands.mdc](./commands.mdc) (incl. `architecture-guard`) + Android smoke.
 6. **Do not merge** RN line upgrades / ignored majors without a dedicated ticket (or confirmed ignore).
 7. Resolution-log catch-up lands via a **ticketed chore PR**, never a commit on `main`.
+8. **Expo/RN alignment** belongs to `expo-sdk-align.yml`, or local `/dep-bump` on a dedicated ticket while its bot secrets are not configured. Dependabot ignores those packages; never `--fix` on a Dependabot branch.
+9. **Auto-merge** (`dependabot-auto-merge.yml`) covers only the safe tiers in the guide and never approves. Approving a PR can merge it, so approve one at a time with all checks green.

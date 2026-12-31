@@ -60,6 +60,7 @@ reference/device fidelity remains unverified and is tracked separately in #738.
 | [guides/recordings-sync-contract.md](./guides/recordings-sync-contract.md) | current | Recordings / sync contract |
 | [guides/pericope-set-bundling.md](./guides/pericope-set-bundling.md) | current | Pericope bundling |
 | [guides/ui-version-theming.md](./guides/ui-version-theming.md) | current | One theme: Hardware, Canvas, Accent |
+| [guides/waveform-device-measurements.md](./guides/waveform-device-measurements.md) | operational | #1004 waveform bounds device measurements |
 | [documentation-hygiene.md](./documentation-hygiene.md) | current | Full inventory + ownership |
 | [features/next-ui-redesign/README.md](./features/next-ui-redesign/README.md) | current | Next UI routes, recovery, shared services |
 | [features/next-ui-redesign/retirement-checklist.md](./features/next-ui-redesign/retirement-checklist.md) | current | Route and workflow map after #916–#920 |
