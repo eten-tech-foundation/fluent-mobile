@@ -20,7 +20,7 @@ Plain-language guide for QA and reviewers. **No developer tools** — just an An
 
 **Do not use Expo Go** from the Play Store — it will not work.
 
-Nightlies are a **standalone internal APK** for `main` (no over-the-air update). Nightly and PR preview builds currently share one app ID, so a phone holds only one of them at a time. To switch, install the other build over it; do not uninstall first. The exception is an old install from before the app ID change: see [Two Fluent icons on your phone?](#two-fluent-icons-on-your-phone).
+Nightlies are a **standalone internal APK** for `main` (no over-the-air update). Nightly and PR preview builds currently share one app ID, so a phone holds only one of them at a time. To switch, install the other build over it; do not uninstall first. An old install from before the app ID change is a separate app and can stay installed alongside the new one — see [Two Fluent icons on your phone?](#two-fluent-icons-on-your-phone).
 
 ---
 
@@ -44,8 +44,8 @@ Scheduled nightlies aim for ~**15:17 America/Los_Angeles** (3:17pm Pacific / ~4:
 
 Fluent has a new Android app ID (`org.etentechfoundation.fluent`, previously `com.eten.fluent`). Your phone treats it as a new app, so the first new nightly installs **next to** the old one and both are called **Fluent**.
 
-1. In the **old** Fluent, sync and check that your recordings have uploaded. They do not move to the new app.
-2. You can keep both apps. To tell them apart, open each one: the new app starts at the sign-in screen with none of your data. If you choose to uninstall the old one, that deletes anything it had not uploaded.
+1. **Keep the old Fluent app** when moving to the new one. Recordings in the old app do not move to the new app.
+2. You can keep both apps installed. To tell them apart, open each one: the new app starts at the sign-in screen with none of your data. If you later choose to uninstall the old app, first follow the full checklist for every account in [Going back to an older build](#going-back-to-an-older-build) — uninstalling deletes any recordings still stored in it.
 3. Open the new Fluent and sign in. It starts empty, so download offline content again and allow the microphone when asked.
 4. If a Fluent link asks which app to use, pick the new one.
 
