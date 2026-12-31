@@ -1,3 +1,7 @@
+import { logger } from '../utils/logger';
+
+const log = logger.create('SyncEvents');
+
 type SyncListener = () => void;
 type SyncStartListener = (isFull: boolean) => void;
 type AuthReauthRequiredListener = (userId: string) => void;
@@ -82,8 +86,20 @@ export function onHeldRecordingsChanged(fn: SyncListener): () => void {
   };
 }
 
+/**
+ * Each listener runs on its own: one that throws must not skip the others or
+ * reach the caller, which has already committed the hold or release.
+ */
 export function emitHeldRecordingsChanged(): void {
-  [...heldChangedListeners].forEach(fn => fn());
+  [...heldChangedListeners].forEach(fn => {
+    try {
+      fn();
+    } catch (error) {
+      log.error('Held recordings listener failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
 }
 
 /** Recording-upload session events (distinct from metadata sync). */
@@ -120,7 +136,12 @@ export type UploadSessionEvent =
   | { type: 'cancelled' }
   | { type: 'complete' }
   | { type: 'waiting_wifi' }
-  | { type: 'idle' };
+  /**
+   * The session ended without `complete`: nothing was queued, or work remains.
+   * `contentChanged` is set when some work still landed (another account's
+   * work may be what remains), so lists must re-read (#854).
+   */
+  | { type: 'idle'; contentChanged?: true };
 
 type UploadSessionListener = (event: UploadSessionEvent) => void;
 

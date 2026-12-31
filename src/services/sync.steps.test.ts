@@ -1614,6 +1614,35 @@ describe('sync step orchestration', () => {
       });
     });
 
+    it('reports a claim saved by an attempt the final counts leave out (#854)', async () => {
+      jest.useFakeTimers();
+      syncPendingChapterClaimsMock
+        .mockImplementationOnce(async (_userId, _token, onProgress) => {
+          onProgress?.('applied');
+          return { synced: 0, conflicts: 1, failed: 1 };
+        })
+        .mockResolvedValue({ synced: 0, conflicts: 0, failed: 1 });
+      const onProgress = jest.fn();
+
+      try {
+        const pending = syncPendingChapterClaimsForUser(
+          9,
+          'token-9',
+          onProgress,
+        );
+        await jest.advanceTimersByTimeAsync(1500);
+        await expect(pending).resolves.toEqual({
+          synced: 0,
+          conflicts: 0,
+          failed: 1,
+        });
+        expect(syncPendingChapterClaimsMock).toHaveBeenCalledTimes(3);
+        expect(onProgress.mock.calls).toEqual([['applied']]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('does not persist transport failures when pending claim sync fails', async () => {
       jest.useFakeTimers();
       syncPendingChapterClaimsMock.mockRejectedValue(new Error('network'));
@@ -3508,6 +3537,7 @@ describe('syncAllUsers displayMode device-local (#777)', () => {
       synced: 0,
       dropped: 0,
       failed: 0,
+      blocked: 0,
     });
   });
 

@@ -1,7 +1,14 @@
 import type { PendingUploadChapter } from '../db/queries';
 import { logger } from '../utils/logger';
-import { isChapterUploadDeferredError } from '../utils/chapterDeferredError';
-import { isUploadNetworkInterruptedError } from '../utils/networkError';
+import {
+  isChapterUploadDeferredError,
+  otherRetryOwnersOf,
+  UploadWorkFailedError,
+} from '../utils/chapterDeferredError';
+import {
+  isUploadNetworkInterruptedError,
+  UploadNetworkInterruptedError,
+} from '../utils/networkError';
 import { transportAllowsTransfer } from '../utils/transportPolicy';
 import type { UploadSessionEvent, UploadTakeProgress } from './syncEvents';
 import { isAuthError } from './authError';
@@ -13,9 +20,16 @@ export const PAUSE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /**
  * Failed-session retries use #150's existing silent-retry default: three
  * attempts, delay `attempt * 500` ms (same as recording upload and metadata
- * sync). Longer escalation stays out of scope.
+ * sync). Longer escalation stays out of scope. Each `RetryOwner` has its own
+ * three attempts (#854).
  */
 export const SESSION_RETRY_MAX_ATTEMPTS = 3;
+
+/**
+ * Whose retry budget a failure uses: another account's id, or `active` for the
+ * signed-in account and for failures that belong to no single account.
+ */
+export type RetryOwner = 'active' | number;
 
 export function sessionRetryDelayMs(attempt: number): number {
   return attempt * 500;
@@ -55,9 +69,61 @@ export type ChapterUploadWorker = {
    * without `complete` so the bounded retry re-drains. Other owners' stuck
    * rows are logged and stay queued without blocking this user's session.
    * Throws on abort, network interruption and auth failure like `uploadChapter`.
+   * `deferred`: rows left queued because their account must sign in again;
+   * the session does not report `complete` while any remain (#854).
+   * `deferredForActiveUser`: the subset owned by the active account. Only
+   * these use the retry budget.
    */
-  drainPendingDeletions?: (signal: AbortSignal) => Promise<{ failed: number }>;
+  drainPendingDeletions?: (signal: AbortSignal) => Promise<{
+    failed: number;
+    deferred?: number;
+    deferredForActiveUser?: number;
+    /** Other accounts whose failed delete a retry may land. */
+    retryOtherOwners?: readonly number[];
+  }>;
 };
+
+/**
+ * What one stage-advance push did, for the session's next round (#854).
+ *
+ * `retryOwners` and `waitsForAccountToAct` together explain every advance the
+ * push left behind. Work held behind an advance therefore never needs a retry
+ * of its own: the account at the front of the queue is retried or has to act.
+ * Held work with neither set is unexplained and retried by the session.
+ */
+export type StagePushOutcome = {
+  /** At least one queued stage advance landed (or resolved) on the server. */
+  progressed: boolean;
+  /** Rows left pending behind another account's earlier stage change. */
+  blocked: number;
+  /** Accounts whose advance failed, or was not tried, and may go on a retry. */
+  retryOwners?: readonly RetryOwner[];
+  /**
+   * An advance is left that no retry can send: its account must sign in, or
+   * its own earlier takes (refused, held, or retried in their own right) must
+   * go first.
+   */
+  waitsForAccountToAct?: true;
+  /**
+   * The link dropped during the push. The session pauses for connectivity, and
+   * whatever landed first (`progressed`) is still reported later.
+   */
+  interrupted?: true;
+};
+
+/**
+ * Rounds of takes → stage advances in one session. Each extra round runs only
+ * after a stage advance landed, which releases takes recorded after it by
+ * another account (#854); the cap is a guard, not an expected limit.
+ */
+export const MAX_SESSION_ROUNDS = 10;
+
+export class StageAdvancesBlockedError extends Error {
+  constructor(blocked: number) {
+    super(`Stage-advance drain left ${blocked} row(s) waiting on this device`);
+    this.name = 'StageAdvancesBlockedError';
+  }
+}
 
 export type UploadOrchestratorDeps = {
   subscribeToConnectivity: (
@@ -102,15 +168,27 @@ export type UploadOrchestratorDeps = {
   /**
    * Push offline chapter claims before uploading takes (#611).
    * Soft-fail / auth behavior is owned by the injected implementation.
+   * `signal` aborts with the session: no further account's claims start
+   * after a cancel or pause (#854). `onLanded` is called as each claim outcome
+   * is saved, so it counts even if the push then fails or is aborted.
    */
-  pushPendingClaimsBeforeUpload?: () => Promise<void>;
+  pushPendingClaimsBeforeUpload?: (
+    signal?: AbortSignal,
+    onLanded?: () => void,
+  ) => Promise<void>;
   /**
    * Push queued stage advances after takes finish (#257). Peer Check PATCH
    * before verse-audio upload 404s ("Verse audio recording not found").
-   * A rejection (including a drain that left rows pending) fails the session:
-   * no `complete`, and the bounded retry re-drains the stage-only remainder.
+   * A rejection fails the session: no `complete`, and the bounded retry
+   * re-drains the stage-only remainder. Rows that failed are reported in the
+   * outcome instead, next to what landed. The outcome also lets the session
+   * upload takes another account's stage advance was holding back (#854);
+   * `void` means nothing to report. `onLanded` is called when a row lands, so
+   * it counts even if the push then rejects.
    */
-  pushPendingStageAdvancesAfterUpload?: () => Promise<void>;
+  pushPendingStageAdvancesAfterUpload?: (
+    onLanded?: () => void,
+  ) => Promise<StagePushOutcome | void>;
   /**
    * True when the active user has a pending stage-advance row. Reconnect with
    * no takes still drains those rows (#257 Sync on Reconnect).
@@ -223,7 +301,14 @@ export function createUploadOrchestrator(
   const schedule = deps.schedule ?? defaultSchedule;
   let pauseTimerCancel: (() => void) | null = null;
   let retryTimerCancel: (() => void) | null = null;
-  let sessionFailures = 0;
+  /** Failed sessions in a row, per account whose work failed (#854). */
+  const retryFailures = new Map<RetryOwner, number>();
+  /**
+   * Work landed that no `complete` or `idle` event has told Home about yet.
+   * Outlives a session cut off by a network drop, pause or cancel: the next
+   * session that ends reports it (#854).
+   */
+  let landedUnreported = false;
   /** True from the moment a session begins until it fully unwinds. */
   let sessionOpen = false;
   /** Take saved (or similar) while a session was in flight. */
@@ -243,6 +328,16 @@ export function createUploadOrchestrator(
   const clearRetryTimer = (): void => {
     retryTimerCancel?.();
     retryTimerCancel = null;
+  };
+
+  /** Terminal event for a session that did not `complete`. */
+  const emitIdle = (): void => {
+    deps.emit(
+      landedUnreported
+        ? { type: 'idle', contentChanged: true }
+        : { type: 'idle' },
+    );
+    landedUnreported = false;
   };
 
   const snapshot = (): UploadOrchestratorSnapshot => ({
@@ -344,19 +439,40 @@ export function createUploadOrchestrator(
     }, delay);
   }
 
-  function scheduleSessionRetry(): boolean {
+  /** Count one more failed session for each account whose work failed. */
+  function chargeRetryBudgets(owners: Iterable<RetryOwner>): void {
+    for (const owner of owners) {
+      retryFailures.set(owner, (retryFailures.get(owner) ?? 0) + 1);
+    }
+  }
+
+  /**
+   * A session that gave every account its turn restores the budget of each
+   * one with nothing left to retry.
+   */
+  function restoreRetryBudgetsExcept(failed: ReadonlySet<RetryOwner>): void {
+    for (const owner of [...retryFailures.keys()]) {
+      if (!failed.has(owner)) retryFailures.delete(owner);
+    }
+  }
+
+  /**
+   * One timer serves every account that failed: it follows the soonest due
+   * among those with attempts left, so an account that spent its budget
+   * neither blocks nor extends another's (#854).
+   */
+  function scheduleSessionRetry(owners: readonly RetryOwner[]): boolean {
     clearRetryTimer();
-    if (sessionFailures >= SESSION_RETRY_MAX_ATTEMPTS) {
-      log.info('Upload session retry budget exhausted', {
-        attempts: sessionFailures,
-      });
+    const attempts = owners
+      .map(owner => retryFailures.get(owner) ?? 0)
+      .filter(count => count < SESSION_RETRY_MAX_ATTEMPTS);
+    if (attempts.length === 0) {
+      log.info('Upload session retry budget exhausted', { owners });
       return false;
     }
-    const delayMs = sessionRetryDelayMs(sessionFailures);
-    log.info('Scheduling upload session retry', {
-      attempt: sessionFailures,
-      delayMs,
-    });
+    const attempt = Math.min(...attempts);
+    const delayMs = sessionRetryDelayMs(attempt);
+    log.info('Scheduling upload session retry', { owners, attempt, delayMs });
     retryTimerCancel = schedule(() => {
       retryTimerCancel = null;
       evaluateAuto();
@@ -403,9 +519,20 @@ export function createUploadOrchestrator(
     sessionOpen = true;
     // Object so the async work closure can publish the outcome. A bare `let`
     // is narrowed to its initializer at `finally`, which hides the assignment.
-    const sessionResult: { followUp: 'none' | 'retry' } = { followUp: 'none' };
+    // `retryOwners`: accounts whose work failed; empty asks for no retry.
+    const sessionResult: { retryOwners: RetryOwner[] } = { retryOwners: [] };
+    const markLanded = (): void => {
+      if (version === lifecycleVersion) landedUnreported = true;
+    };
     let heldRecordingsChecked = false;
     let membershipChecked = false;
+    /**
+     * The membership refresh or held reconcile failed this session. Only the
+     * take uploads that need it are deferred; claims, deletes and stage
+     * advances still run, and the session fails at the end so the bounded
+     * retry checks membership again (#855).
+     */
+    let membershipError: unknown = null;
     const shouldAbortPreflight = (): boolean =>
       !started ||
       version !== lifecycleVersion ||
@@ -453,15 +580,15 @@ export function createUploadOrchestrator(
           } catch (error) {
             if (shouldAbortPreflight()) return true;
             if (checkMembershipTransportGate()) return true;
-            log.warn('Project membership refresh failed; deferring uploads', {
+            log.warn('Project membership refresh failed; deferring takes', {
               error,
             });
-            // Same contract as a failed reconcile: count the attempt and ask
-            // the `finally` for a retry. Nothing is uploaded against a cache
-            // we could not verify.
-            sessionFailures += 1;
-            sessionResult.followUp = 'retry';
-            return true;
+            // Nothing is uploaded against a cache we could not verify, and
+            // there is nothing fresh to reconcile against. Takes wait; claims,
+            // deletes and stage advances still run.
+            membershipError = error;
+            heldRecordingsChecked = true;
+            return false;
           }
           if (shouldAbortPreflight()) return true;
           if (checkMembershipTransportGate()) return true;
@@ -483,18 +610,21 @@ export function createUploadOrchestrator(
       } catch (error) {
         if (shouldAbortPreflight()) return true;
         if (checkMembershipTransportGate()) return true;
-        log.warn('Held-recording membership reconcile failed; holding', {
-          error,
-        });
-        // Match the other failure paths: count the attempt and ask the
-        // `finally` below for a retry. Counting matters because
-        // `sessionRetryDelayMs(0)` is 0ms, so an uncounted retry would
-        // re-enter this session immediately and loop on a persistent failure.
-        sessionFailures += 1;
-        sessionResult.followUp = 'retry';
-        return true;
+        log.warn(
+          'Held-recording membership reconcile failed; deferring takes',
+          {
+            error,
+          },
+        );
+        membershipError = error;
       }
       return false;
+    };
+    /** An early exit with membership unconfirmed still asks for a retry. */
+    const retryIfMembershipFailed = (): void => {
+      if (membershipError === null) return;
+      chargeRetryBudgets(['active']);
+      sessionResult.retryOwners = ['active'];
     };
 
     try {
@@ -503,7 +633,7 @@ export function createUploadOrchestrator(
           reason,
         });
         phase = isUserPaused() ? 'paused' : 'idle';
-        deps.emit({ type: 'idle' });
+        emitIdle();
         return;
       }
 
@@ -560,7 +690,8 @@ export function createUploadOrchestrator(
           }
           phase = 'idle';
           clearSessionCounts();
-          deps.emit({ type: 'idle' });
+          emitIdle();
+          retryIfMembershipFailed();
           return;
         }
       }
@@ -598,10 +729,10 @@ export function createUploadOrchestrator(
 
       // #848 / #855: refresh membership from the server, then reconcile held
       // rows against it, before evaluating uploads. `reconcileHeld` runs the
-      // refresh once per session and returns true (deferring the session) when
-      // either step fails, so a user removed while offline cannot reach an
-      // upload attempt and a terminal failure (database lock / failed
-      // transaction) cannot delete or fail those takes here.
+      // refresh once per session and returns true when the session itself is
+      // no longer wanted or the transport gate closed. A membership failure
+      // defers takes only: claims, deletes and stage advances still run, and
+      // the session fails at the end so the bounded retry checks again.
       if (!heldRecordingsChecked && (await reconcileHeld())) return;
       if (!started || version !== lifecycleVersion) return;
 
@@ -639,7 +770,8 @@ export function createUploadOrchestrator(
       if (stageOnly && !hasStageWork && !hasClaimWork) {
         phase = 'idle';
         clearSessionCounts();
-        deps.emit({ type: 'idle' });
+        emitIdle();
+        retryIfMembershipFailed();
         return;
       }
 
@@ -691,7 +823,7 @@ export function createUploadOrchestrator(
       }
 
       const work = (async () => {
-        const raceAbort = (task: Promise<void>): Promise<void> =>
+        const raceAbort = <T>(task: Promise<T>): Promise<T> =>
           Promise.race([
             task,
             new Promise<never>((_, reject) => {
@@ -709,6 +841,15 @@ export function createUploadOrchestrator(
             }),
           ]);
 
+        // Work is left that only another account can unblock. It keeps the
+        // session from `complete` but never uses a retry budget (#854).
+        let otherAccountBlocked = false;
+        // Other accounts whose own work failed in the latest round. They keep
+        // the session from `complete` and are retried on their own budgets.
+        let otherRetryOwners = new Set<number>();
+        // Every account had its turn, so one with nothing left to retry gets
+        // its budget back.
+        let everyAccountTried = false;
         try {
           // Claims must land before takes — reconnect auto-upload and Sync Now
           // otherwise race the full sync's claim step (~30s of master data) (#611).
@@ -718,9 +859,15 @@ export function createUploadOrchestrator(
           // rows below, and fail the session afterwards so the bounded retry
           // runs (#886, same shape as `deletionsFailed`).
           let claimPushError: unknown = null;
+          // Other accounts whose claim failed. Kept beside takes too: the
+          // server refuses a take on an unclaimed chapter, so only pushing the
+          // claim again can move that account's work (#854).
+          let claimRetryOwners: readonly number[] = [];
           if (deps.pushPendingClaimsBeforeUpload) {
             try {
-              await raceAbort(deps.pushPendingClaimsBeforeUpload());
+              await raceAbort(
+                deps.pushPendingClaimsBeforeUpload(abort.signal, markLanded),
+              );
             } catch (error) {
               if (abort.signal.aborted) {
                 return;
@@ -734,6 +881,10 @@ export function createUploadOrchestrator(
               ) {
                 throw error;
               }
+              claimRetryOwners = otherRetryOwnersOf(error);
+              otherRetryOwners = new Set(claimRetryOwners);
+              // Beside takes, the active account's own failed claim is only
+              // logged (#886).
               if (stageOnly) {
                 claimPushError = error;
               }
@@ -750,96 +901,198 @@ export function createUploadOrchestrator(
           // delete failure must not starve the chapters below: remember it
           // and fail the session only after they have had their turn.
           let deletionsFailed = 0;
+          let deletionsDeferred = 0;
+          let deletionRetryOwners: readonly number[] = [];
+          // The active account's deferred chapters, for a later round or session.
           let deferredChapterError: unknown = null;
+          // Chapters with takes behind another account's stage advance.
+          let stageOrderError: unknown = null;
+          // A chapter that failed (not just deferred) must not stop later
+          // chapters, which may belong to another account (#854). Remember the
+          // first failure and rethrow it after the round, so the retry budget
+          // still applies.
+          let failedChapterError: unknown = null;
           if (!stageOnly && deps.worker!.drainPendingDeletions) {
             const drained = await deps.worker!.drainPendingDeletions(
               abort.signal,
             );
             deletionsFailed = drained.failed;
-          }
-          if (abort.signal.aborted) {
-            return;
-          }
-          for (const chapter of chapters) {
-            if (abort.signal.aborted) {
-              return;
-            }
-            // Per-take progress inside this chapter (#886). Chapter
-            // counts stay the headline; the worker reports after each take.
-            let sawTakeProgress = false;
-            const onTakeProgress: TakeProgressListener = progress => {
-              if (abort.signal.aborted || version !== lifecycleVersion) {
-                return;
-              }
-              sawTakeProgress = true;
-              currentChapter = {
-                bookId: chapter.bookId,
-                chapterNumber: chapter.chapterNumber,
-                ...progress,
-              };
-              deps.emit({
-                type: 'progress',
-                completedChapters,
-                totalChapters,
-                currentChapter,
-              });
-            };
-            try {
-              await deps.worker!.uploadChapter(
-                chapter,
-                abort.signal,
-                onTakeProgress,
-              );
-            } catch (error) {
-              // Takes held back (an account whose membership is unconfirmed)
-              // must not starve other accounts' chapters. Remember it and fail
-              // the session after every chapter has had its turn, as for
-              // `deletionsFailed` (#855).
-              if (!isChapterUploadDeferredError(error)) {
-                throw error;
-              }
-              deferredChapterError ??= error;
-            } finally {
-              currentChapter = null;
-            }
-            if (abort.signal.aborted) {
-              return;
-            }
-            const pending = await deps.getPendingUploadChapters();
-            if (abort.signal.aborted || version !== lifecycleVersion) {
-              return;
-            }
-            const before = completedChapters;
-            applyPendingChapters(pending);
-            // Also emit when take progress was shown so listeners drop the
-            // per-take detail at the chapter boundary (#886).
-            if (completedChapters > before || sawTakeProgress) {
-              deps.emit({
-                type: 'progress',
-                completedChapters,
-                totalChapters,
-              });
+            deletionsDeferred = drained.deferredForActiveUser ?? 0;
+            deletionRetryOwners = drained.retryOtherOwners ?? [];
+            if ((drained.deferred ?? 0) > deletionsDeferred) {
+              otherAccountBlocked = true;
             }
           }
           if (abort.signal.aborted) {
             return;
           }
-          // Takes first, then Peer Check — PATCH-before-upload 404s (#257).
-          if (deps.pushPendingStageAdvancesAfterUpload) {
-            try {
-              await raceAbort(deps.pushPendingStageAdvancesAfterUpload());
-            } catch (error) {
+          // Rounds of takes → stage advances (#854). When two accounts worked
+          // the same chapter, the second account's takes wait (deferred) while
+          // the first account's stage advance is queued; once that advance
+          // lands, the next round uploads them. A round runs only after an
+          // advance landed, so this cannot spin.
+          // Membership unconfirmed: defer every take this session; claims,
+          // deletes and stage advances still run. Stage advances keep their
+          // per-chapter guard (an account's advance waits for its own pending
+          // takes), so none can overtake a deferred take (#855).
+          let roundChapters = membershipError === null ? chapters : [];
+          let stageOutcome: StagePushOutcome | null = null;
+          for (let round = 1; ; round += 1) {
+            deferredChapterError = null;
+            stageOrderError = null;
+            otherRetryOwners = new Set(claimRetryOwners);
+            stageOutcome = null;
+            for (const chapter of roundChapters) {
               if (abort.signal.aborted) {
                 return;
               }
-              // Takes are already uploaded; surface the failure so the session
-              // does not emit `complete` and the bounded retry re-drains the
-              // stage (#257). Retry sessions run stage-only. My Work stays
-              // yellow meanwhile (the row is held by the pending stage), so
-              // skipping the refresh here is intentional.
-              throw error;
+              // Per-take progress inside this chapter (#886). Chapter
+              // counts stay the headline; the worker reports after each take.
+              let sawTakeProgress = false;
+              const onTakeProgress: TakeProgressListener = progress => {
+                // Before the abort check: a take can land as the link drops.
+                if (progress.completedTakes > 0) markLanded();
+                if (abort.signal.aborted || version !== lifecycleVersion) {
+                  return;
+                }
+                sawTakeProgress = true;
+                currentChapter = {
+                  bookId: chapter.bookId,
+                  chapterNumber: chapter.chapterNumber,
+                  ...progress,
+                };
+                deps.emit({
+                  type: 'progress',
+                  completedChapters,
+                  totalChapters,
+                  currentChapter,
+                });
+              };
+              try {
+                await deps.worker!.uploadChapter(
+                  chapter,
+                  abort.signal,
+                  onTakeProgress,
+                );
+                markLanded();
+              } catch (error) {
+                for (const owner of otherRetryOwnersOf(error)) {
+                  otherRetryOwners.add(owner);
+                }
+                // Takes held back (an account whose membership is unconfirmed)
+                // must not starve other accounts' chapters. Remember it and
+                // settle the session after every chapter has had its turn, as
+                // for `deletionsFailed` (#855).
+                if (isChapterUploadDeferredError(error)) {
+                  if (error.reason === 'other_account') {
+                    otherAccountBlocked = true;
+                  } else if (error.reason === 'stage_order') {
+                    stageOrderError ??= error;
+                  } else {
+                    deferredChapterError ??= error;
+                  }
+                } else if (
+                  abort.signal.aborted ||
+                  isUploadNetworkInterruptedError(error) ||
+                  isAuthError(error)
+                ) {
+                  // Abort, a dropped link and the active account's 401 still
+                  // end the session at once.
+                  throw error;
+                } else {
+                  log.warn('Chapter upload failed; continuing with the rest', {
+                    bookId: chapter.bookId,
+                    chapterNumber: chapter.chapterNumber,
+                    error,
+                  });
+                  failedChapterError ??= error;
+                }
+              } finally {
+                currentChapter = null;
+              }
+              if (abort.signal.aborted) {
+                return;
+              }
+              const pending = await deps.getPendingUploadChapters();
+              if (abort.signal.aborted || version !== lifecycleVersion) {
+                return;
+              }
+              const before = completedChapters;
+              applyPendingChapters(pending);
+              // Also emit when take progress was shown so listeners drop the
+              // per-take detail at the chapter boundary (#886).
+              if (completedChapters > before || sawTakeProgress) {
+                deps.emit({
+                  type: 'progress',
+                  completedChapters,
+                  totalChapters,
+                });
+              }
+            }
+            if (abort.signal.aborted) {
+              return;
+            }
+            // Takes first, then Peer Check — PATCH-before-upload 404s (#257).
+            if (deps.pushPendingStageAdvancesAfterUpload) {
+              try {
+                // Record what landed on the push itself: after an abort nobody
+                // waits for it any more, but its advances may still land.
+                const push = deps
+                  .pushPendingStageAdvancesAfterUpload(markLanded)
+                  .then(result => {
+                    const outcome = result ?? null;
+                    if (outcome?.progressed) markLanded();
+                    return outcome;
+                  });
+                stageOutcome = await raceAbort(push);
+                if (stageOutcome?.interrupted) {
+                  throw new UploadNetworkInterruptedError(
+                    'Stage-advance drain deferred row(s): offline',
+                  );
+                }
+              } catch (error) {
+                if (abort.signal.aborted) {
+                  return;
+                }
+                // Takes are already uploaded; surface the failure so the session
+                // does not emit `complete` and the bounded retry re-drains the
+                // stage (#257). Retry sessions run stage-only. Takes uploaded
+                // above still refresh Home through `contentChanged`.
+                throw error;
+              }
+            }
+            for (const owner of stageOutcome?.retryOwners ?? []) {
+              if (owner !== 'active') otherRetryOwners.add(owner);
+            }
+            if (
+              (deferredChapterError === null && stageOrderError === null) ||
+              !stageOutcome?.progressed ||
+              !deps.worker ||
+              round >= MAX_SESSION_ROUNDS
+            ) {
+              break;
+            }
+            roundChapters = await deps.getPendingUploadChapters();
+            if (abort.signal.aborted || version !== lifecycleVersion) {
+              return;
+            }
+            if (roundChapters.length === 0) break;
+            log.info('Uploading takes released by a stage advance', {
+              round: round + 1,
+              chapters: roundChapters.length,
+            });
+          }
+          const stageBlocked = stageOutcome?.blocked ?? 0;
+          if (stageOrderError !== null || stageBlocked > 0) {
+            // Another account's failed delete can hold the advance everything
+            // here waits for, so it has to be retried too.
+            for (const owner of deletionRetryOwners) {
+              otherRetryOwners.add(owner);
             }
           }
+          // From here on the errors are the active account's. Takes were not
+          // tried while membership is unconfirmed, so no budget is restored.
+          everyAccountTried = membershipError === null;
           if (deletionsFailed > 0) {
             // Honest terminal summary: work remains, so no `complete` and no
             // cleared retry budget (#886).
@@ -847,11 +1100,76 @@ export function createUploadOrchestrator(
               `Upload session left ${deletionsFailed} take delete(s) pending`,
             );
           }
+          if (failedChapterError !== null) {
+            throw failedChapterError;
+          }
           if (deferredChapterError !== null) {
             throw deferredChapterError;
           }
-          if (claimPushError !== null) {
+          if (stageOutcome?.retryOwners?.includes('active')) {
+            throw new Error('Stage-advance drain left row(s) pending');
+          }
+          // The push explained what it left behind (see `StagePushOutcome`).
+          const stageExplained =
+            stageOutcome?.waitsForAccountToAct === true ||
+            (stageOutcome?.retryOwners?.length ?? 0) > 0;
+          if (stageOrderError !== null) {
+            // An advance that just landed may be the one these takes wait
+            // for, so only a push that landed nothing leaves them stuck.
+            if (!stageExplained || stageOutcome?.progressed) {
+              throw stageOrderError;
+            }
+            otherAccountBlocked = true;
+          }
+          if (membershipError !== null) {
+            throw membershipError;
+          }
+          if (deletionsDeferred > 0) {
+            // The active account's delete waits for it to sign in again:
+            // pending, not failed, but not `complete` either (#854).
+            throw new Error(
+              `Upload session left ${deletionsDeferred} take delete(s) waiting for sign-in`,
+            );
+          }
+          if (stageBlocked > 0) {
+            // Stage advances still waiting on an earlier one from this device
+            // (another account that must act, or one not yet sent): pending,
+            // not failed, but not `complete` either (#854).
+            if (stageExplained) {
+              otherAccountBlocked = true;
+            } else {
+              throw new StageAdvancesBlockedError(stageBlocked);
+            }
+          }
+          if (
+            claimPushError !== null &&
+            !(
+              claimPushError instanceof UploadWorkFailedError &&
+              !claimPushError.activeAccountFailed
+            )
+          ) {
             throw claimPushError;
+          }
+          if (
+            (otherAccountBlocked || otherRetryOwners.size > 0) &&
+            !abort.signal.aborted
+          ) {
+            // The active account is done. The rest stays queued until its own
+            // account acts or its own retry lands, so end without `complete`,
+            // and give the active account's next failure its whole budget
+            // (#854).
+            phase = 'idle';
+            log.info('Upload session done; other accounts have work left', {
+              contentChanged: landedUnreported,
+              retryOwners: [...otherRetryOwners],
+            });
+            clearSessionCounts();
+            restoreRetryBudgetsExcept(otherRetryOwners);
+            clearRetryTimer();
+            emitIdle();
+            chargeRetryBudgets(otherRetryOwners);
+            sessionResult.retryOwners = [...otherRetryOwners];
+            return;
           }
           if (!abort.signal.aborted) {
             phase = 'idle';
@@ -860,7 +1178,8 @@ export function createUploadOrchestrator(
             // observe stale completed/total after complete (#600).
             clearSessionCounts();
             deps.emit({ type: 'complete' });
-            sessionFailures = 0;
+            landedUnreported = false;
+            retryFailures.clear();
             clearRetryTimer();
           }
         } catch (error) {
@@ -870,10 +1189,11 @@ export function createUploadOrchestrator(
           if (isUploadNetworkInterruptedError(error)) {
             // Match onConnectivity drop: keep sessionKeys, clear retry budget,
             // and mark link offline so evaluateAuto cannot assume reachability
-            // without a fresh snapshot / NetInfo edge (#600).
+            // without a fresh snapshot / NetInfo edge (#600). Work that landed
+            // stays in `landedUnreported` for the session that ends next.
             log.info('Upload session paused after network drop', { error });
             clearRetryTimer();
-            sessionFailures = 0;
+            retryFailures.clear();
             isOnline = false;
             wasOnline = false;
             onlineJustConfirmed = false;
@@ -886,9 +1206,11 @@ export function createUploadOrchestrator(
           onlineJustConfirmed = false;
           phase = 'idle';
           clearSessionCounts();
-          deps.emit({ type: 'idle' });
-          sessionFailures += 1;
-          sessionResult.followUp = 'retry';
+          emitIdle();
+          const failed = new Set<RetryOwner>(['active', ...otherRetryOwners]);
+          if (everyAccountTried) restoreRetryBudgetsExcept(failed);
+          chargeRetryBudgets(failed);
+          sessionResult.retryOwners = [...failed];
         }
       })();
 
@@ -907,7 +1229,9 @@ export function createUploadOrchestrator(
         const shouldRerun = rerunAfterSession;
         rerunAfterSession = false;
         const retryArmed =
-          sessionResult.followUp === 'retry' ? scheduleSessionRetry() : false;
+          sessionResult.retryOwners.length > 0
+            ? scheduleSessionRetry(sessionResult.retryOwners)
+            : false;
         // A retry timer already covers work saved during the session. If the
         // budget is spent, that timer is not armed — still start the save.
         if (shouldRerun && !retryArmed) {
@@ -938,7 +1262,7 @@ export function createUploadOrchestrator(
             const leftPause = phase === 'paused';
             phase = 'offline';
             if (leftPause) {
-              deps.emit({ type: 'idle' });
+              emitIdle();
             }
           }
           return;
@@ -984,7 +1308,7 @@ export function createUploadOrchestrator(
 
     if (!online) {
       clearRetryTimer();
-      sessionFailures = 0;
+      retryFailures.clear();
       // Interrupt mid-upload immediately — do not wait on the evaluate chain.
       void (async () => {
         if (sessionPromise) {
@@ -1057,10 +1381,12 @@ export function createUploadOrchestrator(
       unsubPrefs = null;
       clearPauseTimer();
       clearRetryTimer();
-      sessionFailures = 0;
+      retryFailures.clear();
       rerunAfterSession = false;
       onlineJustConfirmed = false;
       confirmedEmpty = null;
+      // An account switch remounts Home, which reads the lists afresh.
+      landedUnreported = false;
       void abortActiveSession();
       // Detach the old lifecycle immediately, including unresolved preflight.
       sessionAbort = null;
@@ -1074,7 +1400,7 @@ export function createUploadOrchestrator(
       const until = deps.now() + deps.pauseWindowMs;
       deps.setPausedUntilMs(until);
       clearRetryTimer();
-      sessionFailures = 0;
+      retryFailures.clear();
       rerunAfterSession = false;
       await abortActiveSession();
       phase = 'paused';
@@ -1090,7 +1416,7 @@ export function createUploadOrchestrator(
       suppressAutoUntilOnlineEdge = true;
       clearPauseTimer();
       clearRetryTimer();
-      sessionFailures = 0;
+      retryFailures.clear();
       rerunAfterSession = false;
       await abortActiveSession();
       phase = 'idle';
@@ -1104,7 +1430,7 @@ export function createUploadOrchestrator(
       suppressAutoUntilOnlineEdge = false;
       clearPauseTimer();
       clearRetryTimer();
-      sessionFailures = 0;
+      retryFailures.clear();
       rerunAfterSession = false;
       const inFlight = sessionPromise;
       if (inFlight) {
@@ -1123,7 +1449,7 @@ export function createUploadOrchestrator(
         }
         if (!started) return;
         clearRetryTimer();
-        sessionFailures = 0;
+        retryFailures.clear();
         await runSession('sync_now');
         return;
       }

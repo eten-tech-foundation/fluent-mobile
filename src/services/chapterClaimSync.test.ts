@@ -384,6 +384,65 @@ describe('syncPendingChapterClaims', () => {
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledTimes(1);
     expect(mockResolveChapterClaimQueueEntry).toHaveBeenCalledWith(6);
   });
+
+  describe('progress (#854)', () => {
+    const won = (chapterAssignmentId: number) => ({
+      chapterAssignmentId,
+      assignedUserId: 9,
+      status: 'draft',
+      hasClaimConflict: false,
+    });
+
+    beforeEach(() => {
+      mockGetPendingChapterClaims.mockResolvedValue([
+        { id: 1, chapterAssignmentId: 10, userId: 9, claimedAt: 'x' },
+        { id: 2, chapterAssignmentId: 11, userId: 9, claimedAt: 'x' },
+      ]);
+    });
+
+    it('reports a won claim before a later row rejects the session', async () => {
+      mockFluentClaim
+        .mockResolvedValueOnce(won(10))
+        .mockRejectedValueOnce(new AuthError('Session expired'));
+      const onProgress = jest.fn();
+
+      await expect(
+        syncPendingChapterClaims(9, 'token-9', onProgress),
+      ).rejects.toThrow(AuthError);
+
+      expect(onProgress.mock.calls).toEqual([['applied'], ['claimed']]);
+    });
+
+    it('reports lost and refused claims as applied only, and failures not at all', async () => {
+      mockFluentClaim
+        .mockResolvedValueOnce({ ...won(10), hasClaimConflict: true })
+        .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+        .mockRejectedValueOnce(new ApiError(404, 'not found'))
+        .mockRejectedValueOnce(new ApiError(503, 'unavailable'));
+      const onProgress = jest.fn();
+
+      await syncPendingChapterClaims(9, 'token-9', onProgress);
+      expect(onProgress.mock.calls).toEqual([['applied']]);
+
+      onProgress.mockClear();
+      await syncPendingChapterClaims(9, 'token-9', onProgress);
+      expect(onProgress.mock.calls).toEqual([['applied']]);
+    });
+
+    it('does not report a won claim as claimed while its queue row remains', async () => {
+      mockFluentClaim
+        .mockResolvedValueOnce(won(10))
+        .mockRejectedValueOnce(new ApiError(503, 'unavailable'));
+      mockResolveChapterClaimQueueEntry.mockRejectedValueOnce(
+        new Error('disk'),
+      );
+      const onProgress = jest.fn();
+
+      await syncPendingChapterClaims(9, 'token-9', onProgress);
+
+      expect(onProgress.mock.calls).toEqual([['applied']]);
+    });
+  });
 });
 
 describe('isClaimHeldByOtherError', () => {
