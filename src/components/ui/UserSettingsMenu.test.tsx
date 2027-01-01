@@ -6,6 +6,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import glyphMap from '@react-native-vector-icons/ionicons/glyphmaps/Ionicons.json';
 import { UserSettingsMenu } from './UserSettingsMenu';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { hrefs } from '../../navigation/hrefs';
@@ -278,8 +279,15 @@ describe('UserSettingsMenu', () => {
   it('uses leading checkmark for active and person icon for inactive (design mock)', async () => {
     const { getByTestId } = await renderMenu();
 
-    expect(getByTestId('settings-menu-active-active-1')).toBeTruthy();
-    expect(getByTestId('settings-menu-inactive-other-2')).toBeTruthy();
+    // The icons are decorative (the row carries the label), so Ionicons hides
+    // them from screen readers and default queries skip them.
+    const hidden = { includeHiddenElements: true };
+    expect(
+      getByTestId('settings-menu-active-active-1', hidden),
+    ).toHaveTextContent(String.fromCodePoint(glyphMap['checkmark-circle']));
+    expect(
+      getByTestId('settings-menu-inactive-other-2', hidden),
+    ).toHaveTextContent(String.fromCodePoint(glyphMap['person-outline']));
   });
 
   it('applies DrawerItem focused styling to the active account', async () => {
